@@ -329,6 +329,93 @@ impl<'a> Completer<'a> {
         )
     }
 
+    /// Orders an alias's columns for what's being written:
+    /// - in a select list, those already selected go last;
+    /// - as a query's first sort key, sort keys and timestamps first;
+    /// - after `WHERE x.`, columns with allowed values (a status) first;
+    /// - after `x.reporter_id = x.`, the other keys to the same table first.
+    fn order_members(&self, suggestions: &mut [Suggestion], source: &Source, qualifier: &str) {
+        let before = self.statement[..self.scope.prefix_start]
+            .trim_end_matches('.')
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
+        let compared = super::values::compared_column(self.statement, before.len(), self.dialect);
+        let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
+        match next::clause(self.statement, self.scope.prefix_start, self.dialect) {
+            Clause::Select => {
+                let selected = &self.scope.output_names;
+                suggestions.sort_by_key(|suggestion| {
+                    selected
+                        .iter()
+                        .any(|output| output.eq_ignore_ascii_case(&suggestion.label))
+                });
+            }
+            Clause::OrderBy if before.trim_end().to_ascii_uppercase().ends_with("ORDER BY") => {
+                suggestions
+                    .sort_by_key(|suggestion| sort_key_rank(&suggestion.label, &suggestion.detail));
+            }
+            Clause::Where if compared.is_none() => {
+                let with_values: Vec<&str> = relation
+                    .map(|relation| {
+                        relation
+                            .columns
+                            .iter()
+                            .filter(|column| !column.values.is_empty())
+                            .map(|column| column.name.as_str())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // The key stays first; a status-like column follows it.
+                let key: Vec<&str> = relation
+                    .map(|relation| relation.primary_key.iter().map(String::as_str).collect())
+                    .unwrap_or_default();
+                suggestions.sort_by_key(|suggestion| {
+                    let label = suggestion.label.as_str();
+                    if key.contains(&label) {
+                        0
+                    } else if with_values.contains(&label) {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            }
+            _ => {}
+        }
+        // Comparing a key of this same row: its siblings, never itself.
+        let same_row = compared.as_ref().filter(|compared| {
+            compared
+                .qualifier
+                .as_deref()
+                .is_some_and(|other| other.eq_ignore_ascii_case(qualifier))
+        });
+        if let (Some(compared), Some(relation)) = (same_row, relation) {
+            let target = relation.foreign_keys.iter().find(|key| {
+                key.columns.len() == 1 && key.columns[0].eq_ignore_ascii_case(&compared.name)
+            });
+            let siblings: Vec<&str> = relation
+                .foreign_keys
+                .iter()
+                .filter(|key| {
+                    key.columns.len() == 1
+                        && target.is_some_and(|target| {
+                            target.referenced_relation == key.referenced_relation
+                        })
+                        && !key.columns[0].eq_ignore_ascii_case(&compared.name)
+                })
+                .map(|key| key.columns[0].as_str())
+                .collect();
+            suggestions.sort_by_key(|suggestion| {
+                if suggestion.label.eq_ignore_ascii_case(&compared.name) {
+                    2
+                } else if siblings.contains(&suggestion.label.as_str()) {
+                    0
+                } else {
+                    1
+                }
+            });
+        }
+    }
+
     /// After `TrackId = NEW.|`: the column named like the one compared comes first.
     fn compared_name_first(&self, suggestions: &mut [Suggestion]) {
         let before_member = self.statement[..self.scope.prefix_start]
@@ -344,11 +431,21 @@ impl<'a> Completer<'a> {
         if nearest_clause.as_deref() == Some("SET") {
             return;
         }
+        // `x.a = x.|` compares within one row; `order_members` handles that.
+        let qualifier =
+            self.statement[before_member.len()..self.scope.prefix_start].trim_end_matches('.');
         if let Some(compared) =
             super::values::compared_column(self.statement, before_member.len(), self.dialect)
         {
-            suggestions
-                .sort_by_key(|suggestion| !suggestion.label.eq_ignore_ascii_case(&compared.name));
+            let same_row = compared
+                .qualifier
+                .as_deref()
+                .is_some_and(|other| other.eq_ignore_ascii_case(qualifier));
+            if !same_row {
+                suggestions.sort_by_key(|suggestion| {
+                    !suggestion.label.eq_ignore_ascii_case(&compared.name)
+                });
+            }
         }
     }
 
@@ -502,6 +599,7 @@ impl<'a> Completer<'a> {
             });
             if linking.is_empty() {
                 self.compared_name_first(&mut suggestions);
+                self.order_members(&mut suggestions, source, qualifier);
             }
             return suggestions;
         }
@@ -888,5 +986,35 @@ impl<'a> Completer<'a> {
                     })
                     .map(|(relation_namespace, relation)| (relation_namespace.as_str(), relation))
             })
+    }
+}
+
+/// How likely a column is to be what a query sorts by: an explicit sort key
+/// (0), a timestamp (1), anything else (2).
+fn sort_key_rank(label: &str, type_name: &str) -> u8 {
+    let name = label
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let sort_key = [
+        "order_index",
+        "position",
+        "sort_order",
+        "sort_index",
+        "ordinal",
+        "seq",
+        "rank",
+    ]
+    .contains(&name.as_str());
+    let temporal = super::ranking::Family::of(type_name) == Some(super::ranking::Family::Temporal)
+        || name.ends_with("_at")
+        || name.ends_with("_date");
+    if sort_key {
+        0
+    } else if temporal {
+        1
+    } else {
+        2
     }
 }

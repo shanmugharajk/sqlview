@@ -266,7 +266,6 @@ gap: open, from the ranking review
 # Compared with a key to users, the other key to users is the likely partner.
 SELECT * FROM issues i WHERE i.reporter_id = i.|
 first: assignee_id
-gap: open, from the ranking review
 SELECT coalesce(assignee_id, |) FROM issues
 first: reporter_id
 gap: open, from the ranking review
@@ -328,7 +327,6 @@ SELECT created_at, c| FROM issues
 first: closed_at
 SELECT i.id, i.| FROM issues i
 first: project_id
-gap: open, from the ranking review
 # ORDER BY wants a sort key: an explicit position, or else a timestamp.
 SELECT * FROM projects ORDER BY |
 first: order_index
@@ -336,7 +334,6 @@ SELECT * FROM comments ORDER BY |
 first: created_at
 SELECT * FROM comments c ORDER BY c.|
 first: created_at
-gap: open, from the ranking review
 SELECT * FROM audit_log ORDER BY |
 first: occurred_at
 SELECT * FROM issues ORDER BY |
@@ -370,7 +367,6 @@ first: count()
 # WHERE on an alias: something to filter by, not the long text.
 SELECT * FROM issues i WHERE i.|
 top: status
-gap: open, from the ranking review
 UPDATE issues SET status = 'closed' WHERE |
 first: id
 
