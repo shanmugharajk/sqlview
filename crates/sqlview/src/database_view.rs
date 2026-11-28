@@ -1,5 +1,6 @@
 //! One open database: its tables on the left, a SQL editor and results on the right.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -38,6 +39,8 @@ pub struct DatabaseView {
     editor: Entity<EditorState>,
     results: Entity<TableState<ResultsTable>>,
     run: RunState,
+    /// Tables and views whose columns are showing in the sidebar, as (namespace, name).
+    expanded: HashSet<(String, String)>,
 }
 
 enum ConnectionState {
@@ -123,6 +126,7 @@ impl DatabaseView {
             editor,
             results,
             run: RunState::Idle,
+            expanded: HashSet::new(),
         }
     }
 
@@ -441,33 +445,91 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let key = (namespace.to_string(), relation.name.clone());
+        let is_expanded = self.expanded.contains(&key);
         let icon = if relation.kind == RelationKind::Table {
             IconName::LayoutDashboard
         } else {
             IconName::Eye
         };
+        let chevron = if is_expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let id = format!("{namespace}-{}", relation.name);
+        let toggle_key = key.clone();
         let namespace = namespace.to_string();
         let target = relation.clone();
-        div()
-            .id(SharedString::from(format!(
-                "relation-{namespace}-{}",
-                relation.name
-            )))
+
+        let row = div()
+            .id(SharedString::from(format!("relation-{id}")))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(8.))
+            .gap(px(6.))
+            .pr(px(8.))
             .py(px(4.))
             .rounded(theme.radius)
             .text_sm()
             .cursor_pointer()
-            .hover(|style| style.bg(theme.list_hover))
+            .hover(move |style| style.bg(hover))
             .on_click(
                 cx.listener(move |this, _, _, cx| this.open_relation(&namespace, &target, cx)),
             )
             .test_support()
-            .child(Icon::new(icon).xsmall().text_color(theme.muted_foreground))
-            .child(div().truncate().child(relation.name.clone()))
+            .child(
+                div()
+                    .id(SharedString::from(format!("expand-{id}")))
+                    .p(px(2.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_expanded(toggle_key.clone(), cx);
+                    }))
+                    .test_support()
+                    .child(Icon::new(chevron).xsmall().text_color(muted)),
+            )
+            .child(Icon::new(icon).xsmall().text_color(muted))
+            .child(div().truncate().child(relation.name.clone()));
+
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .when(is_expanded, |column_list| {
+                column_list.children(relation.columns.iter().map(|column| {
+                    let is_key = relation.primary_key.contains(&column.name);
+                    let is_reference = relation
+                        .foreign_keys
+                        .iter()
+                        .any(|key| key.columns.contains(&column.name));
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pl(px(46.))
+                        .pr(px(8.))
+                        .py(px(2.))
+                        .text_xs()
+                        .child(div().truncate().child(column.name.clone()))
+                        .when(is_key, |line| line.child(key_badge("PK", cx)))
+                        .when(is_reference, |line| line.child(key_badge("FK", cx)))
+                        .child(
+                            div()
+                                .ml_auto()
+                                .flex_none()
+                                .text_color(muted)
+                                .child(column.type_name.to_lowercase()),
+                        )
+                }))
+            })
+    }
+
+    fn toggle_expanded(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        cx.notify();
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -644,6 +706,20 @@ fn format_count(count: usize) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+/// A small tag next to a key column in the sidebar.
+fn key_badge(label: &'static str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .px(px(4.))
+        .rounded(px(3.))
+        .bg(theme.accent)
+        .text_color(theme.primary)
+        .text_size(px(9.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
 }
 
 fn sidebar_heading(text: String, cx: &App) -> impl IntoElement {

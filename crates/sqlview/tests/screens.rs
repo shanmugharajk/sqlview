@@ -51,6 +51,7 @@ fn main() {
 
         screen.open_database(&database);
         screen.click("relation-main-customers");
+        screen.click("expand-main-orders");
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
 
         // Real keystrokes: type into the editor, then ⌘↩.
