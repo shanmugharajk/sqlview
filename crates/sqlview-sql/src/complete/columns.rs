@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::next::Clause;
 use super::tables::relation_kind;
 use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
-use crate::schema::{ColumnInfo, Relation, Schema};
+use crate::schema::{ColumnInfo, ForeignKey, Relation, Schema};
 use crate::scope::{Cte, Source, SourceRelation};
 
 impl<'a> Completer<'a> {
@@ -15,109 +15,148 @@ impl<'a> Completer<'a> {
     /// qualified, once per table. An enclosing query's columns (a subquery
     /// can use them) follow, always qualified.
     pub(super) fn columns(&self) -> Vec<Suggestion> {
+        if self.scope.sources.is_empty() && !self.scope.prefix.is_empty() {
+            return self.columns_anywhere();
+        }
         let own_group = self
             .scope
             .sources
             .iter()
             .map(|source| source.group.clone())
             .max_by_key(|group| group.start);
-        // An `INSERT`'s target is written to, not read: `INSERT INTO t SELECT |`.
-        let feeding_an_insert =
-            self.statement_starts_with(&["INSERT", "REPLACE"]) && self.clause == Clause::Select;
-        let target = feeding_an_insert.then(|| {
-            self.scope
-                .sources
-                .iter()
-                .min_by_key(|source| source.position)
-        });
-        let (own, outer): (Vec<&Source>, Vec<&Source>) = self
-            .scope
-            .sources
-            .iter()
-            .filter(|source| {
-                target
-                    .flatten()
-                    .is_none_or(|target| !std::ptr::eq(*source, target))
-            })
-            .partition(|source| Some(&source.group) == own_group.as_ref());
+        let (own, outer) = self.own_and_outer_sources(own_group.as_ref());
         let correlated = own_group
             .as_ref()
             .is_some_and(|group| self.is_correlated(group, &outer));
-        let own_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = own
-            .iter()
-            .map(|source| (source.reference_name(), self.columns_of(source)))
-            .collect();
-        // A correlated subquery uses the outer tables, so a name they share
-        // with it is ambiguous to the reader: qualify it.
-        let outer_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = if correlated {
-            outer
-                .iter()
-                .map(|source| (source.reference_name(), self.columns_of(source)))
-                .collect()
+        let own_columns = self.columns_by_source(&own);
+        // A correlated subquery can use the outer query's columns, and a name
+        // they share with it is ambiguous to the reader.
+        let outer_columns = if correlated {
+            self.columns_by_source(&outer)
         } else {
             Vec::new()
         };
+        let mut suggestions = self.qualified_where_ambiguous(&own_columns, &outer_columns);
+        suggestions.extend(self.rowids(&own));
+        for (reference, columns) in &outer_columns {
+            if let Some(reference) = reference {
+                for column in columns {
+                    suggestions.push(self.column_suggestion(Some(reference), column));
+                }
+            }
+        }
+        if let Some(group) = &own_group {
+            self.compared_column_first(&mut suggestions, group, &own, &outer);
+        }
+        // `coalesce(assignee_id, |`: another key to the same table.
+        self.sibling_argument_first(&mut suggestions, &own);
+        self.order_for_clause(suggestions)
+    }
+
+    /// The visible sources of the cursor's own query (its `group`), and
+    /// those of the queries around it. An `INSERT`'s target is in neither:
+    /// it's written to, not read (`INSERT INTO t SELECT |`).
+    fn own_and_outer_sources(
+        &self,
+        own_group: Option<&Range<usize>>,
+    ) -> (Vec<&'a Source>, Vec<&'a Source>) {
+        let feeding_an_insert =
+            self.statement_starts_with(&["INSERT", "REPLACE"]) && self.clause == Clause::Select;
+        let target = feeding_an_insert
+            .then(|| {
+                self.scope
+                    .sources
+                    .iter()
+                    .min_by_key(|source| source.position)
+            })
+            .flatten();
+        self.scope
+            .sources
+            .iter()
+            .filter(|source| target.is_none_or(|target| !std::ptr::eq(*source, target)))
+            .partition(|source| Some(&source.group) == own_group)
+    }
+
+    /// Each source's name in the query, with its columns.
+    fn columns_by_source(
+        &self,
+        sources: &[&'a Source],
+    ) -> Vec<(Option<&'a str>, Vec<ColumnOf<'a>>)> {
+        sources
+            .iter()
+            .map(|source| (source.reference_name(), self.columns_of(source)))
+            .collect()
+    }
+
+    /// The `own` columns, qualified by their source where more than one
+    /// source (`outer` ones too) has a column of that name.
+    fn qualified_where_ambiguous(
+        &self,
+        own: &[(Option<&str>, Vec<ColumnOf>)],
+        outer: &[(Option<&str>, Vec<ColumnOf>)],
+    ) -> Vec<Suggestion> {
         let mut times_seen: HashMap<String, usize> = HashMap::new();
-        for (_, columns) in own_columns.iter().chain(&outer_columns) {
+        for (_, columns) in own.iter().chain(outer) {
             for column in columns {
                 *times_seen.entry(column.name.to_lowercase()).or_default() += 1;
             }
         }
-        if self.scope.sources.is_empty() && !self.scope.prefix.is_empty() {
-            return self.columns_anywhere();
-        }
         let mut suggestions = Vec::new();
-        for (reference, columns) in &own_columns {
+        for (reference, columns) in own {
             for column in columns {
                 let ambiguous = times_seen[&column.name.to_lowercase()] > 1;
                 suggestions.push(self.column_suggestion(reference.filter(|_| ambiguous), column));
             }
         }
-        // SQLite tables have a `rowid` too: offered once its name is being typed.
-        if self.dialect == crate::Dialect::Sqlite && !self.scope.prefix.is_empty() {
-            for source in &own {
-                if self.resolve_in_schema(source).is_some_and(|(_, relation)| {
-                    relation.kind == crate::schema::RelationKind::Table
-                }) {
-                    let reference = source.reference_name().filter(|_| own.len() > 1);
-                    suggestions.push(self.column_suggestion(reference, &ColumnOf::ROWID));
-                }
+        suggestions
+    }
+
+    /// SQLite tables have a `rowid` too: offered once its name is being typed.
+    fn rowids(&self, own: &[&Source]) -> Vec<Suggestion> {
+        if self.dialect != crate::Dialect::Sqlite || self.scope.prefix.is_empty() {
+            return Vec::new();
+        }
+        own.iter()
+            .filter(|source| self.is_schema_table(source))
+            .map(|source| {
+                let reference = source.reference_name().filter(|_| own.len() > 1);
+                self.column_suggestion(reference, &ColumnOf::ROWID)
+            })
+            .collect()
+    }
+
+    /// Whether `source` is a table of the schema (not a view, CTE or subquery).
+    fn is_schema_table(&self, source: &Source) -> bool {
+        self.resolve_in_schema(source)
+            .is_some_and(|(_, relation)| relation.kind == crate::schema::RelationKind::Table)
+    }
+
+    /// `x IN (SELECT |`, the query in `group`: the column matching `x` comes
+    /// first, or when `x` is the outer table's key, the inner key pointing back at it.
+    fn compared_column_first(
+        &self,
+        suggestions: &mut [Suggestion],
+        group: &Range<usize>,
+        own: &[&Source],
+        outer: &[&Source],
+    ) {
+        let Some(compared) = super::values::compared_column(self.tokens, group.start) else {
+            return;
+        };
+        let back_references = self.keys_back_to(outer, own, &compared.name);
+        suggestions.sort_by_key(|suggestion| {
+            let name = suggestion.column().unwrap_or_default();
+            if back_references
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(name))
+            {
+                0
+            } else if name == compared.name {
+                1
+            } else {
+                2
             }
-        }
-        // A correlated subquery can use the outer query's columns, qualified.
-        if correlated {
-            for source in &outer {
-                if let Some(reference) = source.reference_name() {
-                    for column in self.columns_of(source) {
-                        suggestions.push(self.column_suggestion(Some(reference), &column));
-                    }
-                }
-            }
-        }
-        // `x IN (SELECT |`: the column matching `x` comes first, or when `x`
-        // is the outer table's key, the inner key pointing back at it.
-        if let Some(compared) = own_group
-            .as_ref()
-            .and_then(|group| super::values::compared_column(self.tokens, group.start))
-        {
-            let back_references = self.keys_back_to(&outer, &own, &compared.name);
-            suggestions.sort_by_key(|suggestion| {
-                let name = suggestion.column().unwrap_or_default();
-                if back_references
-                    .iter()
-                    .any(|key| key.eq_ignore_ascii_case(name))
-                {
-                    0
-                } else if name == compared.name {
-                    1
-                } else {
-                    2
-                }
-            });
-        }
-        // `coalesce(assignee_id, |`: another key to the same table.
-        self.sibling_argument_first(&mut suggestions, &own);
-        self.order_for_clause(suggestions)
+        });
     }
 
     /// The columns of `inner` tables whose foreign keys point at the `outer`
@@ -192,47 +231,19 @@ impl<'a> Completer<'a> {
     /// already selected go last; in `GROUP BY`, the selected ones come first;
     /// `ORDER BY` can also use the select list's own names (`headcount`).
     fn order_for_clause(&self, mut suggestions: Vec<Suggestion>) -> Vec<Suggestion> {
-        let selected = &self.scope.output_names;
-        let is_selected = |suggestion: &Suggestion| {
-            let name = suggestion.column().unwrap_or_default();
-            selected
-                .iter()
-                .any(|output| output.eq_ignore_ascii_case(name))
-        };
         match self.clause {
-            Clause::Select => suggestions.sort_by_key(is_selected),
+            Clause::Select => suggestions.sort_by_key(|suggestion| self.is_selected(suggestion)),
             // The selected columns first, but those already grouped by last.
             Clause::GroupBy => {
                 let grouped = self.listed_in_clause("BY");
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
                     let is_grouped = grouped.iter().any(|done| done.eq_ignore_ascii_case(name));
-                    (is_grouped, !is_selected(suggestion))
+                    (is_grouped, !self.is_selected(suggestion))
                 });
             }
-            // What people sort a query by: an explicit sort key, then a
-            // timestamp. Only for its first sort key, not in a window or call.
-            Clause::OrderBy if self.first_sort_key() => {
-                suggestions.sort_by_key(|suggestion| {
-                    sort_key_rank(suggestion.column().unwrap_or_default(), &suggestion.detail)
-                });
-                let output_only: Vec<Suggestion> = selected
-                    .iter()
-                    .filter(|output| {
-                        !suggestions
-                            .iter()
-                            .any(|suggestion| suggestion.column() == Some(output.as_str()))
-                    })
-                    .map(|output| Suggestion {
-                        label: output.clone(),
-                        insert: self.identifier(output),
-                        kind: SuggestionKind::Column,
-                        detail: "output".into(),
-                        names: Names::Column(output.clone()),
-                    })
-                    .collect();
-                suggestions.splice(0..0, output_only);
-            }
+            Clause::OrderBy if self.first_sort_key() => self.order_first_sort_key(&mut suggestions),
+            // Those already sorted by last.
             Clause::OrderBy => {
                 let sorted = self.listed_in_clause("BY");
                 suggestions.sort_by_key(|suggestion| {
@@ -249,7 +260,43 @@ impl<'a> Completer<'a> {
         suggestions
     }
 
-    /// Whether the cursor is the first item right after a query's `ORDER BY`.
+    /// Whether the query's select list already has the column `suggestion` names.
+    fn is_selected(&self, suggestion: &Suggestion) -> bool {
+        let name = suggestion.column().unwrap_or_default();
+        self.scope
+            .output_names
+            .iter()
+            .any(|output| output.eq_ignore_ascii_case(name))
+    }
+
+    /// What people sort a query by: an explicit sort key, then a timestamp.
+    /// The select list's own names (`count(*) AS headcount`) lead.
+    fn order_first_sort_key(&self, suggestions: &mut Vec<Suggestion>) {
+        suggestions.sort_by_key(|suggestion| {
+            sort_key_rank(suggestion.column().unwrap_or_default(), &suggestion.detail)
+        });
+        let output_only: Vec<Suggestion> = self
+            .scope
+            .output_names
+            .iter()
+            .filter(|output| {
+                !suggestions
+                    .iter()
+                    .any(|suggestion| suggestion.column() == Some(output.as_str()))
+            })
+            .map(|output| Suggestion {
+                label: output.clone(),
+                insert: self.identifier(output),
+                kind: SuggestionKind::Column,
+                detail: "output".into(),
+                names: Names::Column(output.clone()),
+            })
+            .collect();
+        suggestions.splice(0..0, output_only);
+    }
+
+    /// Whether the cursor is the first item right after a query's `ORDER BY`,
+    /// not in a window or a call.
     fn first_sort_key(&self) -> bool {
         let before = self.statement[..self.scope.prefix_start]
             .trim_end()
@@ -295,78 +342,43 @@ impl<'a> Completer<'a> {
             })
             .map(|column| self.column_suggestion(None, column))
             .collect();
-        let rank = self.target_column_rank(target);
+        let order = self.target_order(target);
         suggestions.sort_by_key(|suggestion| {
-            rank(&suggestion.column().unwrap_or_default().to_lowercase())
+            order.rank(&suggestion.column().unwrap_or_default().to_lowercase())
         });
         suggestions
     }
 
-    /// How early a target column is wanted, lower first:
-    /// - `INSERT INTO t (|`: a generated integer key last;
-    /// - `UPDATE t SET |`: keys last, since data is what changes;
-    /// - `ON CONFLICT (|`: the inserted columns first;
-    /// - `DO UPDATE SET |`: inserted columns first, the conflict key last.
-    fn target_column_rank(&self, target: &Source) -> impl Fn(&str) -> u8 {
-        let relation = self.resolve_in_schema(target).map(|(_, relation)| relation);
-        let primary_key: Vec<String> = relation
-            .map(|relation| {
-                relation
-                    .primary_key
-                    .iter()
-                    .map(|column| column.to_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let foreign_keys: Vec<String> = relation
-            .map(|relation| {
-                relation
-                    .foreign_keys
-                    .iter()
-                    .flat_map(|key| key.columns.iter().map(|column| column.to_lowercase()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let generated_key = relation.and_then(|relation| {
-            let [key] = relation.primary_key.as_slice() else {
-                return None;
-            };
-            let column = relation.columns.iter().find(|column| &column.name == key)?;
-            (super::ranking::Family::of(&column.type_name) == Some(super::ranking::Family::Number))
-                .then(|| key.to_lowercase())
-        });
+    /// How early each of the `target` table's columns is wanted.
+    fn target_order(&self, target: &Source) -> TargetOrder {
         let upper = self.statement.to_ascii_uppercase();
-        let before = upper[..self.scope.prefix_start].to_string();
         let inserted = parenthesized_after(self.statement, &upper, "INTO");
-        let conflict_key = parenthesized_after(self.statement, &upper, "CONFLICT");
+        let before = &upper[..self.scope.prefix_start];
         let in_conflict_target = before
             .rfind("CONFLICT")
             .is_some_and(|at| before[at..].contains('(') && !before[at..].contains(')'));
-        let upsert = upper.contains("CONFLICT") && upper.contains(" DO ");
-        let inserting = self.statement_starts_with(&["INSERT", "REPLACE"]);
-        let updating = self.statement_starts_with(&["UPDATE"]);
-        move |name: &str| {
-            if in_conflict_target {
-                u8::from(!inserted.iter().any(|column| column == name))
-            } else if upsert {
-                if conflict_key.iter().any(|column| column == name) {
-                    2
-                } else {
-                    u8::from(!inserted.iter().any(|column| column == name))
-                }
-            } else if inserting {
-                u8::from(generated_key.as_deref() == Some(name))
-            } else if updating {
-                u8::from(
-                    primary_key
-                        .iter()
-                        .chain(&foreign_keys)
-                        .any(|column| column == name),
-                )
-            } else {
-                0
-            }
+        if in_conflict_target {
+            return TargetOrder::ConflictTarget { inserted };
         }
+        if upper.contains("CONFLICT") && upper.contains(" DO ") {
+            let conflict_key = parenthesized_after(self.statement, &upper, "CONFLICT");
+            return TargetOrder::Upsert {
+                inserted,
+                conflict_key,
+            };
+        }
+        let relation = self.resolve_in_schema(target).map(|(_, relation)| relation);
+        if self.statement_starts_with(&["INSERT", "REPLACE"]) {
+            return TargetOrder::Insert {
+                generated_key: relation.and_then(generated_key),
+            };
+        }
+        if self.statement_starts_with(&["UPDATE"]) {
+            return TargetOrder::Update {
+                keys: relation.map(key_columns).unwrap_or_default(),
+            };
+        }
+        TargetOrder::AsDeclared
     }
 
     /// The table the statement changes (`INSERT INTO t`, `UPDATE t`): the
@@ -652,108 +664,113 @@ impl<'a> Completer<'a> {
     /// After `qualifier.`: that alias's or table's columns, or that schema's tables.
     pub(super) fn members(&self, qualifier: &str) -> Vec<Suggestion> {
         // `NEW.` and `OLD.` in a trigger: the row of its table.
-        if let Some(columns) = self.trigger_row(qualifier) {
-            let mut suggestions: Vec<Suggestion> = columns
-                .iter()
-                .map(|column| self.column_suggestion(None, column))
-                .collect();
+        if let Some(row) = self.trigger_row(qualifier) {
+            let mut suggestions = self.bare_columns(&row);
             self.compared_name_first(&mut suggestions, qualifier);
             return suggestions;
         }
-        // `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the row that wasn't inserted.
         if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.statement_mentions("CONFLICT") {
-            let mut suggestions: Vec<Suggestion> = self
-                .target_source()
-                .map(|target| {
-                    self.columns_of(target)
-                        .iter()
-                        .map(|column| self.column_suggestion(None, column))
-                        .collect()
-                })
-                .unwrap_or_default();
-            // `SET name = EXCLUDED.|`: an upsert copies like to like.
-            if let Some(assigned) = self.compared_with_member() {
-                suggestions.sort_by_key(|suggestion| {
-                    !suggestion
-                        .column()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&assigned.name))
-                });
-            }
-            return suggestions;
+            return self.excluded_members();
         }
-        let source = self.scope.sources.iter().find(|source| {
-            source
-                .reference_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case(qualifier))
-        });
-        let columns = source
-            .map(|source| self.columns_of(source))
-            .unwrap_or_default();
-        if let Some(source) = source.filter(|_| !columns.is_empty()) {
-            // In a join condition, the columns a foreign key links come first.
-            let linking = self.linking_columns(source);
-            let mut suggestions: Vec<Suggestion> = columns
-                .iter()
-                .map(|column| self.column_suggestion(None, column))
-                .collect();
-            if self.dialect == crate::Dialect::Sqlite
-                && !self.scope.prefix.is_empty()
-                && self.resolve_in_schema(source).is_some_and(|(_, relation)| {
-                    relation.kind == crate::schema::RelationKind::Table
-                })
-            {
-                suggestions.push(self.column_suggestion(None, &ColumnOf::ROWID));
-            }
-            suggestions.sort_by_key(|suggestion| {
-                let column = suggestion.column().unwrap_or_default();
-                linking
-                    .iter()
-                    .position(|name| name.eq_ignore_ascii_case(column))
-                    .unwrap_or(usize::MAX)
-            });
-            if linking.is_empty() {
-                self.compared_name_first(&mut suggestions, qualifier);
-                self.order_members(&mut suggestions, source, qualifier);
-            }
-            return suggestions;
+        if let Some(members) = self.source_members(qualifier) {
+            return members;
         }
-        // `JOIN billing.|`: whole join clauses for that schema's tables first.
-        let schema_joins: Vec<Suggestion> = if self.typing_after_join() {
-            self.join_clauses_in(qualifier)
-        } else {
-            Vec::new()
-        };
-        let in_namespace: Vec<Suggestion> = self
-            .schema
-            .relations()
-            .filter(|(namespace, _)| namespace.eq_ignore_ascii_case(qualifier))
-            .map(|(namespace, relation)| Suggestion {
-                label: relation.name.clone(),
-                insert: self.identifier(&relation.name),
-                kind: relation_kind(relation),
-                detail: qualifier.to_string(),
-                names: Names::Table {
-                    namespace: namespace.to_string(),
-                },
-            })
-            .collect();
-        let in_namespace = [
-            in_namespace,
-            self.functions_in(qualifier, self.typing_a_table()),
-        ]
-        .concat();
+        let in_namespace = self.namespace_members(qualifier);
         if !in_namespace.is_empty() {
+            // `JOIN billing.|`: whole join clauses for that schema's tables first.
+            let schema_joins = if self.typing_after_join() {
+                self.join_clauses_in(qualifier)
+            } else {
+                Vec::new()
+            };
             return [schema_joins, in_namespace].concat();
         }
         // A table used by its full name without being in FROM yet: `orders.`.
         self.find_relation(None, qualifier)
-            .map(|(_, relation)| {
-                ColumnOf::all_of(relation)
-                    .iter()
-                    .map(|column| self.column_suggestion(None, column))
-                    .collect()
-            })
+            .map(|(_, relation)| self.bare_columns(&ColumnOf::all_of(relation)))
             .unwrap_or_default()
+    }
+
+    /// `columns`, unqualified.
+    fn bare_columns(&self, columns: &[ColumnOf]) -> Vec<Suggestion> {
+        columns
+            .iter()
+            .map(|column| self.column_suggestion(None, column))
+            .collect()
+    }
+
+    /// `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the columns of the row
+    /// that wasn't inserted. In `SET name = EXCLUDED.|`, an upsert copies
+    /// like to like: `name` first.
+    fn excluded_members(&self) -> Vec<Suggestion> {
+        let mut suggestions = self
+            .target_source()
+            .map(|target| self.bare_columns(&self.columns_of(target)))
+            .unwrap_or_default();
+        if let Some(assigned) = self.compared_with_member() {
+            suggestions.sort_by_key(|suggestion| {
+                !suggestion
+                    .column()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&assigned.name))
+            });
+        }
+        suggestions
+    }
+
+    /// The columns of the source the query names `qualifier`, ordered for
+    /// what's being written. `None` when there's no such source, or the
+    /// columns of the one there are unknown.
+    fn source_members(&self, qualifier: &str) -> Option<Vec<Suggestion>> {
+        let source = self.scope.sources.iter().find(|source| {
+            source
+                .reference_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(qualifier))
+        })?;
+        let columns = self.columns_of(source);
+        if columns.is_empty() {
+            return None;
+        }
+        let mut suggestions = self.bare_columns(&columns);
+        if self.dialect == crate::Dialect::Sqlite
+            && !self.scope.prefix.is_empty()
+            && self.is_schema_table(source)
+        {
+            suggestions.push(self.column_suggestion(None, &ColumnOf::ROWID));
+        }
+        // In a join condition, the columns a foreign key links come first.
+        let linking = self.linking_columns(source);
+        suggestions.sort_by_key(|suggestion| {
+            let column = suggestion.column().unwrap_or_default();
+            linking
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(column))
+                .unwrap_or(usize::MAX)
+        });
+        if linking.is_empty() {
+            self.compared_name_first(&mut suggestions, qualifier);
+            self.order_members(&mut suggestions, source, qualifier);
+        }
+        Some(suggestions)
+    }
+
+    /// After `namespace.`: its tables, views and functions.
+    fn namespace_members(&self, namespace: &str) -> Vec<Suggestion> {
+        let relations = self
+            .schema
+            .relations()
+            .filter(|(candidate, _)| candidate.eq_ignore_ascii_case(namespace))
+            .map(|(candidate, relation)| Suggestion {
+                label: relation.name.clone(),
+                insert: self.identifier(&relation.name),
+                kind: relation_kind(relation),
+                detail: namespace.to_string(),
+                names: Names::Table {
+                    namespace: candidate.to_string(),
+                },
+            });
+        relations
+            .chain(self.functions_in(namespace, self.typing_a_table()))
+            .collect()
     }
 
     /// The columns a source provides, expanding `*` in CTEs and subqueries
@@ -987,62 +1004,16 @@ impl<'a> Completer<'a> {
         origins: &[Option<String>],
         readers: Vec<(&'a str, &'a Relation)>,
     ) -> (String, Relation) {
-        let origin = |position: usize| -> &str {
-            origins
-                .get(position)
-                .and_then(Option::as_deref)
-                .unwrap_or(&columns[position])
-        };
-        // Output column `position` reads `column` of `relation`.
-        let output_reading = |relation: &Relation, column: &str| {
-            (0..columns.len()).find(|&position| {
-                origin(position).eq_ignore_ascii_case(column)
-                    && relation
-                        .columns
-                        .iter()
-                        .any(|own| own.name.eq_ignore_ascii_case(column))
-            })
-        };
-        let mut foreign_keys = Vec::new();
-        let mut stands_for: Option<(&str, &Relation, Vec<String>)> = None;
-        for (namespace, relation) in &readers {
-            for key in &relation.foreign_keys {
-                let renamed: Option<Vec<String>> = key
-                    .columns
-                    .iter()
-                    .map(|column| {
-                        output_reading(relation, column).map(|position| columns[position].clone())
-                    })
-                    .collect();
-                if let Some(renamed) = renamed {
-                    foreign_keys.push(crate::schema::ForeignKey {
-                        columns: renamed,
-                        ..key.clone()
-                    });
-                }
-            }
-            let key: Option<Vec<String>> = relation
-                .primary_key
-                .iter()
-                .map(|column| {
-                    output_reading(relation, column).map(|position| columns[position].clone())
-                })
-                .collect();
-            if stands_for.is_none()
-                && let Some(key) = key.filter(|key| !key.is_empty())
-            {
-                stands_for = Some((namespace, relation, key));
-            }
-        }
-        let column_infos = columns
+        let outputs = Outputs { columns, origins };
+        let foreign_keys = readers
             .iter()
-            .map(|column| ColumnInfo {
-                name: column.clone(),
-                type_name: String::new(),
-                nullable: true,
-                values: Vec::new(),
-            })
+            .flat_map(|(_, relation)| outputs.carried_foreign_keys(relation))
             .collect();
+        let stands_for = readers.iter().find_map(|(namespace, relation)| {
+            outputs
+                .carried_primary_key(relation)
+                .map(|key| (*namespace, *relation, key))
+        });
         let (namespace, relation_name, primary_key) = match stands_for {
             // Standing for a table: its key, under its name, so keys to it reach here too.
             Some((namespace, relation, key)) => (namespace.to_string(), relation.name.clone(), key),
@@ -1051,7 +1022,15 @@ impl<'a> Completer<'a> {
         let relation = Relation {
             name: relation_name,
             kind: crate::schema::RelationKind::View,
-            columns: column_infos,
+            columns: columns
+                .iter()
+                .map(|column| ColumnInfo {
+                    name: column.clone(),
+                    type_name: String::new(),
+                    nullable: true,
+                    values: Vec::new(),
+                })
+                .collect(),
             primary_key,
             foreign_keys,
             definition: None,
@@ -1098,6 +1077,123 @@ impl<'a> Completer<'a> {
                     })
                     .map(|(relation_namespace, relation)| (relation_namespace.as_str(), relation))
             })
+    }
+}
+
+/// How early a target column is wanted, lower first.
+enum TargetOrder {
+    /// `ON CONFLICT (|`: the inserted columns first.
+    ConflictTarget {
+        inserted: Vec<String>,
+    },
+    /// `DO UPDATE SET |`: inserted columns first, the conflict key last.
+    Upsert {
+        inserted: Vec<String>,
+        conflict_key: Vec<String>,
+    },
+    /// `INSERT INTO t (|`: a generated integer key last.
+    Insert {
+        generated_key: Option<String>,
+    },
+    /// `UPDATE t SET |`: keys last, since data is what changes.
+    Update {
+        keys: Vec<String>,
+    },
+    AsDeclared,
+}
+
+impl TargetOrder {
+    /// The rank of the column `name`, in lowercase.
+    fn rank(&self, name: &str) -> u8 {
+        let listed = |columns: &[String]| columns.iter().any(|column| column == name);
+        match self {
+            TargetOrder::ConflictTarget { inserted } => u8::from(!listed(inserted)),
+            TargetOrder::Upsert { conflict_key, .. } if listed(conflict_key) => 2,
+            TargetOrder::Upsert { inserted, .. } => u8::from(!listed(inserted)),
+            TargetOrder::Insert { generated_key } => {
+                u8::from(generated_key.as_deref() == Some(name))
+            }
+            TargetOrder::Update { keys } => u8::from(listed(keys)),
+            TargetOrder::AsDeclared => 0,
+        }
+    }
+}
+
+/// A relation's primary key when it's one integer column, which the
+/// database generates, in lowercase.
+fn generated_key(relation: &Relation) -> Option<String> {
+    let [key] = relation.primary_key.as_slice() else {
+        return None;
+    };
+    let column = relation.columns.iter().find(|column| &column.name == key)?;
+    (super::ranking::Family::of(&column.type_name) == Some(super::ranking::Family::Number))
+        .then(|| key.to_lowercase())
+}
+
+/// The columns of a relation's keys, primary and foreign, in lowercase.
+fn key_columns(relation: &Relation) -> Vec<String> {
+    relation
+        .primary_key
+        .iter()
+        .chain(relation.foreign_keys.iter().flat_map(|key| &key.columns))
+        .map(|column| column.to_lowercase())
+        .collect()
+}
+
+/// A derived table's output columns, with the column of its tables each
+/// plainly reads (`None`: the one of its own name).
+struct Outputs<'c> {
+    columns: &'c [String],
+    origins: &'c [Option<String>],
+}
+
+impl Outputs<'_> {
+    /// The column output `position` reads.
+    fn origin(&self, position: usize) -> &str {
+        self.origins
+            .get(position)
+            .and_then(Option::as_deref)
+            .unwrap_or(&self.columns[position])
+    }
+
+    /// The output reading `column` of `relation`, if one does.
+    fn reading(&self, relation: &Relation, column: &str) -> Option<&String> {
+        let position = (0..self.columns.len()).find(|&position| {
+            self.origin(position).eq_ignore_ascii_case(column)
+                && relation
+                    .columns
+                    .iter()
+                    .any(|own| own.name.eq_ignore_ascii_case(column))
+        })?;
+        Some(&self.columns[position])
+    }
+
+    /// `columns` of `relation` as the outputs that read them, if all are read.
+    fn renamed(&self, relation: &Relation, columns: &[String]) -> Option<Vec<String>> {
+        columns
+            .iter()
+            .map(|column| self.reading(relation, column).cloned())
+            .collect()
+    }
+
+    /// The foreign keys of `relation` the outputs carry whole, renamed to them.
+    fn carried_foreign_keys(&self, relation: &Relation) -> Vec<ForeignKey> {
+        relation
+            .foreign_keys
+            .iter()
+            .filter_map(|key| {
+                Some(ForeignKey {
+                    columns: self.renamed(relation, &key.columns)?,
+                    ..key.clone()
+                })
+            })
+            .collect()
+    }
+
+    /// The primary key of `relation`, if the outputs carry it whole.
+    fn carried_primary_key(&self, relation: &Relation) -> Option<Vec<String>> {
+        self.renamed(relation, &relation.primary_key)
+            .filter(|key| !key.is_empty())
     }
 }
 
