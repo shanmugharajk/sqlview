@@ -77,6 +77,16 @@ fn main() {
         screen.press("cmd-enter");
         screen.save(&output_dir.join(format!("results-{theme_name}.png")));
 
+        // Completion: a join from the foreign key, then an alias's columns.
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM orders o JOIN ");
+        screen.save(&output_dir.join(format!("complete-join-{theme_name}.png")));
+        screen.press("escape");
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM orders o WHERE o.");
+        screen.save(&output_dir.join(format!("complete-columns-{theme_name}.png")));
+        screen.press("escape");
+
         let mut screen = Screen::open(mode);
         screen.press("cmd-n");
         screen.save(&output_dir.join(format!("connect-{theme_name}.png")));
