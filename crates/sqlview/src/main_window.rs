@@ -160,6 +160,18 @@ impl MainWindow {
         main.show_connections(cx);
         if let Some(store) = &main.store {
             crate::query_history::open(store.history_path(), cx);
+            // Once the schema cache is open, every saved connection can
+            // complete from the schema it had last time.
+            let cache_open = crate::schema_cache::open(store.history_path(), cx);
+            cx.spawn(async move |this, cx| {
+                cache_open.await;
+                let _ = this.update(cx, |this, cx| {
+                    for connection in &this.connections {
+                        connection.update(cx, |connection, cx| connection.load_cached_schema(cx));
+                    }
+                });
+            })
+            .detach();
             // Quitting saves everything; so does closing the window, which
             // releases this view before the app gets to quit.
             cx.on_app_quit(|this, cx| {

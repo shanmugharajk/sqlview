@@ -45,6 +45,9 @@ pub struct Connection {
     password: Password,
     state: State,
     schema: Option<Arc<Schema>>,
+    /// The schema as last loaded, from the cache on disk, for completion
+    /// while the connection is closed.
+    cached_schema: Option<Arc<Schema>>,
     /// Reads the schema; `None` while closed.
     session: Option<SessionHandle>,
 }
@@ -57,8 +60,28 @@ impl Connection {
             password,
             state: State::Closed,
             schema: None,
+            cached_schema: None,
             session: None,
         }
+    }
+
+    /// Reads the schema cached the last time the connection was open.
+    pub fn load_cached_schema(&mut self, cx: &mut Context<Self>) {
+        let loading = crate::schema_cache::load(self.saved.key(), cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(schema) = loading.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.cached_schema = Some(Arc::new(schema));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The schema to complete from: the live one, or else the cached one.
+    pub fn completion_schema(&self) -> Option<&Arc<Schema>> {
+        self.schema.as_ref().or(self.cached_schema.as_ref())
     }
 
     pub fn saved(&self) -> &SavedConnection {
@@ -190,7 +213,9 @@ impl Connection {
                 match loaded {
                     Ok(schema) => {
                         crate::trace::schema_loaded();
-                        this.schema = Some(Arc::new(schema));
+                        let schema = Arc::new(schema);
+                        crate::schema_cache::save(this.saved.key(), schema.clone(), cx);
+                        this.schema = Some(schema);
                     }
                     Err(error) if this.state != State::Connecting => {
                         this.state =

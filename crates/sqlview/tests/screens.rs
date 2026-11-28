@@ -158,6 +158,13 @@ fn main() {
         // It comes back as text, with its connection listed and not connected.
         let mut screen = Screen::open_with_store(mode, Some(store));
         screen.save(&output_dir.join(format!("restored-{theme_name}.png")));
+        // Completion works before connecting, from the schema cached last time.
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM orders o WHERE o.");
+        screen.save(&output_dir.join(format!("complete-from-cache-{theme_name}.png")));
+        screen.press("escape");
+        screen.press("cmd-a");
+        screen.type_text("SELECT name FROM customers;");
 
         // Every query run goes in the history; ⌘Y shows it.
         screen.press("cmd-enter");

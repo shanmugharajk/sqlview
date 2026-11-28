@@ -121,7 +121,7 @@ impl QueryTab {
         // Nothing on screen changes with it, so the tab doesn't redraw: the
         // frame that shows a connection's tables stays cheap.
         cx.observe(&connection, |this, connection, cx| {
-            if let Some(schema) = connection.read(cx).schema() {
+            if let Some(schema) = connection.read(cx).completion_schema() {
                 this.completion.set_schema(schema.clone());
             }
         })
@@ -161,7 +161,7 @@ impl QueryTab {
                 .row_header(false)
         });
 
-        if let Some(schema) = connection.read(cx).schema() {
+        if let Some(schema) = connection.read(cx).completion_schema() {
             completion.set_schema(schema.clone());
         }
         Self {
