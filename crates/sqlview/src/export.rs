@@ -30,7 +30,18 @@ impl Format {
 /// Writes `snapshot` to `path` in `format`. Returns how many rows were written.
 pub fn export(snapshot: &Snapshot, format: Format, path: &Path) -> io::Result<usize> {
     let partial = path.with_extension(format!("{}.partial", format.extension()));
-    let mut out = BufWriter::new(File::create(&partial)?);
+    let written = write_file(snapshot, format, &partial).and_then(|rows| {
+        std::fs::rename(&partial, path)?;
+        Ok(rows)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+fn write_file(snapshot: &Snapshot, format: Format, path: &Path) -> io::Result<usize> {
+    let mut out = BufWriter::new(File::create(path)?);
     let rows = match format {
         Format::Csv => write_csv(snapshot, &mut out)?,
         Format::Json => write_json(snapshot, &mut out)?,
@@ -38,7 +49,6 @@ pub fn export(snapshot: &Snapshot, format: Format, path: &Path) -> io::Result<us
     out.into_inner()
         .map_err(io::IntoInnerError::into_error)?
         .sync_all()?;
-    std::fs::rename(&partial, path)?;
     Ok(rows)
 }
 
@@ -72,14 +82,15 @@ fn csv_field(text: &str) -> String {
     }
 }
 
-/// A JSON array with one object per row, keyed by column name. Numbers and
-/// booleans keep their type; NULL is `null`; bytes are hex text.
+/// A JSON array with one object per row, keyed by column name (a repeated
+/// name gets a suffix: `id`, `id_2`). Numbers and booleans keep their type;
+/// NULL is `null`; bytes are hex text.
 pub fn write_json(snapshot: &Snapshot, out: &mut impl Write) -> io::Result<usize> {
-    let names: Vec<String> = snapshot
-        .columns
-        .iter()
-        .map(|column| json_string(&column.name))
-        .collect();
+    let names: Vec<String> =
+        unique_keys(snapshot.columns.iter().map(|column| column.name.as_str()))
+            .iter()
+            .map(|name| json_string(name))
+            .collect();
     write!(out, "[")?;
     let mut rows = 0;
     for row in snapshot.rows() {
@@ -116,14 +127,39 @@ fn json_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string always serializes")
 }
 
-/// Whether `text` is a number JSON accepts as written: `-12.50`, `3e8`.
+/// Column names made unique as JSON keys: a repeat gets `_2`, `_3`, …
+fn unique_keys<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for name in names {
+        let mut key = name.to_string();
+        let mut suffix = 2;
+        while keys.contains(&key) {
+            key = format!("{name}_{suffix}");
+            suffix += 1;
+        }
+        keys.push(key);
+    }
+    keys
+}
+
+/// Whether `text` is a number exactly as JSON writes one: `-12.50`, `3e8`,
+/// but not `01`, `.5`, `1.` or `+1`.
 fn is_json_number(text: &str) -> bool {
-    !text.starts_with(['+', '.'])
-        && !text.ends_with('.')
-        && text.parse::<f64>().is_ok_and(f64::is_finite)
-        && text
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | 'e' | 'E' | '+'))
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (mantissa, None),
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let whole_ok = digits(whole) && (whole == "0" || !whole.starts_with('0'));
+    let fraction_ok = fraction.is_none_or(digits);
+    let exponent_ok = exponent
+        .is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)));
+    whole_ok && fraction_ok && exponent_ok
 }
 
 #[cfg(test)]
@@ -170,6 +206,32 @@ mod tests {
         assert_eq!(parsed[0]["id"], 1);
         assert_eq!(parsed[1]["note"], "a, \"quoted\"\nline");
         assert!(parsed[1]["total"].is_null());
+    }
+
+    #[test]
+    fn json_numbers_are_exactly_json() {
+        for good in ["0", "-12.50", "3e8", "1.5E-3", "10"] {
+            assert!(is_json_number(good), "{good}");
+        }
+        for bad in ["01", ".5", "-.5", "1.", "+1", "1e", "NaN", "", "-"] {
+            assert!(!is_json_number(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn repeated_column_names_get_their_own_keys() {
+        assert_eq!(
+            unique_keys(["id", "id", "name", "id"].into_iter()),
+            ["id", "id_2", "name", "id_3"]
+        );
+    }
+
+    #[test]
+    fn a_failed_export_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-folder").join("out.csv");
+        assert!(export(&sample(), Format::Csv, &path).is_err());
+        assert!(!dir.path().join("missing-folder").exists());
     }
 
     #[test]
