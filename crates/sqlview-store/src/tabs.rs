@@ -50,6 +50,13 @@ pub struct SavedTab {
     /// may be newer than the file: unsaved changes survive quitting too.
     #[serde(default)]
     pub file: Option<PathBuf>,
+    /// A fingerprint of what sqlview last read from or wrote to the file,
+    /// to notice it was changed by another program meanwhile.
+    #[serde(default)]
+    pub file_contents: Option<u64>,
+    /// Whether the tab had changes its file doesn't.
+    #[serde(default)]
+    pub dirty: bool,
 }
 
 /// What one save writes.
@@ -186,6 +193,8 @@ mod tests {
             }),
             cursor: 3,
             file: None,
+            file_contents: None,
+            dirty: false,
         }
     }
 

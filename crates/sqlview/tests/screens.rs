@@ -314,7 +314,7 @@ impl Screen {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 main.update(cx, |main, cx| {
-                    main.open_sqlite(path.to_path_buf(), window, cx)
+                    main.open_path(path.to_path_buf(), window, cx)
                 })
                 .expect("the window is open");
             })

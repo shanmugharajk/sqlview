@@ -63,8 +63,9 @@ pub struct QueryTab {
     unconfirmed: Option<UnconfirmedRun>,
     /// A run held back until the user agrees to connect.
     awaiting_connection: Option<PendingRun>,
-    /// How the last export went, for the status line.
-    export_note: Option<String>,
+    /// A word for the status line: how the last export went, or why a save
+    /// didn't happen.
+    note: Option<String>,
     /// The history panel, while it's open in place of the results.
     history: Option<(Entity<HistoryPanel>, Subscription)>,
 }
@@ -179,7 +180,7 @@ impl QueryTab {
             in_transaction: false,
             unconfirmed: None,
             awaiting_connection: None,
-            export_note: None,
+            note: None,
             history: None,
         }
     }
@@ -211,6 +212,12 @@ impl QueryTab {
             let cursor = text.floor_char_boundary(cursor.min(text.len()));
             editor.set_selected_range(cursor..cursor, cx);
         });
+    }
+
+    /// Shows `note` in the status line until the next run.
+    pub fn show_note(&mut self, note: String, cx: &mut Context<Self>) {
+        self.note = Some(note);
+        cx.notify();
     }
 
     pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
@@ -281,7 +288,7 @@ impl QueryTab {
                 Err(error) => format!("Couldn't export: {error}"),
             };
             let _ = this.update(cx, |this, cx| {
-                this.export_note = Some(note);
+                this.note = Some(note);
                 cx.notify();
             });
         })
@@ -395,7 +402,7 @@ impl QueryTab {
         if let RunState::Running(run) = &self.run {
             session.cancel(run.id);
         }
-        self.export_note = None;
+        self.note = None;
         self.history = None;
         let execution = session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
@@ -1061,7 +1068,7 @@ impl QueryTab {
             .text_xs()
             .text_color(color)
             .child(div().flex_1().truncate().child(text))
-            .children(self.export_note.clone().map(|note| {
+            .children(self.note.clone().map(|note| {
                 div()
                     .flex_none()
                     .mr(px(12.))

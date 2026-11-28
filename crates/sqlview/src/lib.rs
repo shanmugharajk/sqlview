@@ -21,6 +21,7 @@ pub mod session_worker;
 pub mod sidebar;
 pub mod sql_completion;
 pub mod sql_highlighter;
+pub mod tab_files;
 pub mod theme;
 pub mod trace;
 pub mod welcome;
