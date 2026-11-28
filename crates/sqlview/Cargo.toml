@@ -7,8 +7,11 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+anyhow = "1"
 flume = "0.12"
 gpui-kit.workspace = true
+# The editor's completion menu speaks these types; match gpui-base's version.
+lsp-types = { version = "=0.97.0", features = ["proposed"] }
 security-framework = "3"
 serde_json.workspace = true
 sqlview-driver = { path = "../sqlview-driver" }

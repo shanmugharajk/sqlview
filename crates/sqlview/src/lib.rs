@@ -12,6 +12,7 @@ pub mod result_set;
 pub mod results_table;
 pub mod session_worker;
 pub mod sidebar;
+pub mod sql_completion;
 pub mod sql_highlighter;
 pub mod theme;
 pub mod trace;

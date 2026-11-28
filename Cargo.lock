@@ -6898,10 +6898,12 @@ dependencies = [
 name = "sqlview"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "flume",
  "gpui-kit",
  "image",
  "libc",
+ "lsp-types",
  "security-framework",
  "serde_json",
  "sqlview-driver",
