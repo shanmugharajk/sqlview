@@ -116,8 +116,8 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 
 ## M7 · Row editing 🚧
 
-- Edit cells, add and delete rows in the table data view, with clear pending-change state
-- ⌘S in the grid commits, after the generated SQL can be reviewed; Discard throws the changes away
+- ✅ Edit cells, add and delete rows in the table data view (a table opened from the sidebar), with clear pending-change state: changed cells amber, new rows green, deleted rows struck through; a table with no key stays read-only and says why
+- ✅ ⌘S in the grid commits, after the generated SQL can be reviewed; Discard throws the changes away; the table reloads after a commit
 - ✅ Commit rules from the [architecture](../design/architecture.md#row-editing): primary key or `rowid`, original values in the `WHERE`, one row per statement, savepoints inside the user's transaction (the SQL and the commit, tested against a real database; the grid comes next)
 
 ## M8 · Optimization and polish ⬜
