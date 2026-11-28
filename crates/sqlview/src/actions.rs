@@ -21,6 +21,18 @@ actions!(
         CopySelection,
         /// Copy the row under the context menu, tab-separated.
         CopyRow,
+        /// Mark the row under the context menu to be deleted (or undo that).
+        DeleteRow,
+        /// Set the cell under the context menu to NULL.
+        SetNull,
+        /// Add a new row to the table's grid.
+        AddRow,
+        /// Commit the grid's staged edits.
+        CommitEdits,
+        /// Throw the grid's staged edits away.
+        DiscardEdits,
+        /// Stop editing a cell, keeping what it had.
+        CancelCellEdit,
         /// Leave the current form without doing anything.
         Cancel,
         /// Open a new tab, on the same database as the one showing.
@@ -66,6 +78,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-alt-f", FormatSql, Some("QueryTab")),
         KeyBinding::new("cmd-y", ShowHistory, Some("QueryTab")),
         KeyBinding::new("cmd-c", CopySelection, Some("QueryTab > DataTable")),
+        // In the grid, ⌘S commits its edits (in the editor it saves the file).
+        KeyBinding::new("cmd-s", CommitEdits, Some("QueryTab > DataTable")),
+        KeyBinding::new("cmd-s", CommitEdits, Some("CellEditor")),
+        KeyBinding::new("escape", CancelCellEdit, Some("CellEditor")),
         KeyBinding::new("escape", Cancel, Some("PostgresConnect")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

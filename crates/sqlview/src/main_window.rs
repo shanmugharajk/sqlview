@@ -256,6 +256,11 @@ impl MainWindow {
         main
     }
 
+    /// The tab showing, if any.
+    pub fn active_tab(&self) -> Option<Entity<QueryTab>> {
+        self.tabs.get(self.active).map(|tab| tab.query.clone())
+    }
+
     /// Brings back a tab from the last session, as text, on its connection.
     fn restore_tab(&mut self, saved: SavedTab, window: &mut Window, cx: &mut Context<Self>) {
         // A tab with no connection (from before connections were saved) has

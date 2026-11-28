@@ -1,5 +1,7 @@
 //! The results grid: a virtualized table over a [`ResultSet`].
 
+use gpui_kit::component::Sizable;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{
     Column as TableColumn, TableDelegate, TableSelection, TableState,
@@ -8,8 +10,10 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
 
-use crate::actions::CopyRow;
+use crate::actions::{CopyRow, DeleteRow, SetNull};
+use crate::grid_edits::{GridEdits, Shown};
 use crate::result_set::{ResultSet, copy_text, display_text};
+use sqlview_sql::row_edits::Value;
 
 /// Column width limits, and the rough width of one character in the grid's font.
 const MIN_COLUMN_WIDTH: f32 = 64.;
@@ -35,6 +39,17 @@ pub struct ResultsTable {
     empty: ShownResult,
     /// The row the context menu was last opened on.
     context_menu_row: Option<usize>,
+    /// Edits staged in the grid, when it shows a table that can be edited.
+    edits: Option<GridEdits>,
+    /// The cell being typed in, and its field.
+    editing: Option<CellEditing>,
+}
+
+/// A cell being edited in place.
+pub struct CellEditing {
+    pub row: usize,
+    pub column: usize,
+    pub input: Entity<InputState>,
 }
 
 #[derive(Default)]
@@ -50,6 +65,54 @@ impl ResultsTable {
         self.results.clear();
         self.active = 0;
         self.context_menu_row = None;
+        self.edits = None;
+        self.editing = None;
+    }
+
+    /// Makes the grid editable with `edits`, or read-only with `None`.
+    pub fn set_edits(&mut self, edits: Option<GridEdits>) {
+        self.edits = edits;
+        self.editing = None;
+    }
+
+    pub fn edits(&self) -> Option<&GridEdits> {
+        self.edits.as_ref()
+    }
+
+    /// The staged edits and the result they apply to.
+    pub fn edits_mut(&mut self) -> Option<(&mut GridEdits, &ResultSet)> {
+        let result = &self.results.get(self.active)?.result;
+        Some((self.edits.as_mut()?, result))
+    }
+
+    pub fn editing(&self) -> Option<&CellEditing> {
+        self.editing.as_ref()
+    }
+
+    pub fn set_editing(&mut self, editing: Option<CellEditing>) {
+        self.editing = editing;
+    }
+
+    /// The row the context menu was opened on, or else the selection's row.
+    pub fn take_menu_row(&mut self, selection: TableSelection) -> Option<usize> {
+        self.context_menu_row.take().or(match selection {
+            TableSelection::Row(row) | TableSelection::Cell(row, _) => Some(row),
+            _ => None,
+        })
+    }
+
+    /// The text a cell shows with the edits applied, for editing it.
+    pub fn editable_text(&self, row: usize, column: usize) -> String {
+        let result = self.result();
+        let shown = self
+            .edits
+            .as_ref()
+            .map_or(Shown::Original, |edits| edits.shown(result, row, column));
+        match shown {
+            Shown::Original => copy_text(result.cell(row, column)),
+            Shown::Changed(Value::Text(text)) | Shown::New(Some(Value::Text(text))) => text,
+            Shown::Changed(Value::Null) | Shown::New(_) => String::new(),
+        }
     }
 
     /// Starts a new result set and shows it.
@@ -154,6 +217,29 @@ impl ResultsTable {
     }
 }
 
+/// A cell whose value was edited, in `color`.
+fn edited_cell(value: Value, color: Hsla, theme: &gpui_kit::component::theme::Theme) -> AnyElement {
+    match value {
+        Value::Null => muted_cell("NULL", theme),
+        Value::Text(text) => div()
+            .text_size(px(CELL_TEXT_SIZE))
+            .truncate()
+            .text_color(color)
+            .child(text)
+            .into_any_element(),
+    }
+}
+
+/// NULL or DEFAULT, small and quiet.
+fn muted_cell(label: &'static str, theme: &gpui_kit::component::theme::Theme) -> AnyElement {
+    div()
+        .text_size(px(NULL_TEXT_SIZE))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground.opacity(0.7))
+        .child(label)
+        .into_any_element()
+}
+
 /// Widths that fit each column's header and its first rows, within limits.
 fn measure_column_widths(result: &ResultSet) -> Vec<Pixels> {
     let rows = result.row_count().min(ROWS_SAMPLED_FOR_WIDTH);
@@ -179,7 +265,10 @@ impl TableDelegate for ResultsTable {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.result().row_count()
+        match &self.edits {
+            Some(edits) => edits.rows(self.result()),
+            None => self.result().row_count(),
+        }
     }
 
     fn column(&self, index: usize, _: &App) -> TableColumn {
@@ -206,15 +295,55 @@ impl TableDelegate for ResultsTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        if let Some(editing) = &self.editing
+            && (editing.row, editing.column) == (row, column)
+        {
+            return div()
+                .key_context("CellEditor")
+                .child(Input::new(&editing.input).xsmall().appearance(false))
+                .into_any_element();
+        }
         let theme = cx.theme();
         let result = self.result();
+        // With edits: changed cells in amber, new rows in green, deleted
+        // rows struck through.
+        if let Some(edits) = &self.edits {
+            let color = if edits.is_new(result, row) {
+                Some(theme.success)
+            } else if edits.is_deleted(row) {
+                Some(theme.danger)
+            } else {
+                None
+            };
+            match edits.shown(result, row, column) {
+                Shown::Changed(value) => return edited_cell(value, theme.warning, theme),
+                Shown::New(value) => {
+                    return match value {
+                        Some(value) => edited_cell(value, theme.success, theme),
+                        None => muted_cell("DEFAULT", theme),
+                    };
+                }
+                Shown::Original => {
+                    if let Some(color) = color {
+                        return div()
+                            .text_size(px(CELL_TEXT_SIZE))
+                            .truncate()
+                            .line_through()
+                            .text_color(color.opacity(0.8))
+                            .child(display_text(result.cell(row, column)))
+                            .into_any_element();
+                    }
+                }
+            }
+        }
         let cell = result.cell(row, column);
         if cell == Cell::Null {
             return div()
                 .text_size(px(NULL_TEXT_SIZE))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted_foreground.opacity(0.7))
-                .child("NULL");
+                .child("NULL")
+                .into_any_element();
         }
         // Structured values keep the monospace font; everything else reads as text.
         let structured = matches!(
@@ -227,8 +356,10 @@ impl TableDelegate for ResultsTable {
             .child(display_text(cell));
         if structured {
             text.font_family(theme.mono_font_family.clone())
+                .into_any_element()
         } else {
             text.font_features(TABULAR_DIGITS.clone())
+                .into_any_element()
         }
     }
 
@@ -240,7 +371,14 @@ impl TableDelegate for ResultsTable {
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         self.context_menu_row = Some(row);
-        menu.menu("Copy Row", Box::new(CopyRow))
+        let menu = menu.menu("Copy Row", Box::new(CopyRow));
+        if self.edits.is_some() {
+            menu.separator()
+                .menu("Set to NULL", Box::new(SetNull))
+                .menu("Delete Row", Box::new(DeleteRow))
+        } else {
+            menu
+        }
     }
 
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {

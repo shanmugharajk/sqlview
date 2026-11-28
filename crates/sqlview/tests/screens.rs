@@ -63,6 +63,34 @@ fn main() {
         screen.click(r#"relation:0:"main"."customers""#);
         screen.click(r#"expand:0:"main"."orders""#);
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
+
+        // Edit the table in its grid: rename a customer, add one, review, commit.
+        let customers_before: usize = query_one(&database, "SELECT count(*) FROM customers")
+            .parse()
+            .unwrap();
+        let renamed = format!("Ada {theme_name}");
+        screen.double_click_cell(0, 1);
+        screen.press("cmd-a");
+        screen.type_text(&renamed);
+        screen.press("enter");
+        // A new row starts with its first column past the key ready to type in.
+        screen.click("add-row");
+        screen.type_text("New customer");
+        screen.press("enter");
+        screen.save(&output_dir.join(format!("grid-edits-{theme_name}.png")));
+        screen.click("review-edits");
+        screen.save(&output_dir.join(format!("grid-review-{theme_name}.png")));
+        screen.click("commit-edits");
+        screen.settle_for(Duration::from_millis(400));
+        screen.save(&output_dir.join(format!("grid-committed-{theme_name}.png")));
+        assert_eq!(
+            query_one(&database, "SELECT name FROM customers WHERE id = 1"),
+            renamed
+        );
+        assert_eq!(
+            query_one(&database, "SELECT count(*) FROM customers"),
+            (customers_before + 1).to_string()
+        );
         // The indexes, in a group that opens; one's definition in a new tab.
         screen.click(r#"expand:0:"main"."orders""#);
         screen.click(r#"group:0:"main":Indexes"#);
@@ -255,6 +283,27 @@ fn create_sample_database(dir: &Path) -> PathBuf {
     path
 }
 
+/// The first value of `sql`'s first row, as text, read straight from the file.
+fn query_one(database: &Path, sql: &str) -> String {
+    let config = SqliteConfig {
+        path: database.to_path_buf(),
+        read_only: true,
+    };
+    let mut session = sqlview_sqlite::open(&config).expect("open the sample database");
+    let mut value = None;
+    session
+        .execute(sql, &mut |event| {
+            if let sqlview_driver::ExecutionEvent::Rows(batch) = event
+                && value.is_none()
+            {
+                value = Some(sqlview::result_set::copy_text(batch.cell(0, 0)));
+            }
+            Flow::Continue
+        })
+        .expect("query the sample database");
+    value.unwrap_or_default()
+}
+
 /// An offscreen sqlview window.
 struct Screen {
     cx: HeadlessAppContext,
@@ -359,6 +408,22 @@ impl Screen {
                 .expect("render");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Double-clicks a grid cell. The grid's cells have no test ids, so this
+    /// calls what the double-click does.
+    fn double_click_cell(&mut self, row: usize, column: usize) {
+        let main = self.main.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                let tab = main
+                    .update(cx, |main, _| main.active_tab())
+                    .expect("the window is open")
+                    .expect("a tab is showing");
+                tab.update(cx, |tab, cx| tab.begin_cell_edit(row, column, window, cx));
+            })
+            .expect("double-click");
+        self.settle();
     }
 
     fn right_click(&mut self, id: impl Into<ElementId>) {

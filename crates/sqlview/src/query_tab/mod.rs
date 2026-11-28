@@ -4,6 +4,8 @@
 //! straight away for SQLite or a connection already open, after asking for a
 //! closed Postgres connection.
 
+mod editing;
+
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,7 +15,7 @@ use gpui_kit::base::input::{EditorState, InputEvent, InputHighlighter};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -68,6 +70,14 @@ pub struct QueryTab {
     note: Option<String>,
     /// The history panel, while it's open in place of the results.
     history: Option<(Entity<HistoryPanel>, Subscription)>,
+    /// The field a grid cell is being typed in, while one is.
+    cell_input: Option<Subscription>,
+    /// Whether the SQL of the staged edits shows in place of the rows.
+    reviewing: bool,
+    /// Whether a commit of grid edits is under way.
+    committing: bool,
+    /// The table the grid shows whole, to show again after a commit.
+    shown_table: Option<TableView>,
 }
 
 /// SQL waiting to run, and where it starts in the editor.
@@ -101,6 +111,19 @@ struct Run {
     /// transaction statement change the schema (by undoing DDL). A `BEGIN`
     /// or `SAVEPOINT` never does, and reloading a big schema isn't free.
     ends_a_transaction: bool,
+    /// For a table opened from the sidebar, the table and its key, so its
+    /// grid can be edited once the rows arrive.
+    table_view: Option<TableView>,
+}
+
+/// A table shown whole in the grid, and the columns that find its rows.
+#[derive(Clone)]
+pub(crate) struct TableView {
+    namespace: String,
+    table: String,
+    key: Vec<String>,
+    /// The query that shows it, to show it again after a commit.
+    sql: String,
 }
 
 enum RunOutcome {
@@ -169,6 +192,17 @@ impl QueryTab {
         if let Some(schema) = connection.read(cx).completion_schema() {
             completion.set_schema(schema.clone());
         }
+        // Double-click a cell of an editable grid to type in it.
+        cx.subscribe_in(
+            &results,
+            window,
+            |this, _, event: &TableEvent, window, cx| {
+                if let TableEvent::DoubleClickedCell(row, column) = event {
+                    this.begin_cell_edit(*row, *column, window, cx);
+                }
+            },
+        )
+        .detach();
         Self {
             connection,
             dialect,
@@ -182,6 +216,10 @@ impl QueryTab {
             awaiting_connection: None,
             note: None,
             history: None,
+            cell_input: None,
+            reviewing: false,
+            committing: false,
+            shown_table: None,
         }
     }
 
@@ -335,7 +373,46 @@ impl QueryTab {
             return;
         };
         let name = self.dialect.qualified_name(&namespace.name, &relation.name);
-        self.start_run(format!("SELECT * FROM {name}"), None, cx);
+        // A table's rows can be edited when they can be found again: by the
+        // primary key, or else by SQLite's rowid, selected for the purpose.
+        let is_table = relation.kind == sqlview_driver::RelationKind::Table;
+        let (sql, key) = if !is_table {
+            (format!("SELECT * FROM {name}"), Vec::new())
+        } else if !relation.primary_key.is_empty() {
+            (
+                format!("SELECT * FROM {name}"),
+                relation.primary_key.clone(),
+            )
+        } else if self.dialect == Dialect::Sqlite {
+            (
+                format!("SELECT rowid, * FROM {name}"),
+                vec!["rowid".to_string()],
+            )
+        } else {
+            (format!("SELECT * FROM {name}"), Vec::new())
+        };
+        let table_view = (!key.is_empty()).then(|| TableView {
+            namespace: namespace.name.clone(),
+            table: relation.name.clone(),
+            key,
+            sql: sql.clone(),
+        });
+        self.show_table(sql, table_view, cx);
+        if is_table && relation.primary_key.is_empty() && self.dialect != Dialect::Sqlite {
+            self.note = Some(format!(
+                "Read-only: {} has no primary key to find its rows by.",
+                relation.name
+            ));
+        }
+    }
+
+    /// Runs `sql`, which shows a table whole; `table_view` makes its grid editable.
+    fn show_table(&mut self, sql: String, table_view: Option<TableView>, cx: &mut Context<Self>) {
+        self.start_run(sql, None, cx);
+        if let RunState::Running(run) = &mut self.run {
+            run.table_view = table_view.clone();
+            self.shown_table = table_view;
+        }
     }
 
     /// Opens the tab's session, and the connection itself (for its tables)
@@ -381,6 +458,8 @@ impl QueryTab {
     ) {
         // Whatever was waiting for confirmation is moot: something else runs.
         self.unconfirmed = None;
+        self.shown_table = None;
+        self.reviewing = false;
         self.awaiting_connection = None;
         if self.session.is_none() {
             let may_connect = {
@@ -411,6 +490,7 @@ impl QueryTab {
             id,
             started: Instant::now(),
             ends_a_transaction,
+            table_view: None,
             sql,
             editor_start,
             first_rows_after: None,
@@ -490,7 +570,15 @@ impl QueryTab {
         }
         match update {
             ExecutionUpdate::Event(ExecutionEvent::ResultStarted { columns, .. }) => {
-                self.update_results(cx, |table| table.start_result(ResultSet::new(columns)));
+                // A table shown whole can be edited, once its key columns are found.
+                let edits = run
+                    .table_view
+                    .take()
+                    .and_then(|view| editing::edits_for(view, &columns));
+                self.update_results(cx, |table| {
+                    table.start_result(ResultSet::new(columns));
+                    table.set_edits(edits);
+                });
             }
             ExecutionUpdate::Event(ExecutionEvent::Rows(batch)) => {
                 run.first_rows_after
@@ -647,6 +735,12 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::cancel_query))
             .on_action(cx.listener(Self::format_sql))
             .on_action(cx.listener(Self::toggle_history))
+            .on_action(cx.listener(Self::commit_edits))
+            .on_action(cx.listener(Self::discard_edits))
+            .on_action(cx.listener(Self::add_row))
+            .on_action(cx.listener(Self::delete_row))
+            .on_action(cx.listener(Self::set_null))
+            .on_action(cx.listener(Self::cancel_cell_edit))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::copy_row))
             .size_full()
@@ -806,8 +900,15 @@ impl QueryTab {
             return area.child(panel.clone());
         }
         if has_columns {
-            let switcher = (table.result_count() > 1).then(|| self.render_result_switcher(cx));
-            return area.children(switcher).child(
+            let several_results = table.result_count() > 1;
+            let switcher =
+                several_results.then(|| self.render_result_switcher(cx).into_any_element());
+            let edits_bar = self.render_edits_bar(cx).map(IntoElement::into_any_element);
+            let area = area.children(switcher).children(edits_bar);
+            if self.reviewing {
+                return area.child(self.render_review(cx).into_any_element());
+            }
+            return area.child(
                 div().flex_1().min_h_0().child(
                     DataTable::new(&self.results)
                         .bordered(false)
