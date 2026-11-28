@@ -9,3 +9,13 @@ version.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Renders sqlview's screens offscreen with the real Metal renderer and writes
+# them to target/screens/, for visual review in both themes.
+[[test]]
+name = "screens"
+harness = false
