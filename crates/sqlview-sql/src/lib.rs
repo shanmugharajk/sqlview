@@ -8,6 +8,7 @@ mod classify;
 mod dialect;
 mod keywords;
 mod lexer;
+pub mod schema;
 mod statements;
 
 pub use classify::StatementKind;

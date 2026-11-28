@@ -7,13 +7,12 @@ mod config;
 mod error;
 mod execution;
 mod rows;
-mod schema;
 mod session;
 
 pub use config::{ConnectionConfig, PostgresConfig, SqliteConfig, SslMode};
 pub use error::{DriverError, ExecutionError};
 pub use execution::{Column, ExecutionEvent, Flow, StatementSummary, TypeKind};
 pub use rows::{Cell, RowBatch, RowBuilder};
-pub use schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
 pub use session::{CancelHandle, Session};
+pub use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
 pub use sqlview_sql::{Dialect, StatementKind};

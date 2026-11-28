@@ -1,4 +1,6 @@
 //! A snapshot of a database's structure, as plain data.
+//!
+//! Drivers fill it in from their catalogs; completion and the UI read it.
 
 /// Everything a session could see when it loaded the schema.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,4 +51,25 @@ pub struct ForeignKey {
     /// Same length as `columns`. Empty when the key implicitly references the
     /// other table's primary key.
     pub referenced_columns: Vec<String>,
+}
+
+impl Schema {
+    /// The relation `name` in `namespace`, ignoring case, as SQL does for unquoted names.
+    pub fn relation(&self, namespace: &str, name: &str) -> Option<&Relation> {
+        self.namespaces
+            .iter()
+            .filter(|candidate| candidate.name.eq_ignore_ascii_case(namespace))
+            .flat_map(|namespace| &namespace.relations)
+            .find(|relation| relation.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Every relation, with the name of its namespace.
+    pub fn relations(&self) -> impl Iterator<Item = (&str, &Relation)> {
+        self.namespaces.iter().flat_map(|namespace| {
+            namespace
+                .relations
+                .iter()
+                .map(move |relation| (namespace.name.as_str(), relation))
+        })
+    }
 }
