@@ -74,6 +74,8 @@ pub struct MainWindow {
     closed: Vec<ClosedTab>,
     /// The workspace folder, whose `.sql` files the sidebar lists.
     workspace: Option<PathBuf>,
+    /// How many times the workspace was scanned, so a late scan is ignored.
+    workspace_scans: u64,
 }
 
 /// One tab: Untitled-N, a SQL file attached to a connection.
@@ -201,6 +203,7 @@ impl MainWindow {
             saves_started: 0,
             closed: Vec::new(),
             workspace: None,
+            workspace_scans: 0,
         };
         let saved_connections = main
             .store
@@ -791,7 +794,10 @@ impl MainWindow {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.workspace = paths.into_iter().next();
+                this.workspace = paths
+                    .into_iter()
+                    .next()
+                    .map(|path| tab_files::canonical(&path));
                 this.list_workspace_files(cx);
                 this.save_soon(cx);
             });
@@ -807,14 +813,16 @@ impl MainWindow {
                 .update(cx, |sidebar, cx| sidebar.set_workspace(None, cx));
             return;
         };
+        self.workspace_scans += 1;
+        let scan = self.workspace_scans;
         cx.spawn(async move |this, cx| {
             let scanned = folder.clone();
             let files = cx
                 .background_spawn(async move { crate::workspace::sql_files(&scanned) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // Only if it's still the workspace.
-                if this.workspace.as_ref() == Some(&folder) {
+                // Only the newest scan of the folder still open counts.
+                if scan == this.workspace_scans && this.workspace.as_ref() == Some(&folder) {
                     this.sidebar.update(cx, |sidebar, cx| {
                         sidebar.set_workspace(Some((folder, files)), cx)
                     });

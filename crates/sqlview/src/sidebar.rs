@@ -36,7 +36,7 @@ pub struct Sidebar {
     /// The connections with tabs open, by key: those can't be removed.
     with_tabs: HashSet<String>,
     /// The workspace folder, and the `.sql` files in it.
-    workspace: Option<(PathBuf, Vec<PathBuf>)>,
+    workspace: Option<(PathBuf, crate::workspace::Files)>,
     _observing: Vec<Subscription>,
 }
 
@@ -97,7 +97,7 @@ impl Sidebar {
     /// Shows the workspace's files, or none.
     pub fn set_workspace(
         &mut self,
-        workspace: Option<(PathBuf, Vec<PathBuf>)>,
+        workspace: Option<(PathBuf, crate::workspace::Files)>,
         cx: &mut Context<Self>,
     ) {
         self.workspace = workspace;
@@ -136,7 +136,7 @@ impl Sidebar {
             )
             .into_any_element();
         let mut elements = vec![heading];
-        for (index, path) in files.iter().enumerate() {
+        for (index, path) in files.paths.iter().enumerate() {
             let shown = path
                 .strip_prefix(folder)
                 .unwrap_or(path)
@@ -163,6 +163,15 @@ impl Sidebar {
                     .child(Icon::new(IconName::File).xsmall().text_color(muted))
                     .child(div().min_w_0().truncate().child(shown))
                     .into_any_element(),
+            );
+        }
+        if files.cut_short {
+            elements.push(
+                note(
+                    format!("Only the first {} files are listed.", files.paths.len()),
+                    muted,
+                )
+                .into_any_element(),
             );
         }
         elements

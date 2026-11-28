@@ -2,42 +2,68 @@
 
 use std::path::{Path, PathBuf};
 
-/// How many files a workspace lists, and how deep it looks: a folder picked
-/// by mistake (a home folder) must never stall anything.
+use crate::tab_files::is_sql_file;
+
+/// How many files a workspace lists, and how many folders it looks in: a
+/// folder picked by mistake (a home folder) must never stall anything.
 const MOST_FILES: usize = 1_000;
+const MOST_FOLDERS: usize = 2_000;
 const DEEPEST: usize = 4;
 
-/// The `.sql` files in `folder` and its subfolders, by path. Hidden folders
-/// and the build folders tools leave around are skipped.
-pub fn sql_files(folder: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    collect(folder, 0, &mut found);
-    found.sort();
-    found
+/// The `.sql` files found in a workspace.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    /// Sorted by path.
+    pub paths: Vec<PathBuf>,
+    /// Whether the search stopped early, so some files aren't listed.
+    pub cut_short: bool,
 }
 
-fn collect(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if found.len() >= MOST_FILES {
+/// The `.sql` files in `folder` and its subfolders. Hidden folders and the
+/// build folders tools leave around are skipped.
+pub fn sql_files(folder: &Path) -> Files {
+    let mut search = Search::default();
+    search.look_in(folder, 0);
+    search.files.paths.sort();
+    search.files
+}
+
+#[derive(Default)]
+struct Search {
+    files: Files,
+    folders_seen: usize,
+}
+
+impl Search {
+    fn look_in(&mut self, folder: &Path, depth: usize) {
+        self.folders_seen += 1;
+        if self.folders_seen > MOST_FOLDERS {
+            self.files.cut_short = true;
             return;
         }
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(kind) = entry.file_type() else {
-            continue;
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return;
         };
-        if kind.is_dir() {
-            let skipped =
-                name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target");
-            if !skipped && depth < DEEPEST {
-                collect(&path, depth + 1, found);
+        for entry in entries.flatten() {
+            if self.files.paths.len() >= MOST_FILES {
+                self.files.cut_short = true;
+                return;
             }
-        } else if path.extension().is_some_and(|extension| extension == "sql") {
-            found.push(path);
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let skipped =
+                    name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target");
+                if !skipped && depth < DEEPEST {
+                    self.look_in(&path, depth + 1);
+                }
+            } else if is_sql_file(&path) {
+                self.files.paths.push(path);
+            }
         }
     }
 }
@@ -54,6 +80,7 @@ mod tests {
             "b.sql",
             "notes.txt",
             "reports/a.sql",
+            "reports/C.SQL",
             ".git/x.sql",
             "target/y.sql",
         ] {
@@ -61,13 +88,20 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        let listed: Vec<PathBuf> = sql_files(root)
+        let files = sql_files(root);
+        let listed: Vec<PathBuf> = files
+            .paths
             .into_iter()
             .map(|path| path.strip_prefix(root).unwrap().to_path_buf())
             .collect();
         assert_eq!(
             listed,
-            [PathBuf::from("b.sql"), PathBuf::from("reports/a.sql")]
+            [
+                PathBuf::from("b.sql"),
+                PathBuf::from("reports/C.SQL"),
+                PathBuf::from("reports/a.sql")
+            ]
         );
+        assert!(!files.cut_short);
     }
 }
