@@ -526,13 +526,7 @@ impl<'a> Completer<'a> {
             .into_iter()
             .filter(|column| earlier_names.contains(&column.name.to_lowercase()))
             .filter(|column| !listed.contains(&column.name.to_lowercase().as_str()))
-            .map(|column| Suggestion {
-                label: column.name.to_string(),
-                insert: self.identifier(column.name),
-                kind: SuggestionKind::Column,
-                detail: column.type_name.to_lowercase(),
-                names: Names::Column(column.name.to_string()),
-            })
+            .map(|column| self.column_suggestion(None, &column))
             .collect()
     }
 

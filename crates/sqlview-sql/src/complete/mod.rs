@@ -431,6 +431,28 @@ struct ColumnOf<'a> {
     values: &'a [String],
 }
 
+impl<'a> ColumnOf<'a> {
+    /// The `rowid` every SQLite table has without declaring it.
+    const ROWID: ColumnOf<'static> = ColumnOf {
+        name: "rowid",
+        type_name: "integer",
+        values: &[],
+    };
+
+    /// A schema relation's columns.
+    fn all_of(relation: &'a Relation) -> Vec<ColumnOf<'a>> {
+        relation
+            .columns
+            .iter()
+            .map(|column| ColumnOf {
+                name: &column.name,
+                type_name: &column.type_name,
+                values: &column.values,
+            })
+            .collect()
+    }
+}
+
 impl<'a> Completer<'a> {
     fn candidates(&self) -> Vec<Suggestion> {
         // `PRAGMA schema.|`: the pragmas, not the schema's tables.

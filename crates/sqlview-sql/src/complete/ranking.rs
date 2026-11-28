@@ -280,19 +280,7 @@ impl Completer<'_> {
 
     /// The family of the column a `VALUES` slot fills.
     fn inserted_type(&self, position: usize, column: Option<&str>) -> Option<Family> {
-        let target = self
-            .scope
-            .all_sources
-            .iter()
-            .min_by_key(|source| source.position)?;
-        let columns = self.columns_of(target);
-        let column = match column {
-            Some(name) => columns
-                .iter()
-                .find(|candidate| candidate.name.eq_ignore_ascii_case(name)),
-            None => columns.get(position),
-        }?;
-        Family::of(column.type_name)
+        Family::of(self.inserted_into(position, column)?.type_name)
     }
 
     /// Whether the cursor is on the right of `column = ` in a `SET` list.

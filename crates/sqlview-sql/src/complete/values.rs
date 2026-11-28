@@ -10,7 +10,7 @@
 
 use super::rank::rank;
 use super::{
-    Completer, Completions, Names, Statement, Suggestion, SuggestionKind, extra_relations,
+    ColumnOf, Completer, Completions, Names, Statement, Suggestion, SuggestionKind, extra_relations,
 };
 use crate::schema::Schema;
 use crate::scope::is_closed;
@@ -129,18 +129,7 @@ impl<'a> Completer<'a> {
                 (values, type_name, &column.listed)
             }
             Target::Inserted { position, column } => {
-                let target = self
-                    .scope
-                    .all_sources
-                    .iter()
-                    .min_by_key(|source| source.position)?;
-                let columns = self.columns_of(target);
-                let column = match column {
-                    Some(name) => columns
-                        .into_iter()
-                        .find(|candidate| candidate.name.eq_ignore_ascii_case(name)),
-                    None => columns.into_iter().nth(*position),
-                }?;
+                let column = self.inserted_into(*position, column.as_deref())?;
                 (column.values, column.type_name, &[])
             }
         };
@@ -150,6 +139,22 @@ impl<'a> Completer<'a> {
             .cloned()
             .collect();
         (!remaining.is_empty()).then_some((remaining, type_name))
+    }
+
+    /// The column a `VALUES` slot fills: the one the column list names there,
+    /// or else the target table's column at that `position`.
+    pub(super) fn inserted_into(
+        &self,
+        position: usize,
+        column: Option<&str>,
+    ) -> Option<ColumnOf<'a>> {
+        let columns = self.columns_of(self.target_source()?);
+        match column {
+            Some(name) => columns
+                .into_iter()
+                .find(|candidate| candidate.name.eq_ignore_ascii_case(name)),
+            None => columns.into_iter().nth(position),
+        }
     }
 
     /// The values `column` allows and its type, if the schema lists them.

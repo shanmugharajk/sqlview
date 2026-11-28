@@ -80,12 +80,7 @@ impl<'a> Completer<'a> {
                     relation.kind == crate::schema::RelationKind::Table
                 }) {
                     let reference = source.reference_name().filter(|_| own.len() > 1);
-                    let rowid = ColumnOf {
-                        name: "rowid",
-                        type_name: "integer",
-                        values: &[],
-                    };
-                    suggestions.push(self.column_suggestion(reference, &rowid));
+                    suggestions.push(self.column_suggestion(reference, &ColumnOf::ROWID));
                 }
             }
         }
@@ -287,12 +282,7 @@ impl<'a> Completer<'a> {
     /// The columns of the table the statement changes (`INSERT INTO t`,
     /// `UPDATE t`, `ALTER TABLE t`), leaving out those already `listed`.
     pub(super) fn target_columns(&self, listed: &[String]) -> Vec<Suggestion> {
-        let Some(target) = self
-            .scope
-            .all_sources
-            .iter()
-            .min_by_key(|source| source.position)
-        else {
+        let Some(target) = self.target_source() else {
             return Vec::new();
         };
         let mut suggestions: Vec<Suggestion> = self
@@ -379,6 +369,15 @@ impl<'a> Completer<'a> {
         }
     }
 
+    /// The table the statement changes (`INSERT INTO t`, `UPDATE t`): the
+    /// first it names.
+    pub(super) fn target_source(&self) -> Option<&'a Source> {
+        self.scope
+            .all_sources
+            .iter()
+            .min_by_key(|source| source.position)
+    }
+
     /// Whether the statement's first word is one of `words`.
     fn statement_starts_with(&self, words: &[&str]) -> bool {
         let first = self
@@ -431,17 +430,7 @@ impl<'a> Completer<'a> {
         }
         let (namespace, name) = &trigger.table;
         let (_, relation) = self.find_relation(namespace.as_deref(), name)?;
-        Some(
-            relation
-                .columns
-                .iter()
-                .map(|column| ColumnOf {
-                    name: &column.name,
-                    type_name: &column.type_name,
-                    values: &column.values,
-                })
-                .collect(),
-        )
+        Some(ColumnOf::all_of(relation))
     }
 
     /// Orders an alias's columns for what's being written:
@@ -595,7 +584,11 @@ impl<'a> Completer<'a> {
     }
 
     /// A column, qualified by `reference` when given.
-    fn column_suggestion(&self, reference: Option<&str>, column: &ColumnOf) -> Suggestion {
+    pub(super) fn column_suggestion(
+        &self,
+        reference: Option<&str>,
+        column: &ColumnOf,
+    ) -> Suggestion {
         let (label, insert) = match reference {
             Some(reference) => (
                 format!("{reference}.{}", column.name),
@@ -669,12 +662,8 @@ impl<'a> Completer<'a> {
         }
         // `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the row that wasn't inserted.
         if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.statement_mentions("CONFLICT") {
-            let target = self
-                .scope
-                .all_sources
-                .iter()
-                .min_by_key(|source| source.position);
-            let mut suggestions: Vec<Suggestion> = target
+            let mut suggestions: Vec<Suggestion> = self
+                .target_source()
                 .map(|target| {
                     self.columns_of(target)
                         .iter()
@@ -704,14 +693,8 @@ impl<'a> Completer<'a> {
             // In a join condition, the columns a foreign key links come first.
             let linking = self.linking_columns(source);
             let mut suggestions: Vec<Suggestion> = columns
-                .into_iter()
-                .map(|column| Suggestion {
-                    label: column.name.to_string(),
-                    insert: self.identifier(column.name),
-                    kind: SuggestionKind::Column,
-                    detail: column.type_name.to_lowercase(),
-                    names: Names::Column(column.name.to_string()),
-                })
+                .iter()
+                .map(|column| self.column_suggestion(None, column))
                 .collect();
             if self.dialect == crate::Dialect::Sqlite
                 && !self.scope.prefix.is_empty()
@@ -719,13 +702,7 @@ impl<'a> Completer<'a> {
                     relation.kind == crate::schema::RelationKind::Table
                 })
             {
-                suggestions.push(Suggestion {
-                    label: "rowid".into(),
-                    insert: "rowid".into(),
-                    kind: SuggestionKind::Column,
-                    detail: "integer".into(),
-                    names: Names::Column("rowid".into()),
-                });
+                suggestions.push(self.column_suggestion(None, &ColumnOf::ROWID));
             }
             suggestions.sort_by_key(|suggestion| {
                 let column = suggestion.column().unwrap_or_default();
@@ -771,16 +748,9 @@ impl<'a> Completer<'a> {
         // A table used by its full name without being in FROM yet: `orders.`.
         self.find_relation(None, qualifier)
             .map(|(_, relation)| {
-                relation
-                    .columns
+                ColumnOf::all_of(relation)
                     .iter()
-                    .map(|column| Suggestion {
-                        label: column.name.clone(),
-                        insert: self.identifier(&column.name),
-                        kind: SuggestionKind::Column,
-                        detail: column.type_name.to_lowercase(),
-                        names: Names::Column(column.name.clone()),
-                    })
+                    .map(|column| self.column_suggestion(None, column))
                     .collect()
             })
             .unwrap_or_default()
@@ -809,17 +779,7 @@ impl<'a> Completer<'a> {
                     return self.named_columns(&cte.columns, &cte.origins, &cte.body, depth);
                 }
                 self.find_relation(namespace.as_deref(), name)
-                    .map(|(_, relation)| {
-                        relation
-                            .columns
-                            .iter()
-                            .map(|column| ColumnOf {
-                                name: &column.name,
-                                type_name: &column.type_name,
-                                values: &column.values,
-                            })
-                            .collect()
-                    })
+                    .map(|(_, relation)| ColumnOf::all_of(relation))
                     .unwrap_or_default()
             }
         }
@@ -863,11 +823,7 @@ impl<'a> Completer<'a> {
                     Some(source) => columns.extend(self.columns_of_within(source, depth + 1)),
                     None => {
                         if let Some((_, relation)) = self.find_relation(None, qualifier) {
-                            columns.extend(relation.columns.iter().map(|column| ColumnOf {
-                                name: &column.name,
-                                type_name: &column.type_name,
-                                values: &column.values,
-                            }));
+                            columns.extend(ColumnOf::all_of(relation));
                         }
                     }
                 }

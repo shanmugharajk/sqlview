@@ -86,7 +86,8 @@ const AFTER_FROM: &[&str] = &[
 ];
 const AFTER_JOINED_TABLE: &[&str] = &["ON", "USING"];
 const AFTER_BARE_JOINED_TABLE: &[&str] = &["ON", "USING", "AS", "WHERE", "JOIN", "LEFT JOIN"];
-const AFTER_CONDITION: &[&str] = &[
+/// What can follow an operand in a condition: the next condition, or an operator.
+const CONDITION_GOES_ON: [&str; 13] = [
     "AND",
     "OR",
     "IS NULL",
@@ -100,27 +101,14 @@ const AFTER_CONDITION: &[&str] = &[
     "BETWEEN",
     "NOT",
     "ESCAPE",
-    "GROUP BY",
-    "ORDER BY",
-    "LIMIT",
-    "UNION",
 ];
-const AFTER_CONDITION_CHANGING: &[&str] = &[
-    "AND",
-    "OR",
-    "IS NULL",
-    "IS NOT NULL",
-    "IN",
-    "NOT IN",
-    "LIKE",
-    "ILIKE",
-    "GLOB",
-    "REGEXP",
-    "BETWEEN",
-    "NOT",
-    "ESCAPE",
-    "RETURNING",
-];
+/// After an operand in a query's `WHERE`: the condition goes on, or the next clause.
+const AFTER_CONDITION: [&str; 17] = joined(
+    CONDITION_GOES_ON,
+    ["GROUP BY", "ORDER BY", "LIMIT", "UNION"],
+);
+/// After an operand in an `UPDATE`'s or `DELETE`'s `WHERE`.
+const AFTER_CONDITION_CHANGING: [&str; 14] = joined(CONDITION_GOES_ON, ["RETURNING"]);
 const AFTER_JOIN_CONDITION: &[&str] = &[
     "AND",
     "OR",
@@ -163,6 +151,26 @@ const AFTER_CONFLICT: &[&str] = &["DO NOTHING", "DO UPDATE SET", "ON CONSTRAINT"
 const AFTER_PARTITION_ITEM: &[&str] = &["ORDER BY", "ROWS", "RANGE"];
 const AFTER_WINDOW_ORDER_ITEM: &[&str] = &["ROWS", "RANGE", "GROUPS", "ASC", "DESC"];
 const FRAME_START: &[&str] = &["BETWEEN", "UNBOUNDED PRECEDING", "CURRENT ROW"];
+
+/// The words of `first`, then those of `second`: one keyword list built from
+/// shared parts.
+const fn joined<const A: usize, const B: usize, const N: usize>(
+    first: [&'static str; A],
+    second: [&'static str; B],
+) -> [&'static str; N] {
+    assert!(A + B == N, "the joined list holds both parts");
+    let mut words = [""; N];
+    let mut index = 0;
+    while index < N {
+        words[index] = if index < A {
+            first[index]
+        } else {
+            second[index - A]
+        };
+        index += 1;
+    }
+    words
+}
 
 /// The tokens before the cursor that mean something, and how to read them.
 struct Before<'a> {
@@ -419,9 +427,9 @@ impl<'a> Before<'a> {
             "WHERE" | "AND" | "OR" if changing && self.completes_predicate(last) => {
                 AFTER_PREDICATE_CHANGING
             }
-            "WHERE" | "AND" | "OR" if changing => AFTER_CONDITION_CHANGING,
+            "WHERE" | "AND" | "OR" if changing => &AFTER_CONDITION_CHANGING,
             "WHERE" if self.completes_predicate(last) => AFTER_PREDICATE,
-            "WHERE" => AFTER_CONDITION,
+            "WHERE" => &AFTER_CONDITION,
             "ON" => AFTER_JOIN_CONDITION,
             "HAVING" => AFTER_HAVING,
             "BY" if self.tokens.preceded_by(clause, "PARTITION") => AFTER_PARTITION_ITEM,

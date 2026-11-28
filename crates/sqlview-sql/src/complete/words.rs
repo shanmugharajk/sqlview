@@ -6,51 +6,39 @@ use crate::schema::Function;
 
 impl Completer<'_> {
     pub(super) fn keywords(&self, keywords: &[&str]) -> Vec<Suggestion> {
-        let lowercase = self.typing_lowercase();
         keywords
             .iter()
-            .map(|keyword| {
-                let text = if lowercase {
-                    keyword.to_lowercase()
-                } else {
-                    keyword.to_string()
-                };
-                Suggestion {
-                    label: text.clone(),
-                    insert: text,
-                    kind: SuggestionKind::Keyword,
-                    detail: String::new(),
-                    names: Names::Nothing,
-                }
-            })
+            .map(|keyword| self.keyword(keyword, SuggestionKind::Keyword))
             .collect()
     }
 
     /// Keywords the grammar expects here, in the case being typed, ahead of
     /// anything else.
     pub(super) fn expected_keywords(&self, keywords: &[&str]) -> Vec<Suggestion> {
-        let lowercase = self.typing_lowercase();
         keywords
             .iter()
             .filter(|keyword| match self.dialect {
                 Dialect::Postgres => !SQLITE_ONLY.contains(keyword),
                 Dialect::Sqlite => !POSTGRES_ONLY.contains(keyword),
             })
-            .map(|keyword| {
-                let text = if lowercase {
-                    keyword.to_lowercase()
-                } else {
-                    keyword.to_string()
-                };
-                Suggestion {
-                    label: text.clone(),
-                    insert: text,
-                    kind: SuggestionKind::Expected,
-                    detail: String::new(),
-                    names: Names::Nothing,
-                }
-            })
+            .map(|keyword| self.keyword(keyword, SuggestionKind::Expected))
             .collect()
+    }
+
+    /// `keyword` as a suggestion of `kind`, in the case being typed.
+    fn keyword(&self, keyword: &str, kind: SuggestionKind) -> Suggestion {
+        let text = if self.typing_lowercase() {
+            keyword.to_lowercase()
+        } else {
+            keyword.to_string()
+        };
+        Suggestion {
+            label: text.clone(),
+            insert: text,
+            kind,
+            detail: String::new(),
+            names: Names::Nothing,
+        }
     }
 
     /// Words offered exactly as written: pragmas and their values.
