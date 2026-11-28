@@ -128,12 +128,14 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let sources = visible_sources(&all_sources, &ctes, &cursor_group, statement.len());
     let output_names = reader.output_names(&cursor_group);
     let recursive = reader.is_recursive();
-    let context =
-        if inside_text_or_comment(statement, &tokens, cursor) || ends_a_number(&tokens, cursor) {
-            Context::Nothing
-        } else {
-            reader.context_at(prefix_start)
-        };
+    let context = if inside_text_or_comment(statement, &tokens, cursor)
+        || ends_a_number(&tokens, cursor)
+        || (!prefix.is_empty() && ends_a_number(&tokens, prefix_start))
+    {
+        Context::Nothing
+    } else {
+        reader.context_at(prefix_start)
+    };
     let lowercase_keywords = tokens
         .iter()
         .map(|token| &statement[token.range.clone()])

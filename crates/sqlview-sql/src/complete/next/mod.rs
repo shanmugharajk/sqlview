@@ -69,11 +69,14 @@ const AFTER_FROM: &[&str] = &[
     "LEFT JOIN",
     "INNER JOIN",
     "CROSS JOIN",
+    "NATURAL JOIN",
     "GROUP BY",
     "ORDER BY",
     "LIMIT",
     "UNION",
     "FOR UPDATE",
+    "INDEXED BY",
+    "NOT INDEXED",
 ];
 const AFTER_JOINED_TABLE: &[&str] = &["ON", "USING"];
 const AFTER_BARE_JOINED_TABLE: &[&str] = &["ON", "USING", "AS", "WHERE", "JOIN", "LEFT JOIN"];
@@ -86,8 +89,11 @@ const AFTER_CONDITION: &[&str] = &[
     "NOT IN",
     "LIKE",
     "ILIKE",
+    "GLOB",
+    "REGEXP",
     "BETWEEN",
     "NOT",
+    "ESCAPE",
     "GROUP BY",
     "ORDER BY",
     "LIMIT",
@@ -102,8 +108,11 @@ const AFTER_CONDITION_CHANGING: &[&str] = &[
     "NOT IN",
     "LIKE",
     "ILIKE",
+    "GLOB",
+    "REGEXP",
     "BETWEEN",
     "NOT",
+    "ESCAPE",
     "RETURNING",
 ];
 const AFTER_JOIN_CONDITION: &[&str] = &[
@@ -125,6 +134,7 @@ const AFTER_ORDER_ITEM: &[&str] = &[
     "DESC",
     "NULLS FIRST",
     "NULLS LAST",
+    "COLLATE",
     "LIMIT",
     "OFFSET",
 ];

@@ -82,7 +82,7 @@ pub(super) fn read(
             .clone()
             .filter(|token| token.range.end <= cursor && token.range.start >= start)
             .map(|token| token.range.end)
-            .last()
+            .next_back()
             .unwrap_or(start);
         let to = separators
             .map(|token| token.range.start)

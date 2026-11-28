@@ -238,7 +238,6 @@ not: TrackId
 gap: open, from the second independent review
 SELECT * FROM Track IND|
 first: INDEXED BY
-gap: open, from the second independent review
 # No LATERAL in SQLite.
 SELECT * FROM Track t, LAT|
 not: LATERAL
@@ -338,7 +337,6 @@ has: Listener l ON l.ListenerId = ap.ListenerId
 gap: open, from the second independent review
 SELECT * FROM Track t NAT|
 first: NATURAL JOIN
-gap: open, from the second independent review
 # A natural join takes no condition.
 SELECT * FROM Track t NATURAL JOIN |
 has: Album
@@ -460,14 +458,12 @@ has: Title
 not: Email
 SELECT * FROM Track WHERE Title GL|
 first: GLOB
-gap: open, from the second independent review
 SELECT * FROM Track WHERE Title |
 has: LIKE
 has: GLOB
 has: IN
 not: ILIKE
 not: TrackId
-gap: open, from the second independent review
 SELECT * FROM Track WHERE Title NOT |
 has: GLOB
 has: LIKE
@@ -476,13 +472,10 @@ SELECT * FROM Listener WHERE Email IL|
 not: ILIKE
 SELECT * FROM Track WHERE Title REG|
 first: REGEXP
-gap: open, from the second independent review
 SELECT * FROM Track WHERE Title LIKE 'a!%%' ESC|
 first: ESCAPE
-gap: open, from the second independent review
 SELECT * FROM Track ORDER BY Title COLL|
 first: COLLATE
-gap: open, from the second independent review
 SELECT * FROM Track ORDER BY Title COLLATE |
 has: NOCASE
 has: BINARY
