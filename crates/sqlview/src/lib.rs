@@ -7,6 +7,7 @@ pub mod connection;
 pub mod drivers;
 pub mod export;
 pub mod format;
+pub mod grid_edits;
 pub mod history_panel;
 pub mod keychain;
 pub mod main_window;
