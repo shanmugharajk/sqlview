@@ -18,7 +18,7 @@ use sqlview_driver::{
 };
 use sqlview_sql::statement_at;
 
-use crate::actions::{CancelQuery, RunQuery};
+use crate::actions::{CancelQuery, CopyRow, CopySelection, RunQuery};
 use crate::result_set::ResultSet;
 use crate::results_table::ResultsTable;
 use crate::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
@@ -108,7 +108,11 @@ impl DatabaseView {
         });
         // The cursor waits in the editor, ready to type.
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        let results = cx.new(|cx| TableState::new(ResultsTable::default(), window, cx));
+        let results = cx.new(|cx| {
+            TableState::new(ResultsTable::default(), window, cx)
+                .cell_selectable(true)
+                .row_selectable(true)
+        });
 
         Self {
             name,
@@ -200,6 +204,20 @@ impl DatabaseView {
     fn cancel_query(&mut self, _: &CancelQuery, _: &mut Window, _: &mut Context<Self>) {
         if let RunState::Running(run) = &self.run {
             self.session.cancel(run.id);
+        }
+    }
+
+    fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        let table = self.results.read(cx);
+        if let Some(text) = table.delegate().copy_selection(table.selection()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn copy_row(&mut self, _: &CopyRow, _: &mut Window, cx: &mut Context<Self>) {
+        let table = self.results.read(cx);
+        if let Some(text) = table.delegate().copy_row(table.selection()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -296,6 +314,8 @@ impl Render for DatabaseView {
             .key_context("DatabaseView")
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::cancel_query))
+            .on_action(cx.listener(Self::copy_selection))
+            .on_action(cx.listener(Self::copy_row))
             .size_full()
             .flex()
             .child(self.render_sidebar(cx))

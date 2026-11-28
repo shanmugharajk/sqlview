@@ -13,6 +13,10 @@ actions!(
         RunQuery,
         /// Stop the running query.
         CancelQuery,
+        /// Copy the selected cell, row or column of the results.
+        CopySelection,
+        /// Copy the row under the context menu, tab-separated.
+        CopyRow,
         /// Quit sqlview.
         Quit,
     ]
@@ -27,6 +31,7 @@ pub fn bind_keys(cx: &mut App) {
         // The editor binds ⌘↩ itself; ours is registered later, so it wins in the editor too.
         KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView > Input")),
         KeyBinding::new("cmd-.", CancelQuery, Some("DatabaseView")),
+        KeyBinding::new("cmd-c", CopySelection, Some("DatabaseView > DataTable")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

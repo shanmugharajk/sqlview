@@ -44,6 +44,19 @@ impl ResultSet {
     }
 }
 
+/// A cell's full value as text, for copying. NULL copies as an empty string,
+/// which is what spreadsheets and most tools expect.
+pub fn copy_text(cell: Cell<'_>) -> String {
+    match cell {
+        Cell::Null => String::new(),
+        Cell::Bool(value) => value.to_string(),
+        Cell::Int(value) => value.to_string(),
+        Cell::Float(value) => display_float(value),
+        Cell::Decimal(text) | Cell::Text(text) | Cell::Other(text) => text.to_string(),
+        Cell::Bytes(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+    }
+}
+
 /// How long a cell's text may be in the grid before it's cut off.
 const MAX_DISPLAY_CHARS: usize = 300;
 /// How many bytes of a binary value the grid shows as hex.
@@ -121,6 +134,14 @@ mod tests {
         assert_eq!(result.cell(2, 0), Cell::Int(2));
         assert_eq!(result.cell(3, 0), Cell::Int(3));
         assert_eq!(result.cell(5, 0), Cell::Int(5));
+    }
+
+    #[test]
+    fn copies_keep_the_full_value() {
+        let long = "x".repeat(1000) + "\nsecond line";
+        assert_eq!(copy_text(Cell::Text(&long)), long);
+        assert_eq!(copy_text(Cell::Null), "");
+        assert_eq!(copy_text(Cell::Bytes(&[0, 255, 16])), "00ff10");
     }
 
     #[test]

@@ -1,11 +1,15 @@
 //! The results grid: a virtualized table over a [`ResultSet`].
 
-use gpui_kit::component::table::{Column as TableColumn, TableDelegate, TableState};
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::table::{
+    Column as TableColumn, TableDelegate, TableSelection, TableState,
+};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
 
-use crate::result_set::{ResultSet, display_text};
+use crate::actions::{CopyRow, CopySelection};
+use crate::result_set::{ResultSet, copy_text, display_text};
 
 /// Column width limits, and the rough width of one character in the grid's mono font.
 const MIN_COLUMN_WIDTH: f32 = 64.;
@@ -19,6 +23,8 @@ const ROWS_SAMPLED_FOR_WIDTH: usize = 200;
 pub struct ResultsTable {
     result: ResultSet,
     column_widths: Vec<Pixels>,
+    /// The row the context menu was last opened on.
+    context_menu_row: Option<usize>,
 }
 
 impl ResultsTable {
@@ -26,6 +32,7 @@ impl ResultsTable {
     pub fn reset(&mut self, result: ResultSet) {
         self.result = result;
         self.column_widths.clear();
+        self.context_menu_row = None;
     }
 
     /// Adds rows to the result being shown. Returns whether the columns
@@ -41,6 +48,39 @@ impl ResultsTable {
 
     pub fn result(&self) -> &ResultSet {
         &self.result
+    }
+
+    /// The selection as text: a cell's value, a tab-separated row, or a
+    /// column's values one per line.
+    pub fn copy_selection(&self, selection: TableSelection) -> Option<String> {
+        let result = &self.result;
+        match selection {
+            TableSelection::None => None,
+            TableSelection::Cell(row, column) => Some(copy_text(result.cell(row, column))),
+            TableSelection::Row(row) => Some(self.row_text(row)),
+            TableSelection::Column(column) => Some(
+                (0..result.row_count())
+                    .map(|row| copy_text(result.cell(row, column)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        }
+    }
+
+    /// The context menu's row, or else the selection's row, tab-separated.
+    pub fn copy_row(&self, selection: TableSelection) -> Option<String> {
+        let row = self.context_menu_row.or(match selection {
+            TableSelection::Row(row) | TableSelection::Cell(row, _) => Some(row),
+            _ => None,
+        })?;
+        Some(self.row_text(row))
+    }
+
+    fn row_text(&self, row: usize) -> String {
+        (0..self.result.columns.len())
+            .map(|column| copy_text(self.result.cell(row, column)))
+            .collect::<Vec<_>>()
+            .join("\t")
     }
 
     /// Widths that fit each column's header and its first rows, within limits.
@@ -109,7 +149,68 @@ impl TableDelegate for ResultsTable {
         }
     }
 
+    fn context_menu(
+        &mut self,
+        row: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        self.context_menu_row = Some(row);
+        menu.menu("Copy", Box::new(CopySelection))
+            .menu("Copy Row", Box::new(CopyRow))
+    }
+
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {
         display_text(self.result.cell(row, column))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::table::TableSelection;
+    use sqlview_driver::{Column, RowBatch, TypeKind};
+
+    use super::ResultsTable;
+    use crate::result_set::ResultSet;
+
+    fn table() -> ResultsTable {
+        let column = |name: &str| Column {
+            name: name.into(),
+            type_name: String::new(),
+            kind: TypeKind::Other,
+        };
+        let mut result = ResultSet::new(vec![column("id"), column("note")]);
+        let mut batch = RowBatch::new(2);
+        batch.push_row().int(1).text("first");
+        batch.push_row().int(2).null();
+        result.append(batch);
+        let mut table = ResultsTable::default();
+        table.reset(result);
+        table
+    }
+
+    #[test]
+    fn copies_cells_rows_and_columns() {
+        let table = table();
+        let copy = |selection| table.copy_selection(selection);
+        assert_eq!(copy(TableSelection::Cell(0, 1)).as_deref(), Some("first"));
+        assert_eq!(copy(TableSelection::Row(1)).as_deref(), Some("2\t"));
+        assert_eq!(copy(TableSelection::Column(0)).as_deref(), Some("1\n2"));
+        assert_eq!(copy(TableSelection::None), None);
+    }
+
+    #[test]
+    fn copy_row_prefers_the_context_menu_row() {
+        let mut table = table();
+        assert_eq!(
+            table.copy_row(TableSelection::Cell(0, 0)).as_deref(),
+            Some("1\tfirst")
+        );
+        table.context_menu_row = Some(1);
+        assert_eq!(
+            table.copy_row(TableSelection::Cell(0, 0)).as_deref(),
+            Some("2\t")
+        );
     }
 }
