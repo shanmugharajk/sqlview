@@ -6920,6 +6920,7 @@ dependencies = [
  "sqlview-postgres",
  "sqlview-sql",
  "sqlview-sqlite",
+ "sqlview-store",
  "tempfile",
 ]
 

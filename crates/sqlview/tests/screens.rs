@@ -117,6 +117,13 @@ fn main() {
         screen.save(&output_dir.join(format!("complete-quoted-values-{theme_name}.png")));
         screen.press("escape");
 
+        // ⌘T opens a second tab on the same database; ⌘W closes it.
+        screen.press("cmd-t");
+        screen.settle_for(Duration::from_millis(300));
+        screen.type_text("SELECT count(*) FROM customers;");
+        screen.save(&output_dir.join(format!("tabs-{theme_name}.png")));
+        screen.press("cmd-w");
+
         let mut screen = Screen::open(mode);
         screen.press("cmd-n");
         screen.save(&output_dir.join(format!("connect-{theme_name}.png")));

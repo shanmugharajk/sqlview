@@ -21,6 +21,14 @@ actions!(
         CopyRow,
         /// Leave the current form without doing anything.
         Cancel,
+        /// Open a new tab, on the same database as the one showing.
+        NewTab,
+        /// Close the tab showing.
+        CloseTab,
+        /// Show the tab to the right.
+        NextTab,
+        /// Show the tab to the left.
+        PreviousTab,
         /// Quit sqlview.
         Quit,
     ]
@@ -31,6 +39,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenSqliteFile, None),
         KeyBinding::new("cmd-n", ConnectToPostgres, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView")),
         // The editor binds ⌘↩ itself; ours is registered later, so it wins in the editor too.
         KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView > Input")),

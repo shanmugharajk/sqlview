@@ -13,8 +13,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{Relation, RelationKind, Schema};
 
-const TITLE_BAR_HEIGHT: Pixels = px(40.);
-
 pub struct Sidebar {
     name: SharedString,
     status: Status,
@@ -89,13 +87,8 @@ impl Render for Sidebar {
             .border_color(theme.sidebar_border)
             .child(
                 div()
-                    .h(TITLE_BAR_HEIGHT)
-                    .flex_none()
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(
-                div()
                     .px(px(16.))
+                    .pt(px(14.))
                     .pb(px(10.))
                     .flex()
                     .items_center()

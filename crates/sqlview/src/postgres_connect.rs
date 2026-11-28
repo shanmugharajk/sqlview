@@ -16,7 +16,6 @@ use crate::actions::Cancel;
 use crate::format::format_duration;
 
 const FORM_WIDTH: Pixels = px(520.);
-const TITLE_BAR_HEIGHT: Pixels = px(40.);
 
 /// Each TLS choice, its label, and what it actually checks.
 const SSL_MODES: [(SslMode, &str, &str); 5] = [
@@ -287,12 +286,6 @@ impl Render for PostgresConnect {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(TITLE_BAR_HEIGHT)
-                    .flex_none()
-                    .window_control_area(WindowControlArea::Drag),
-            )
             .child(
                 div().flex_1().flex().justify_center().pt(px(48.)).child(
                     div()

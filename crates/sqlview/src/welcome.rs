@@ -11,61 +11,47 @@ use gpui_kit::*;
 use crate::actions::{ConnectToPostgres, OpenSqliteFile};
 
 /// Height of the strip at the top that drags the window, under the traffic lights.
-const TITLE_BAR_HEIGHT: Pixels = px(40.);
 const CONTENT_WIDTH: Pixels = px(560.);
 
 pub struct Welcome;
 
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(title_bar())
-            .child(
-                div().flex_1().flex().justify_center().pt(px(72.)).child(
-                    div()
-                        .w(CONTENT_WIDTH)
-                        .flex()
-                        .flex_col()
-                        .gap(px(36.))
-                        .child(heading(cx))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(12.))
-                                .child(action_card(
-                                    "open-sqlite",
-                                    IconName::FolderOpen,
-                                    "Open SQLite file",
-                                    "A .db, .sqlite or .sqlite3 file",
-                                    &OpenSqliteFile,
-                                    window,
-                                    cx,
-                                ))
-                                .child(action_card(
-                                    "connect-postgres",
-                                    IconName::Network,
-                                    "Connect to Postgres",
-                                    "Enter a host, or paste a connection URL",
-                                    &ConnectToPostgres,
-                                    window,
-                                    cx,
-                                )),
-                        )
-                        .child(drop_hint(cx)),
-                ),
-            )
+        div().size_full().flex().flex_col().child(
+            div().flex_1().flex().justify_center().pt(px(72.)).child(
+                div()
+                    .w(CONTENT_WIDTH)
+                    .flex()
+                    .flex_col()
+                    .gap(px(36.))
+                    .child(heading(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(action_card(
+                                "open-sqlite",
+                                IconName::FolderOpen,
+                                "Open SQLite file",
+                                "A .db, .sqlite or .sqlite3 file",
+                                &OpenSqliteFile,
+                                window,
+                                cx,
+                            ))
+                            .child(action_card(
+                                "connect-postgres",
+                                IconName::Network,
+                                "Connect to Postgres",
+                                "Enter a host, or paste a connection URL",
+                                &ConnectToPostgres,
+                                window,
+                                cx,
+                            )),
+                    )
+                    .child(drop_hint(cx)),
+            ),
+        )
     }
-}
-
-fn title_bar() -> impl IntoElement {
-    div()
-        .h(TITLE_BAR_HEIGHT)
-        .w_full()
-        .flex_none()
-        .window_control_area(WindowControlArea::Drag)
 }
 
 /// The brand mark, decoded once and kept by GPUI's image cache.

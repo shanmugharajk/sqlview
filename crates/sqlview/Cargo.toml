@@ -18,6 +18,7 @@ sqlview-driver = { path = "../sqlview-driver" }
 sqlview-postgres = { path = "../sqlview-postgres" }
 sqlview-sql = { path = "../sqlview-sql" }
 sqlview-sqlite = { path = "../sqlview-sqlite" }
+sqlview-store = { path = "../sqlview-store" }
 
 [dev-dependencies]
 libc = "0.2"

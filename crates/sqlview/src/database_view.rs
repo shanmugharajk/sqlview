@@ -33,7 +33,7 @@ use crate::sql_highlighter::SqlHighlighter;
 /// A run stops loading rows once its results hold this much; the status line says so.
 const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
 const SIDEBAR_WIDTH: Pixels = px(240.);
-const TITLE_BAR_HEIGHT: Pixels = px(40.);
+const TOOLBAR_HEIGHT: Pixels = px(40.);
 /// Dense enough for data, roomy enough to read.
 const GRID_ROW_HEIGHT: f32 = 24.;
 const GRID_HEADER_HEIGHT: f32 = 28.;
@@ -58,6 +58,9 @@ pub enum KeychainChoice {
 }
 
 pub struct DatabaseView {
+    /// What it connected to, and with which typed password, to open it again.
+    config: ConnectionConfig,
+    typed_password: Option<String>,
     /// What the toolbar says this connection is: "SQLite · shop.db".
     description: SharedString,
     read_only: bool,
@@ -148,7 +151,8 @@ impl DatabaseView {
             }
             _ => None,
         };
-        let (session, connected) = SessionHandle::connect(config, password.typed);
+        let typed_password = password.typed.clone();
+        let (session, connected) = SessionHandle::connect(config.clone(), password.typed);
         cx.spawn(async move |this, cx| {
             let outcome = connected
                 .recv_async()
@@ -197,6 +201,8 @@ impl DatabaseView {
         });
 
         let mut view = Self {
+            config,
+            typed_password,
             description,
             read_only,
             dialect,
@@ -214,6 +220,25 @@ impl DatabaseView {
         // Queued now, so the worker loads the schema the moment it has connected.
         view.reload_schema(cx);
         view
+    }
+
+    /// What it takes to open this database again, in another tab.
+    pub fn reopen(&self) -> (ConnectionConfig, Password) {
+        let password = Password {
+            typed: self.typed_password.clone(),
+            keychain: KeychainChoice::Untouched,
+        };
+        (self.config.clone(), password)
+    }
+
+    /// The database's short name, for its tab: "shop.db".
+    pub fn name(&self) -> String {
+        self.config.display_name()
+    }
+
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+        self.editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
     }
 
     fn reload_schema(&mut self, cx: &mut Context<Self>) {
@@ -612,7 +637,7 @@ impl DatabaseView {
                 .on_click(cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)))
         };
         div()
-            .h(TITLE_BAR_HEIGHT)
+            .h(TOOLBAR_HEIGHT)
             .flex_none()
             .flex()
             .items_center()
@@ -620,7 +645,6 @@ impl DatabaseView {
             .px(px(10.))
             .border_b_1()
             .border_color(theme.border)
-            .window_control_area(WindowControlArea::Drag)
             .child(run_or_stop)
             .child(
                 Button::new("format")
