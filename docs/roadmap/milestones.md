@@ -65,15 +65,15 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Independent code review: crashes, stalls and misreadings fixed ([review](../discussions/completion-code-review.md))
 - 🚧 One shared token reader across the engine (refactor, no behaviour change)
 
-## Next · Design pass 🚧
+## Design pass ✅
 
-- A sleek dark theme and an equally good light one: palette, contrast, borders
-- Crisp type: a deliberate scale, weights and spacing
-- ✅ Toolbar: a green Run icon and a Format icon, hover shows the action and its hotkey
+- ✅ A sleek dark theme and an equally good light one: surfaces tinted toward the brand's ink, a four-level text hierarchy, hairlines that hold on every surface
+- ✅ Crisp type: whole-number sizes, the grid in the system font with tabular digits
+- ✅ Toolbar: a labelled Run button in the brand's teal, Format with its hotkey on hover, the connection as a pill with a live dot
 - ✅ A resizable split between editor and results; denser grid rows; one surface for editor and gutter
-- A refined sidebar
-- Icons that read as a database tool
-- Checked side by side, in both themes, against the apps people call sleek
+- ✅ Icons that read as a database tool; PK and FK badges in the brand's teal and violet
+- ✅ Errors as an inline message with where they happened; timings as the readable part of the status line; the mark on the welcome screen
+- ✅ Checked against the apps people call sleek by an independent reviewer ([review](../discussions/design-review.md)). The sidebar's filter and schema tree move to M4, the rest of the polish to M8.
 
 ## M3 · Tabs that never lose work ⬜
 
