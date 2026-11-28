@@ -23,7 +23,7 @@ A native macOS client for SQLite and Postgres, written in Rust with GPUI and gpu
 ## Code
 
 - Write for the human reader: names and structure carry the logic, functions stay small, no clever tricks.
-- Idiomatic Rust. `cargo clippy --workspace --all-targets` and `cargo test --workspace` stay clean.
+- Idiomatic Rust. `cargo fmt`, `cargo clippy --workspace --all-targets` and `cargo test --workspace` stay clean.
 
 ## Workflow
 
