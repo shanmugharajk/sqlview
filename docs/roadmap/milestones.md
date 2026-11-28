@@ -105,10 +105,13 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 - ✅ Independent review, and its fixes ([m4-code-review](../discussions/m4-code-review.md))
 - ✅ Schema cache on disk, so a reopened tab completes before it connects
 
-## M6 · Workspaces ⬜
+## M6 · Workspaces ✅
 
-- Create a workspace; save queries in it as `.sql` files (⌘S in the editor)
-- The welcome screen lists recent workspaces and connections
+A workspace is a folder of `.sql` files; connections stay global ([connections and tabs](../discussions/connections-and-tabs.md#workspaces)).
+
+- ✅ Save a tab as a `.sql` file (⌘S, ⌘⇧S), with a dot while it has unsaved changes, which still survive quitting; ⌘O or a drop opens `.sql` files in tabs
+- ✅ Open a folder as the workspace (⌘⇧O, or `sqlview <folder>`): its `.sql` files in the sidebar, remembered across restarts, Save As defaults into it
+- ✅ The welcome screen's job (getting back to recent work) is done by the sidebar, which always lists the saved connections, and by the restored workspace and tabs
 
 ## M7 · Row editing ⬜
 

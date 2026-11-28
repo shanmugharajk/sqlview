@@ -22,6 +22,14 @@ Through M3, a tab *was* a connection: opening a database made a tab with its own
 - **The welcome screen shows only when there are no saved connections.**
 - **Completion works before connecting,** from the schema cached on disk the last time the connection was open.
 
+## Workspaces
+
+*Added 2026-11-28, with M6.*
+
+- **A workspace is a folder of `.sql` files**, plain files that work with git and any editor. Opening one lists its files in the sidebar; opening a file gives it a tab on the connection showing.
+- **Connections stay global**, not per workspace: they're already saved and listed in the sidebar, and a second list per folder would mean choosing which one a tab's connection lives in. The architecture's earlier plan of a settings file per workspace is dropped.
+- **A tab saved to a file still keeps its unsaved changes in the store**, so quitting never loses them, and the file changes only on ⌘S.
+
 ## Open questions
 
-- A tab's connection can be changed from its toolbar; whether a tab may also have no connection at all (a scratch file) is left to the workspaces milestone.
+- A tab's connection can't be changed yet, and a `.sql` file can't be opened before a connection exists: every tab runs on one.

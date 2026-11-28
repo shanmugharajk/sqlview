@@ -100,7 +100,7 @@ Row editing works on a **table data view** (opening a table shows its rows), whe
 
 - **Saved connections** (`connections.json`): every SQLite file opened and Postgres connection made, listed in the sidebar. A connection connects only when you click it, or when a tab on it runs a query ([connections and tabs](../discussions/connections-and-tabs.md)).
 - **Open tabs (hot exit).** A small manifest lists the open tabs, each with the connection it's attached to, and each tab's text lives in its own file, so saving one tab never rewrites the others. A tab is saved half a second after you stop typing, and on quit or when the window closes. Tabs come back as Untitled-N with their text and cursor, without connecting. Saves are numbered snapshots written one at a time, so a late save never undoes a newer one. Writes go to a temp file of their own, are flushed to disk, then renamed into place.
-- **Workspaces.** A workspace is a folder with your saved queries as plain `.sql` files (they work with git and any editor) and a small settings file listing its connections by host, port, database and user. Passwords are never in it.
+- **Workspaces.** A workspace is a folder with your saved queries as plain `.sql` files (they work with git and any editor). Connections are saved once, globally, not per workspace.
 - **History, recents and the schema cache** live in a SQLite database opened on a background thread at launch. The schema cache is keyed by connection and invalidated after DDL, so a reopened tab completes instantly, before it has even connected.
 - **One instance at a time:** a lock file stops two copies of sqlview from writing the same files.
 
