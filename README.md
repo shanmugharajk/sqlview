@@ -15,7 +15,9 @@ Built in Rust with [GPUI](https://www.gpui.rs). Early development.
 ## Build
 
 ```sh
-cargo run --release -p sqlview
+cargo xtask run                    # build and open sqlview.app
+cargo xtask run path/to/file.db    # …straight into a SQLite file
+cargo xtask run postgres://user@host/db
 ```
 
 Requires recent stable Rust and Xcode on macOS.

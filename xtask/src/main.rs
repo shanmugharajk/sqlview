@@ -4,6 +4,8 @@
 //!   macOS wants and packs them into `assets/brand/AppIcon.icns` with `iconutil`.
 //! - `cargo xtask bundle` builds the shipping binary and wraps it in
 //!   `target/dist/sqlview.app`.
+//! - `cargo xtask run [file.db | postgres://…]` builds the bundle and opens
+//!   it as a real Mac app, with its icon in the Dock.
 //! - `cargo xtask bench-db` writes `target/bench/bench.db`, a SQLite database
 //!   with 100k users and 1M orders, for measuring large results.
 
@@ -31,8 +33,9 @@ fn main() -> ExitCode {
     let result = match task.as_deref() {
         Some("icon") => build_icon(),
         Some("bundle") => build_bundle(),
+        Some("run") => build_bundle().and_then(|()| open_bundle(std::env::args().nth(2))),
         Some("bench-db") => build_bench_database(),
-        _ => Err("usage: cargo xtask <icon|bundle|bench-db>".to_string()),
+        _ => Err("usage: cargo xtask <icon|bundle|run|bench-db>".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -100,6 +103,21 @@ fn build_bundle() -> Result<(), String> {
     std::fs::write(contents.join("Info.plist"), info_plist()).map_err(|e| e.to_string())?;
 
     println!("wrote target/dist/sqlview.app");
+    Ok(())
+}
+
+/// Opens the built app through Launch Services, as Finder would, passing on
+/// what to open.
+fn open_bundle(target: Option<String>) -> Result<(), String> {
+    let mut open = Command::new("open");
+    open.arg(workspace_root().join("target/dist/sqlview.app"));
+    if let Some(target) = target {
+        open.arg("--args").arg(target);
+    }
+    let status = open.status().map_err(|e| format!("running open: {e}"))?;
+    if !status.success() {
+        return Err("open failed".to_string());
+    }
     Ok(())
 }
 
