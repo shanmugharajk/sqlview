@@ -27,5 +27,19 @@ In one night, completion grew from about 1,300 lines to several thousand, driven
 
 ## Still open
 
-- **Structure.** The engine has four parallel token readers, re-tokenizes a statement about a dozen times per keystroke, has six copies of "the word before the cursor", and ranks partly by parsing display labels. A refactor onto one shared token reader, with no change in behaviour and the corpus as its safety net, is under way.
-- **Whole-document work per keystroke.** A 1 MB script costs about 11 ms per keystroke, mostly in tokenizing the whole document three or four times. Sharing tokens and caching the tables a script creates belong to the optimization pass.
+- **Whole-document work per keystroke.** A 1 MB script still costs about 7.6 ms per keystroke. Caching the tables a script creates, and the analysed view definitions, belong to the optimization pass.
+- **Hub-table joins** (4–58 ms on 1,000–3,000 tables) are unchanged by the refactor.
+
+## The structural refactor
+
+The engine had four parallel token readers, lexed a statement about a dozen times per keystroke, had six copies of "the word before the cursor", and ranked partly by parsing display labels. It now has one shared token list, built once per keystroke for the document and once for the statement; one place that reads `qualifier.`; and suggestions that carry what they name instead of having it parsed back out of their labels. Long functions were split into small named steps.
+
+The corpus stayed at 992/995 through every commit, and `never_panics` passed. Only edge cases changed, such as a comment between `JOIN` and its table no longer hiding the `JOIN`. Measured in release builds:
+
+| Case | Before | After |
+|---|---|---|
+| A keystroke, end to end (2,400-line script, 300 tables) | 0.65 ms | 0.40 ms |
+| A 12,000-line script | 8.8 ms | 4.6 ms |
+| A 5 MB script with a `CREATE TABLE` | 124 ms | 50 ms |
+| `INSERT` with 5,000 rows | 7.2 ms | 3.1 ms |
+| `WHERE` with 500 conditions | 957 µs | 324 µs |
