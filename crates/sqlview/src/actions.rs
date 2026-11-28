@@ -50,13 +50,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
-        KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView")),
+        KeyBinding::new("cmd-enter", RunQuery, Some("QueryTab")),
         // The editor binds ⌘↩ itself; ours is registered later, so it wins in the editor too.
-        KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView > Input")),
-        KeyBinding::new("cmd-.", CancelQuery, Some("DatabaseView")),
-        KeyBinding::new("shift-alt-f", FormatSql, Some("DatabaseView")),
-        KeyBinding::new("cmd-y", ShowHistory, Some("DatabaseView")),
-        KeyBinding::new("cmd-c", CopySelection, Some("DatabaseView > DataTable")),
+        KeyBinding::new("cmd-enter", RunQuery, Some("QueryTab > Input")),
+        KeyBinding::new("cmd-.", CancelQuery, Some("QueryTab")),
+        KeyBinding::new("shift-alt-f", FormatSql, Some("QueryTab")),
+        KeyBinding::new("cmd-y", ShowHistory, Some("QueryTab")),
+        KeyBinding::new("cmd-c", CopySelection, Some("QueryTab > DataTable")),
         KeyBinding::new("escape", Cancel, Some("PostgresConnect")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());

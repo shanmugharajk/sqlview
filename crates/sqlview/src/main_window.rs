@@ -1,9 +1,13 @@
-//! The main window: a strip of tabs, VS Code style, each showing the welcome
-//! screen, the Postgres form or an open database.
+//! The main window: the saved connections on the left, and a strip of tabs,
+//! VS Code style, each a SQL file attached to one of them.
+//!
+//! Nothing connects on its own. Clicking a connection opens it; a tab opens
+//! its session on its first run. The welcome screen shows only while there
+//! are no saved connections.
 //!
 //! Tabs survive quitting ("hot exit"): each tab's text is saved half a second
-//! after typing stops, and everything is saved on quit. Tabs from the last
-//! session come back unopened, and connect only once they're shown.
+//! after typing stops, and everything is saved on quit or when the window
+//! closes. They come back as text, without connecting.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,8 +25,10 @@ use sqlview_store::{SavedConnection, Store};
 use crate::actions::{
     CloseTab, ConnectToPostgres, NewTab, NextTab, OpenSqliteFile, PreviousTab, ReopenClosedTab,
 };
-use crate::database_view::{DatabaseView, Edited, KeychainChoice, Password};
+use crate::connection::{Connection, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
+use crate::query_tab::{Edited, QueryTab};
+use crate::sidebar::{OpenConnection, OpenRelation, Sidebar};
 use crate::welcome::Welcome;
 use crate::{theme, trace};
 
@@ -31,86 +37,65 @@ const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
 const TAB_STRIP_HEIGHT: Pixels = px(40.);
 /// Room on the left of the tab strip for the traffic lights.
 const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.);
+const SIDEBAR_WIDTH: Pixels = px(240.);
 /// How long after the last keystroke a tab is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// How many closed tabs ⌘⇧T can bring back.
+const CLOSED_TABS_KEPT: usize = 20;
 
 pub struct MainWindow {
+    /// The saved connections, in the order they were added.
+    connections: Vec<Entity<Connection>>,
+    sidebar: Entity<Sidebar>,
     tabs: Vec<Tab>,
-    /// The index of the tab showing.
+    /// The index of the tab showing, when there are tabs.
     active: usize,
+    /// The ⌘N form, while it's showing in place of the tabs.
+    postgres_form: Option<(Entity<PostgresConnect>, Subscription)>,
+    welcome: Entity<Welcome>,
     /// Holds keyboard focus when no field does (the welcome screen), so
     /// shortcuts like ⌘O and ⌘N always have somewhere to go.
     focus_handle: FocusHandle,
-    /// Where tabs are saved; `None` when they aren't (in tests, or when
-    /// another copy of sqlview has the store).
+    /// Where tabs and connections are saved; `None` when they aren't (in
+    /// tests, or when another copy of sqlview has the store).
     store: Option<Arc<Store>>,
     /// The id the next new tab gets.
     next_id: u64,
     /// The save waiting for typing to stop. Replacing it cancels it.
     pending_save: Option<Task<()>>,
-    /// How many save snapshots were taken, to number the next one.
-    snapshots_taken: u64,
+    /// How many saves were started, to number the next one.
+    saves_started: u64,
     /// Tabs closed this session, the latest last, for ⌘⇧T to bring back.
     closed: Vec<ClosedTab>,
 }
 
-/// A closed tab's database, text and place, enough to open it again.
-struct ClosedTab {
-    index: usize,
-    config: ConnectionConfig,
-    password: Password,
-    text: String,
-    cursor: usize,
-}
-
-/// How many closed tabs ⌘⇧T can bring back.
-const CLOSED_TABS_KEPT: usize = 20;
-
-/// One tab: Untitled-N, and what it shows.
+/// One tab: Untitled-N, a SQL file attached to a connection.
 struct Tab {
     /// Names the tab's saved text.
     id: u64,
     untitled: u32,
-    screen: Screen,
-    /// A fingerprint of the text as last written to disk; `None` if it never
-    /// was. Set only once a write succeeds, so a save that was cancelled or
-    /// failed is simply tried again.
+    query: Entity<QueryTab>,
+    /// A fingerprint of the text as last written to disk. Set only once a
+    /// write succeeds, so a save that was cancelled or failed is tried again.
     saved_text: Option<u64>,
 }
 
-enum Screen {
-    Welcome(Entity<Welcome>),
-    ConnectPostgres {
-        form: Entity<PostgresConnect>,
-        /// The database that was open, to go back to on Cancel.
-        previous: Option<Entity<DatabaseView>>,
-        /// Keeps us listening to the form while it's showing.
-        _subscription: Subscription,
-    },
-    Database(Entity<DatabaseView>),
-    /// A tab from the last session, opened only once it's shown: until then
-    /// it costs no connection and no memory.
-    Unopened(SavedTab),
-}
-
-impl Screen {
-    /// The database the screen shows, or goes back to.
-    fn database(&self) -> Option<&Entity<DatabaseView>> {
-        match self {
-            Screen::Database(database) => Some(database),
-            Screen::ConnectPostgres { previous, .. } => previous.as_ref(),
-            Screen::Welcome(_) | Screen::Unopened(_) => None,
-        }
-    }
+/// A closed tab's connection, text and place, enough to bring it back.
+struct ClosedTab {
+    index: usize,
+    connection: Entity<Connection>,
+    text: String,
+    cursor: usize,
 }
 
 impl MainWindow {
-    /// A window with one welcome tab, that saves nothing.
+    /// A window with no connections and no tabs, that saves nothing.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::restore(None, Manifest::default(), window, cx)
     }
 
-    /// A window with the tabs in `manifest`, saving them to `store`.
+    /// A window with the connections saved in `store` and the tabs in
+    /// `manifest`, each as text: nothing connects.
     pub fn restore(
         store: Option<Arc<Store>>,
         manifest: Manifest,
@@ -120,37 +105,53 @@ impl MainWindow {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         finish_setup_after_first_frame(window);
+        let sidebar = cx.new(|_| Sidebar::default());
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, OpenConnection(connection), window, cx| {
+                this.open_connection(connection.clone(), window, cx)
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, open: &OpenRelation, window, cx| this.open_relation(open, window, cx),
+        )
+        .detach();
         let next_id = match &store {
             Some(store) => store.unused_tab_id(&manifest),
             None => 1,
         };
-        let tabs = manifest
-            .tabs
-            .into_iter()
-            .map(|saved| Tab {
-                id: saved.id,
-                untitled: saved.untitled,
-                screen: Screen::Unopened(saved),
-                saved_text: None,
-            })
-            .collect();
         let mut main = Self {
-            tabs,
+            connections: Vec::new(),
+            sidebar,
+            tabs: Vec::new(),
             active: 0,
+            postgres_form: None,
+            welcome: cx.new(|_| Welcome),
             focus_handle,
             store,
             next_id,
             pending_save: None,
-            snapshots_taken: 0,
+            saves_started: 0,
             closed: Vec::new(),
         };
-        if main.tabs.is_empty() {
-            let tab = main.welcome_tab(cx);
-            main.tabs.push(tab);
+        let saved_connections = main
+            .store
+            .as_ref()
+            .map(|store| store.load_connections())
+            .unwrap_or_default();
+        for saved in saved_connections {
+            main.connection_for(&saved, Password::default(), cx);
         }
+        for saved in manifest.tabs {
+            main.restore_tab(saved, window, cx);
+        }
+        main.show_connections(cx);
         if let Some(store) = &main.store {
-            let history = store.history_path();
-            crate::query_history::open(history, cx);
+            crate::query_history::open(store.history_path(), cx);
             // Quitting saves everything; so does closing the window, which
             // releases this view before the app gets to quit.
             cx.on_app_quit(|this, cx| {
@@ -160,85 +161,207 @@ impl MainWindow {
             .detach();
             cx.on_release(|this, cx| this.save_now(cx)).detach();
         }
-        let active = manifest.active.min(main.tabs.len() - 1);
-        main.activate(active, window, cx);
+        if !main.tabs.is_empty() {
+            main.activate(manifest.active.min(main.tabs.len() - 1), window, cx);
+        }
         main
     }
 
-    fn welcome_tab(&mut self, cx: &mut Context<Self>) -> Tab {
-        let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
-        self.tab(untitled, Screen::Welcome(cx.new(|_| Welcome)))
+    /// Brings back a tab from the last session, as text, on its connection.
+    fn restore_tab(&mut self, saved: SavedTab, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab with no connection (from before connections were saved) has
+        // nothing to run on.
+        let Some(saved_connection) = &saved.connection else {
+            return;
+        };
+        let connection = self.connection_for(saved_connection, Password::default(), cx);
+        let text = self
+            .store
+            .as_ref()
+            .map(|store| store.load_tab_text(saved.id))
+            .unwrap_or_default();
+        let query = self.new_query(connection, window, cx);
+        query.update(cx, |query, cx| {
+            query.restore_text(&text, saved.cursor, window, cx)
+        });
+        self.tabs.push(Tab {
+            id: saved.id,
+            untitled: saved.untitled,
+            query,
+            saved_text: Some(fingerprint(&text)),
+        });
     }
 
-    fn tab(&mut self, untitled: u32, screen: Screen) -> Tab {
+    /// The saved connection matching `saved`, added to the list if it's new.
+    /// A typed password replaces the one it had.
+    fn connection_for(
+        &mut self,
+        saved: &SavedConnection,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) -> Entity<Connection> {
+        let key = saved.key();
+        if let Some(known) = self
+            .connections
+            .iter()
+            .find(|connection| connection.read(cx).saved().key() == key)
+        {
+            if password.typed.is_some() || password.keychain != KeychainChoice::Untouched {
+                known.update(cx, |known, _| known.set_password(password));
+            }
+            return known.clone();
+        }
+        let connection = cx.new(|_| Connection::new(saved.clone(), password));
+        self.connections.push(connection.clone());
+        connection
+    }
+
+    /// Shows the connections in the sidebar and saves the list.
+    fn show_connections(&mut self, cx: &mut Context<Self>) {
+        let connections = self.connections.clone();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_connections(connections, cx));
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        self.saves_started += 1;
+        let number = self.saves_started;
+        let saved: Vec<SavedConnection> = self
+            .connections
+            .iter()
+            .map(|connection| connection.read(cx).saved().clone())
+            .collect();
+        cx.background_spawn(async move {
+            if let Err(error) = store.save_connections(number, &saved) {
+                eprintln!("sqlview couldn't save its connections: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// A query tab on `connection` whose edits get saved.
+    fn new_query(
+        &mut self,
+        connection: Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<QueryTab> {
+        let query = cx.new(|cx| QueryTab::new(connection, window, cx));
+        cx.subscribe(&query, |this, _, _: &Edited, cx| this.save_soon(cx))
+            .detach();
+        query
+    }
+
+    /// Adds a new, empty tab on `connection` after the one showing, and shows it.
+    fn add_tab(
+        &mut self,
+        connection: Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.new_query(connection, window, cx);
+        let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
         let id = self.next_id;
         self.next_id += 1;
-        Tab {
-            id,
-            untitled,
-            screen,
-            // A new tab is empty, which is how a tab with no file reads.
-            saved_text: Some(fingerprint("")),
+        let index = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.tabs.insert(
+            index,
+            Tab {
+                id,
+                untitled,
+                query,
+                // A new tab is empty, which is how a tab with no file reads.
+                saved_text: Some(fingerprint("")),
+            },
+        );
+        self.activate(index, window, cx);
+    }
+
+    /// The connection of the tab showing, or else the first one saved.
+    fn current_connection(&self, cx: &App) -> Option<Entity<Connection>> {
+        self.tabs
+            .get(self.active)
+            .map(|tab| tab.query.read(cx).connection().clone())
+            .or_else(|| self.connections.first().cloned())
+    }
+
+    /// The first tab on `connection`.
+    fn tab_on(&self, connection: &Entity<Connection>, cx: &App) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.query.read(cx).connection() == connection)
+    }
+
+    /// The user clicked a connection: open it, and give it a tab if it has none.
+    fn open_connection(
+        &mut self,
+        connection: Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        connection.update(cx, |connection, cx| connection.open(cx));
+        if self.tab_on(&connection, cx).is_none() {
+            self.add_tab(connection, window, cx);
         }
     }
 
-    /// A database view whose edits get saved.
-    fn new_database(
-        &mut self,
-        config: ConnectionConfig,
-        password: Password,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<DatabaseView> {
-        let database = cx.new(|cx| DatabaseView::new(config, password, window, cx));
-        cx.subscribe(&database, |this, _, _: &Edited, cx| this.save_soon(cx))
-            .detach();
-        database
-    }
-
-    fn screen(&self) -> &Screen {
-        &self.tabs[self.active].screen
-    }
-
-    fn set_screen(&mut self, screen: Screen) {
-        self.tabs[self.active].screen = screen;
-    }
-
-    /// ⌘T: a new tab beside this one, on the same database if there is one.
-    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let reopen = match self.screen() {
-            Screen::Database(database) => Some(database.read(cx).reopen()),
-            _ => None,
-        };
-        let tab = match reopen {
-            Some((config, password)) => {
-                let database = self.new_database(config, password, window, cx);
-                let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
-                self.tab(untitled, Screen::Database(database))
+    /// The user picked a table in the sidebar: show its rows in a tab on its
+    /// connection, the one showing if it's on it.
+    fn open_relation(&mut self, open: &OpenRelation, window: &mut Window, cx: &mut Context<Self>) {
+        let showing_it = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.query.read(cx).connection() == &open.connection);
+        if !showing_it {
+            match self.tab_on(&open.connection, cx) {
+                Some(index) => self.activate(index, window, cx),
+                None => self.add_tab(open.connection.clone(), window, cx),
             }
-            None => self.welcome_tab(cx),
-        };
-        self.tabs.insert(self.active + 1, tab);
-        self.activate(self.active + 1, window, cx);
+        }
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.query.update(cx, |query, cx| {
+                query.open_relation(open.namespace, open.relation, cx);
+                // Keep the cursor in the editor, ready to type.
+                query.focus_editor(window, cx);
+            });
+        }
     }
 
-    /// ⌘W: closes the tab showing. The last tab gives way to a fresh welcome screen.
+    /// ⌘T: a new tab beside this one, on the same connection.
+    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(connection) = self.current_connection(cx) {
+            self.add_tab(connection, window, cx);
+        }
+    }
+
+    /// ⌘W: closes the tab showing.
     fn close_active_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(self.active, window, cx);
+        if !self.tabs.is_empty() {
+            self.close_tab(self.active, window, cx);
+        }
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(closed) = self.closed_tab(index, cx) {
-            if self.closed.len() == CLOSED_TABS_KEPT {
-                self.closed.remove(0);
-            }
-            self.closed.push(closed);
+        let tab = self.tabs.remove(index);
+        let query = tab.query.read(cx);
+        if self.closed.len() == CLOSED_TABS_KEPT {
+            self.closed.remove(0);
         }
-        self.tabs.remove(index);
+        self.closed.push(ClosedTab {
+            index,
+            connection: query.connection().clone(),
+            text: query.text(cx),
+            cursor: query.cursor(cx),
+        });
         if self.tabs.is_empty() {
-            let tab = self.welcome_tab(cx);
-            self.tabs.push(tab);
-            self.activate(0, window, cx);
+            self.active = 0;
+            window.focus(&self.focus_handle, cx);
+            self.save_soon(cx);
+            cx.notify();
             return;
         }
         // Stay on the same tab if it was another one that closed.
@@ -248,30 +371,6 @@ impl MainWindow {
             self.active
         };
         self.activate(active, window, cx);
-    }
-
-    /// What it takes to bring tab `index` back, if it has a database.
-    fn closed_tab(&self, index: usize, cx: &App) -> Option<ClosedTab> {
-        let tab = &self.tabs[index];
-        let (config, password, text, cursor) = match &tab.screen {
-            Screen::Unopened(saved) => {
-                let text = self.store.as_ref()?.load_tab_text(saved.id);
-                let config = ConnectionConfig::from(saved.connection.as_ref()?);
-                (config, Password::default(), text, saved.cursor)
-            }
-            screen => {
-                let database = screen.database()?.read(cx);
-                let (config, password) = database.reopen();
-                (config, password, database.text(cx), database.cursor(cx))
-            }
-        };
-        Some(ClosedTab {
-            index,
-            config,
-            password,
-            text,
-            cursor,
-        })
     }
 
     /// ⌘⇧T: brings back the tab closed last, with its text, where it was.
@@ -284,160 +383,50 @@ impl MainWindow {
         let Some(closed) = self.closed.pop() else {
             return;
         };
-        let database = self.new_database(closed.config, closed.password, window, cx);
-        database.update(cx, |database, cx| {
-            database.restore_text(&closed.text, closed.cursor, window, cx)
+        let query = self.new_query(closed.connection, window, cx);
+        query.update(cx, |query, cx| {
+            query.restore_text(&closed.text, closed.cursor, window, cx)
         });
         let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
-        let mut tab = self.tab(untitled, Screen::Database(database));
-        // Its text isn't on disk any more: the next save writes it.
-        tab.saved_text = None;
         let index = closed.index.min(self.tabs.len());
-        self.tabs.insert(index, tab);
+        let id = self.next_id;
+        self.next_id += 1;
+        // Its text isn't on disk any more: the next save writes it.
+        self.tabs.insert(
+            index,
+            Tab {
+                id,
+                untitled,
+                query,
+                saved_text: None,
+            },
+        );
         self.activate(index, window, cx);
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate((self.active + 1) % self.tabs.len(), window, cx);
+        if !self.tabs.is_empty() {
+            self.activate((self.active + 1) % self.tabs.len(), window, cx);
+        }
     }
 
     fn previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.tabs.len();
-        self.activate((self.active + count - 1) % count, window, cx);
+        if count > 0 {
+            self.activate((self.active + count - 1) % count, window, cx);
+        }
     }
 
-    /// Shows tab `index` and puts the cursor where its typing goes.
+    /// Shows tab `index` with the cursor in its editor.
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
-        self.open_if_unopened(window, cx);
-        match self.screen() {
-            Screen::Database(database) => {
-                database.update(cx, |database, cx| database.focus_editor(window, cx))
-            }
-            Screen::Welcome(_) => window.focus(&self.focus_handle, cx),
-            Screen::ConnectPostgres { .. } | Screen::Unopened(_) => {}
+        self.postgres_form = None;
+        if let Some(tab) = self.tabs.get(index) {
+            tab.query
+                .update(cx, |query, cx| query.focus_editor(window, cx));
         }
         self.save_soon(cx);
         cx.notify();
-    }
-
-    /// Opens the tab showing, if it's from the last session: connects, and
-    /// puts back its text and cursor.
-    fn open_if_unopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Unopened(saved) = self.screen() else {
-            return;
-        };
-        let saved = saved.clone();
-        let screen = match &saved.connection {
-            Some(connection) => {
-                let text = self
-                    .store
-                    .as_ref()
-                    .map(|store| store.load_tab_text(saved.id))
-                    .unwrap_or_default();
-                // A Postgres password comes from the Keychain, if it was saved.
-                let database =
-                    self.new_database(connection.into(), Password::default(), window, cx);
-                database.update(cx, |database, cx| {
-                    database.restore_text(&text, saved.cursor, window, cx)
-                });
-                self.tabs[self.active].saved_text = Some(fingerprint(&text));
-                Screen::Database(database)
-            }
-            None => Screen::Welcome(cx.new(|_| Welcome)),
-        };
-        self.set_screen(screen);
-    }
-
-    /// Makes sure a welcome tab is showing, adding one at the end if needed.
-    fn show_a_welcome_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen(), Screen::Welcome(_)) {
-            let tab = self.welcome_tab(cx);
-            self.tabs.push(tab);
-            self.activate(self.tabs.len() - 1, window, cx);
-        }
-    }
-
-    /// Saves once typing has stopped for a moment, on a background thread.
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
-        let Some(store) = self.store.clone() else {
-            return;
-        };
-        self.pending_save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_AFTER).await;
-            let Ok(snapshot) = this.update(cx, |this, cx| this.take_snapshot(cx)) else {
-                return;
-            };
-            let saved = cx
-                .background_spawn(async move {
-                    let saved = store.save_tabs(&snapshot);
-                    (saved, snapshot)
-                })
-                .await;
-            let _ = this.update(cx, |this, _| this.note_saved(saved));
-        }));
-    }
-
-    /// Saves everything now: sqlview is quitting, or the window closing.
-    fn save_now(&mut self, cx: &App) {
-        self.pending_save = None;
-        if let Some(store) = self.store.clone() {
-            let snapshot = self.take_snapshot(cx);
-            let saved = store.save_tabs(&snapshot);
-            self.note_saved((saved, snapshot));
-        }
-    }
-
-    /// What a save writes now: the list of tabs, and each text that differs
-    /// from what was last written.
-    fn take_snapshot(&mut self, cx: &App) -> Snapshot {
-        self.snapshots_taken += 1;
-        let mut texts = Vec::new();
-        let mut saved_tabs = Vec::with_capacity(self.tabs.len());
-        for tab in &self.tabs {
-            if let Screen::Unopened(saved) = &tab.screen {
-                saved_tabs.push(saved.clone());
-                continue;
-            }
-            let database = tab.screen.database().map(|database| database.read(cx));
-            if let Some(database) = database {
-                let text = database.text(cx);
-                if tab.saved_text != Some(fingerprint(&text)) {
-                    texts.push((tab.id, text));
-                }
-            }
-            saved_tabs.push(SavedTab {
-                id: tab.id,
-                untitled: tab.untitled,
-                connection: database.map(|database| SavedConnection::from(database.config())),
-                cursor: database.map_or(0, |database| database.cursor(cx)),
-            });
-        }
-        Snapshot {
-            number: self.snapshots_taken,
-            manifest: Manifest {
-                tabs: saved_tabs,
-                active: self.active,
-            },
-            texts,
-        }
-    }
-
-    /// Records which texts are now on disk. A failed save is reported, never
-    /// fatal: those texts still differ, so the next save writes them again.
-    fn note_saved(&mut self, (saved, snapshot): (std::io::Result<Saved>, Snapshot)) {
-        match saved {
-            Ok(Saved::Written) => {
-                for (id, text) in &snapshot.texts {
-                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
-                        tab.saved_text = Some(fingerprint(text));
-                    }
-                }
-            }
-            // A newer snapshot was written instead; it had these texts or newer.
-            Ok(Saved::Stale) => {}
-            Err(error) => eprintln!("sqlview couldn't save its tabs: {error}"),
-        }
     }
 
     /// ⌘O: asks for a SQLite file, then opens it.
@@ -483,7 +472,7 @@ impl MainWindow {
             path,
             read_only: false,
         });
-        self.open_database(config, Default::default(), window, cx);
+        self.open_database(config, Password::default(), window, cx);
     }
 
     /// Opens a Postgres URL, or else treats `target` as a SQLite file path.
@@ -527,6 +516,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.postgres_form.is_some() {
+            return;
+        }
         let form = cx.new(|cx| PostgresConnect::new(window, cx));
         let subscription =
             cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
@@ -552,31 +544,24 @@ impl MainWindow {
                 }
                 ConnectEvent::Cancel => this.leave_postgres_form(window, cx),
             });
-        // Showing the form again keeps the database it goes back to.
-        let previous = self.screen().database().cloned();
-        self.set_screen(Screen::ConnectPostgres {
-            form,
-            previous,
-            _subscription: subscription,
-        });
+        self.postgres_form = Some((form, subscription));
         cx.notify();
     }
 
-    /// Cancel on the Postgres form: back to the database that was open, or the welcome screen.
+    /// Cancel on the Postgres form: back to the tab that was showing.
     fn leave_postgres_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = match self.screen() {
-            Screen::ConnectPostgres { previous, .. } => previous.clone(),
-            _ => None,
-        };
-        match previous {
-            Some(database) => {
-                self.set_screen(Screen::Database(database));
-                cx.notify();
-            }
-            None => self.show_welcome(window, cx),
+        self.postgres_form = None;
+        match self.tabs.get(self.active) {
+            Some(tab) => tab
+                .query
+                .update(cx, |query, cx| query.focus_editor(window, cx)),
+            None => window.focus(&self.focus_handle, cx),
         }
+        cx.notify();
     }
 
+    /// Saves the connection (or finds it saved), opens it, and shows a tab on
+    /// it: its first tab, or a new one.
     fn open_database(
         &mut self,
         config: ConnectionConfig,
@@ -584,38 +569,104 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A tab already on a database keeps it, and its text: the new one
-        // opens in a tab of its own.
-        let in_new_tab = self.screen().database().is_some();
-        if let Screen::ConnectPostgres {
-            previous: Some(previous),
-            ..
-        } = self.screen()
-        {
-            self.set_screen(Screen::Database(previous.clone()));
+        self.postgres_form = None;
+        let known = self.connections.len();
+        let connection = self.connection_for(&SavedConnection::from(&config), password, cx);
+        if self.connections.len() != known {
+            self.show_connections(cx);
         }
-        let database = self.new_database(config, password, window, cx);
-        if in_new_tab {
-            let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
-            let tab = self.tab(untitled, Screen::Database(database));
-            self.tabs.insert(self.active + 1, tab);
-            self.activate(self.active + 1, window, cx);
-        } else {
-            self.set_screen(Screen::Database(database));
-            self.save_soon(cx);
-            cx.notify();
+        connection.update(cx, |connection, cx| connection.open(cx));
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.expand(&connection, cx));
+        match self.tab_on(&connection, cx) {
+            Some(index) => self.activate(index, window, cx),
+            None => self.add_tab(connection, window, cx),
         }
     }
 
-    fn show_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_screen(Screen::Welcome(cx.new(|_| Welcome)));
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+    /// Saves once typing has stopped for a moment, on a background thread.
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        self.pending_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let Ok(snapshot) = this.update(cx, |this, cx| this.take_snapshot(cx)) else {
+                return;
+            };
+            let saved = cx
+                .background_spawn(async move {
+                    let saved = store.save_tabs(&snapshot);
+                    (saved, snapshot)
+                })
+                .await;
+            let _ = this.update(cx, |this, _| this.note_saved(saved));
+        }));
+    }
+
+    /// Saves everything now: sqlview is quitting, or the window closing.
+    fn save_now(&mut self, cx: &App) {
+        self.pending_save = None;
+        if let Some(store) = self.store.clone() {
+            let snapshot = self.take_snapshot(cx);
+            let saved = store.save_tabs(&snapshot);
+            self.note_saved((saved, snapshot));
+        }
+    }
+
+    /// What a save writes now: the list of tabs, and each text that differs
+    /// from what was last written.
+    fn take_snapshot(&mut self, cx: &App) -> Snapshot {
+        self.saves_started += 1;
+        let mut texts = Vec::new();
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let query = tab.query.read(cx);
+                let text = query.text(cx);
+                let saved = SavedTab {
+                    id: tab.id,
+                    untitled: tab.untitled,
+                    connection: Some(query.connection().read(cx).saved().clone()),
+                    cursor: query.cursor(cx),
+                };
+                if tab.saved_text != Some(fingerprint(&text)) {
+                    texts.push((tab.id, text));
+                }
+                saved
+            })
+            .collect();
+        Snapshot {
+            number: self.saves_started,
+            manifest: Manifest {
+                tabs,
+                active: self.active,
+            },
+            texts,
+        }
+    }
+
+    /// Records which texts are now on disk. A failed save is reported, never
+    /// fatal: those texts still differ, so the next save writes them again.
+    fn note_saved(&mut self, (saved, snapshot): (std::io::Result<Saved>, Snapshot)) {
+        match saved {
+            Ok(Saved::Written) => {
+                for (id, text) in &snapshot.texts {
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
+                        tab.saved_text = Some(fingerprint(text));
+                    }
+                }
+            }
+            // A newer snapshot was written instead; it had these texts or newer.
+            Ok(Saved::Stale) => {}
+            Err(error) => eprintln!("sqlview couldn't save its tabs: {error}"),
+        }
     }
 }
 
-/// Opens the main window with the tabs saved in `store`. `to_open`, a SQLite
-/// file path or a Postgres URL, is opened straight away in a tab of its own.
+/// Opens the main window with the connections and tabs saved in `store`.
+/// `to_open`, a SQLite file path or a Postgres URL, is opened straight away.
 pub fn open(to_open: Option<String>, store: Option<(Arc<Store>, Manifest)>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -639,7 +690,6 @@ pub fn open(to_open: Option<String>, store: Option<(Arc<Store>, Manifest)>, cx: 
             let (store, manifest) = store.unzip();
             let mut main = MainWindow::restore(store, manifest.unwrap_or_default(), window, cx);
             if let Some(target) = to_open {
-                main.show_a_welcome_tab(window, cx);
                 if trace::is_tracing_connect() {
                     main.open_target_after_settling(target, window, cx);
                 } else {
@@ -691,6 +741,7 @@ impl MainWindow {
             .enumerate()
             .map(|(index, tab)| self.render_tab(index, tab, cx))
             .collect();
+        let has_connections = !self.connections.is_empty();
         let theme = cx.theme();
         div()
             .h(TAB_STRIP_HEIGHT)
@@ -705,26 +756,24 @@ impl MainWindow {
             .border_color(theme.border)
             .window_control_area(WindowControlArea::Drag)
             .children(tabs)
-            .child(
-                Button::new("new-tab")
-                    .icon(IconName::Plus)
-                    .ghost()
-                    .xsmall()
-                    .tooltip_with_action("New Tab", &NewTab, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
-            )
+            .when(has_connections, |strip| {
+                strip.child(
+                    Button::new("new-tab")
+                        .icon(IconName::Plus)
+                        .ghost()
+                        .xsmall()
+                        .tooltip_with_action("New Tab", &NewTab, None)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx)),
+                        ),
+                )
+            })
     }
 
     fn render_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
+        let is_active = index == self.active && self.postgres_form.is_none();
+        let connection_name = tab.query.read(cx).connection().read(cx).name();
         let theme = cx.theme();
-        let is_active = index == self.active;
-        let database_name = match &tab.screen {
-            Screen::Unopened(saved) => saved
-                .connection
-                .as_ref()
-                .map(|connection| ConnectionConfig::from(connection).display_name()),
-            screen => screen.database().map(|database| database.read(cx).name()),
-        };
         div()
             .id(("tab", index))
             .group("tab")
@@ -751,14 +800,14 @@ impl MainWindow {
                     .flex_none()
                     .child(format!("Untitled-{}", tab.untitled)),
             )
-            .children(database_name.map(|name| {
+            .child(
                 div()
                     .min_w(px(0.))
                     .truncate()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(name)
-            }))
+                    .child(connection_name),
+            )
             .child(
                 // The close button shows on the tab showing, and on hover.
                 div()
@@ -780,18 +829,54 @@ impl MainWindow {
                     ),
             )
     }
+
+    /// What shows beside the sidebar: the tab showing, or a hint.
+    fn render_tab_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(tab) = self.tabs.get(self.active) {
+            return tab.query.clone().into_any_element();
+        }
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child("Pick a connection on the left to open a tab on it.")
+            .into_any_element()
+    }
 }
 
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab_strip = self.render_tab_strip(cx);
+        let content: AnyElement = if let Some((form, _)) = &self.postgres_form {
+            form.clone().into_any_element()
+        } else if self.connections.is_empty() {
+            self.welcome.clone().into_any_element()
+        } else {
+            let tab_area = self.render_tab_area(cx);
+            div()
+                .size_full()
+                .flex()
+                .child(
+                    div().w(SIDEBAR_WIDTH).flex_none().h_full().child(
+                        self.sidebar
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    ),
+                )
+                .child(div().flex_1().min_w_0().h_full().child(tab_area))
+                .into_any_element()
+        };
+        let holds_focus = self.tabs.is_empty() && self.postgres_form.is_none();
         let theme = cx.theme();
         let drop_highlight = theme.drop_target;
-        let on_welcome = matches!(self.screen(), Screen::Welcome(_));
         div()
-            // Only the welcome screen, which has no field of its own, holds focus
-            // at the root; elsewhere a click must never pull focus off the editor.
-            .when(on_welcome, |root| root.track_focus(&self.focus_handle))
+            // Only screens with no field of their own hold focus at the root;
+            // elsewhere a click must never pull focus off the editor.
+            .when(holds_focus, |root| root.track_focus(&self.focus_handle))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -808,11 +893,6 @@ impl Render for MainWindow {
             .on_drop(cx.listener(Self::open_dropped_paths))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_highlight))
             .child(tab_strip)
-            .child(div().flex_1().min_h_0().map(|content| match self.screen() {
-                Screen::Welcome(welcome) => content.child(welcome.clone()),
-                Screen::ConnectPostgres { form, .. } => content.child(form.clone()),
-                Screen::Database(database) => content.child(database.clone()),
-                Screen::Unopened(_) => content,
-            }))
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

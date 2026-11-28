@@ -57,8 +57,8 @@ fn main() {
         screen.save(&output_dir.join(format!("welcome-{theme_name}.png")));
 
         screen.open_database(&database);
-        screen.click(r#"relation:"main"."customers""#);
-        screen.click(r#"expand:"main"."orders""#);
+        screen.click(r#"relation:0:"main"."customers""#);
+        screen.click(r#"expand:0:"main"."orders""#);
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
 
         // Real keystrokes: type into the editor, then ⌘↩.
@@ -129,10 +129,6 @@ fn main() {
         screen.settle_for(Duration::from_millis(300));
         screen.save(&output_dir.join(format!("reopened-{theme_name}.png")));
         screen.press("cmd-w");
-        // Opening a database from a tab already on one opens a tab of its own.
-        screen.open_database(&database);
-        screen.save(&output_dir.join(format!("second-database-{theme_name}.png")));
-        screen.press("cmd-w");
 
         // Hot exit: what was typed comes back in a new window, on its database.
         let store_dir = database_dir.path().join(format!("store-{theme_name}"));
@@ -150,10 +146,12 @@ fn main() {
             saved.tabs[0].connection.is_some(),
             "the tab's database is saved"
         );
+        assert_eq!(store.load_connections().len(), 1, "and the connection");
         assert_eq!(
             store.load_tab_text(saved.tabs[0].id),
             "SELECT name FROM customers;"
         );
+        // It comes back as text, with its connection listed and not connected.
         let mut screen = Screen::open_with_store(mode, Some(store));
         screen.save(&output_dir.join(format!("restored-{theme_name}.png")));
 
@@ -179,7 +177,7 @@ fn main() {
             screen.save(&output_dir.join(format!("connect-tested-{theme_name}.png")));
             screen.click("connect");
             screen.settle_for(Duration::from_millis(500));
-            screen.click(r#"relation:"sales"."orders""#);
+            screen.click(r#"relation:0:"sales"."orders""#);
             screen.settle_for(Duration::from_millis(300));
             screen.save(&output_dir.join(format!("postgres-{theme_name}.png")));
             // An enum's values, straight from the server's catalog.

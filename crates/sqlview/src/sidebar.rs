@@ -1,7 +1,8 @@
-//! The sidebar: the database's tables and views, each expandable to its columns.
+//! The sidebar: the saved connections, each expandable, once open, to its
+//! tables and views, and those to their columns.
 //!
-//! It's its own view so it only re-renders when the schema or its own state
-//! changes, not on every keystroke or every batch of rows.
+//! It's its own view so it only re-renders when a connection or its own
+//! state changes, not on every keystroke or every batch of rows.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,71 +12,85 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::{Relation, RelationKind, Schema};
+use sqlview_driver::{ConnectionConfig, Relation, RelationKind, Schema};
 
+use crate::connection::{Connection, State};
+
+#[derive(Default)]
 pub struct Sidebar {
-    name: SharedString,
-    status: Status,
-    schema: Option<Arc<Schema>>,
-    /// Relations showing their columns, as (namespace name, relation name),
+    connections: Vec<Entity<Connection>>,
+    /// The connections showing their tables, by index.
+    expanded_connections: HashSet<usize>,
+    /// Relations showing their columns, as (connection, namespace, relation),
     /// so they stay open when the schema reloads.
-    expanded: HashSet<(String, String)>,
+    expanded_relations: HashSet<(usize, String, String)>,
+    _observing: Vec<Subscription>,
 }
 
-enum Status {
-    Connecting,
-    Ready,
-    Failed(String),
-}
+/// The user clicked a connection: open it.
+pub struct OpenConnection(pub Entity<Connection>);
 
 /// The user picked a relation: the indexes of its namespace and of the
-/// relation within it, in the schema the sidebar was showing.
+/// relation within it, in the connection's schema.
 pub struct OpenRelation {
+    pub connection: Entity<Connection>,
     pub namespace: usize,
     pub relation: usize,
 }
 
+impl EventEmitter<OpenConnection> for Sidebar {}
 impl EventEmitter<OpenRelation> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(name: SharedString) -> Self {
-        Self {
-            name,
-            status: Status::Connecting,
-            schema: None,
-            expanded: HashSet::new(),
-        }
-    }
-
-    pub fn show_schema(&mut self, schema: Arc<Schema>, cx: &mut Context<Self>) {
-        self.schema = Some(schema);
-        self.status = Status::Ready;
+    pub fn set_connections(
+        &mut self,
+        connections: Vec<Entity<Connection>>,
+        cx: &mut Context<Self>,
+    ) {
+        self._observing = connections
+            .iter()
+            .map(|connection| cx.observe(connection, |_, _, cx| cx.notify()))
+            .collect();
+        self.connections = connections;
         cx.notify();
     }
 
-    pub fn show_failure(&mut self, message: String, cx: &mut Context<Self>) {
-        self.status = Status::Failed(message);
-        cx.notify();
+    /// Shows `connection`'s tables (once it's open).
+    pub fn expand(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .connections
+            .iter()
+            .position(|known| known == connection)
+        {
+            self.expanded_connections.insert(index);
+            cx.notify();
+        }
     }
 
-    fn toggle_expanded(&mut self, namespace: usize, relation: usize, cx: &mut Context<Self>) {
-        let Some(schema) = &self.schema else { return };
-        let namespace = &schema.namespaces[namespace];
-        let key = (
-            namespace.name.clone(),
-            namespace.relations[relation].name.clone(),
-        );
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
+    fn click_connection(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.expanded_connections.remove(&index) {
+            cx.notify();
+            return;
         }
+        self.expanded_connections.insert(index);
+        cx.emit(OpenConnection(self.connections[index].clone()));
         cx.notify();
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.schema.is_some() {
+        let shows_tables = self.expanded_connections.iter().any(|&index| {
+            self.connections
+                .get(index)
+                .is_some_and(|connection| connection.read(cx).schema().is_some())
+        });
+        if shows_tables {
             crate::trace::tables_rendered(window);
+        }
+        let mut rows = Vec::new();
+        for index in 0..self.connections.len() {
+            rows.extend(self.render_connection(index, cx));
         }
         let theme = cx.theme();
         div()
@@ -85,27 +100,7 @@ impl Render for Sidebar {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .px(px(16.))
-                    .pt(px(14.))
-                    .pb(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Icon::default()
-                            .path(crate::assets::icon::DATABASE)
-                            .small()
-                            .text_color(theme.primary),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(self.name.clone()),
-                    ),
-            )
+            .child(section_heading("Connections".to_string(), cx))
             .child(
                 div()
                     .id("sidebar-list")
@@ -113,23 +108,94 @@ impl Render for Sidebar {
                     .overflow_y_scroll()
                     .px(px(8.))
                     .pb(px(12.))
-                    .children(self.render_contents(cx)),
+                    .children(rows),
             )
     }
 }
 
 impl Sidebar {
-    fn render_contents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let schema = match (&self.status, &self.schema) {
-            (Status::Failed(message), _) => {
-                return vec![note(message.clone(), cx.theme().danger).into_any_element()];
+    /// A connection's row, and its tables under it when it's expanded.
+    fn render_connection(&self, index: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let connection = self.connections[index].clone();
+        let (name, kind, state) = {
+            let connection = connection.read(cx);
+            let kind = match connection.config() {
+                ConnectionConfig::Sqlite(_) => "SQLite",
+                ConnectionConfig::Postgres(_) => "Postgres",
+            };
+            (connection.name(), kind, connection.state().clone())
+        };
+        let expanded = self.expanded_connections.contains(&index);
+        let theme = cx.theme();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let dot = match state {
+            State::Open => Some(theme.success),
+            State::Connecting => Some(theme.warning),
+            State::Failed(_) => Some(theme.danger),
+            State::Closed => None,
+        };
+        let chevron = if expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let row = div()
+            .id(("connection", index))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pr(px(8.))
+            .py(px(5.))
+            .rounded(theme.radius)
+            .text_sm()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.click_connection(index, cx)))
+            .test_support()
+            .child(Icon::new(chevron).xsmall().text_color(muted))
+            .child(
+                Icon::default()
+                    .path(crate::assets::icon::DATABASE)
+                    .small()
+                    .text_color(theme.primary),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
+            )
+            .child(div().flex_none().text_xs().text_color(muted).child(kind))
+            .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot)));
+        let mut elements = vec![row.into_any_element()];
+        if expanded {
+            elements.extend(self.render_contents(&connection, index, cx));
+        }
+        elements
+    }
+
+    fn render_contents(
+        &self,
+        connection: &Entity<Connection>,
+        connection_index: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (state, schema) = {
+            let connection = connection.read(cx);
+            (connection.state().clone(), connection.schema().cloned())
+        };
+        let schema: Arc<Schema> = match (state, schema) {
+            (State::Failed(message), _) => {
+                return vec![note(message, cx.theme().danger).into_any_element()];
             }
-            (Status::Connecting, _) | (Status::Ready, None) => {
+            (_, Some(schema)) => schema,
+            (_, None) => {
                 return vec![
                     note("Connecting…".into(), cx.theme().muted_foreground).into_any_element(),
                 ];
             }
-            (Status::Ready, Some(schema)) => schema.clone(),
         };
 
         let mut elements = Vec::new();
@@ -156,13 +222,22 @@ impl Sidebar {
                 } else {
                     heading.to_string()
                 };
-                elements.push(section_heading(heading, cx).into_any_element());
+                elements.push(
+                    div()
+                        .pl(px(12.))
+                        .child(section_heading(heading, cx))
+                        .into_any_element(),
+                );
                 for (relation_index, relation) in relations {
-                    let expanded = self
-                        .expanded
-                        .contains(&(namespace.name.clone(), relation.name.clone()));
+                    let expanded = self.expanded_relations.contains(&(
+                        connection_index,
+                        namespace.name.clone(),
+                        relation.name.clone(),
+                    ));
                     elements.push(
                         self.render_relation(
+                            connection,
+                            connection_index,
                             &namespace.name,
                             namespace_index,
                             relation_index,
@@ -178,8 +253,11 @@ impl Sidebar {
         elements
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_relation(
         &self,
+        connection: &Entity<Connection>,
+        connection_index: usize,
         namespace_name: &str,
         namespace: usize,
         relation_index: usize,
@@ -190,7 +268,13 @@ impl Sidebar {
         let theme = cx.theme();
         let (hover, muted) = (theme.list_hover, theme.muted_foreground);
         // Debug formatting quotes both names, so no two relations share an id.
-        let id = format!("{namespace_name:?}.{:?}", relation.name);
+        let id = format!("{connection_index}:{namespace_name:?}.{:?}", relation.name);
+        let key = (
+            connection_index,
+            namespace_name.to_string(),
+            relation.name.clone(),
+        );
+        let opened = connection.clone();
         let icon = if relation.kind == RelationKind::Table {
             crate::assets::icon::TABLE
         } else {
@@ -207,6 +291,7 @@ impl Sidebar {
             .flex()
             .items_center()
             .gap(px(6.))
+            .pl(px(12.))
             .pr(px(8.))
             .py(px(4.))
             .rounded(theme.radius)
@@ -215,6 +300,7 @@ impl Sidebar {
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(OpenRelation {
+                    connection: opened.clone(),
                     namespace,
                     relation: relation_index,
                 });
@@ -226,7 +312,10 @@ impl Sidebar {
                     .p(px(2.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.toggle_expanded(namespace, relation_index, cx);
+                        if !this.expanded_relations.remove(&key) {
+                            this.expanded_relations.insert(key.clone());
+                        }
+                        cx.notify();
                     }))
                     .test_support()
                     .child(Icon::new(chevron).xsmall().text_color(muted)),
@@ -245,7 +334,7 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .pl(px(46.))
+                    .pl(px(58.))
                     .pr(px(8.))
                     .py(px(2.))
                     .text_xs()
@@ -303,5 +392,11 @@ fn section_heading(text: String, cx: &App) -> impl IntoElement {
 }
 
 fn note(text: String, color: Hsla) -> impl IntoElement {
-    div().px(px(8.)).text_sm().text_color(color).child(text)
+    div()
+        .pl(px(32.))
+        .pr(px(8.))
+        .py(px(4.))
+        .text_sm()
+        .text_color(color)
+        .child(text)
 }

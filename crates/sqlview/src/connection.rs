@@ -1,0 +1,221 @@
+//! A saved connection: closed until the user opens it; once open, its schema.
+//!
+//! The connection's own session only reads the schema, for the sidebar and
+//! for completion. Each tab runs its queries on a session of its own.
+
+use std::sync::Arc;
+
+use gpui_kit::*;
+use sqlview_driver::{ConnectionConfig, DriverError, PostgresConfig, Schema};
+use sqlview_store::SavedConnection;
+
+use crate::session_worker::SessionHandle;
+
+/// A Postgres password the user typed, and what to do with the Keychain.
+#[derive(Default, Clone)]
+pub struct Password {
+    pub typed: Option<String>,
+    pub keychain: KeychainChoice,
+}
+
+/// What happens to the Keychain once connecting succeeds.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainChoice {
+    /// Save the typed password.
+    Remember,
+    /// Remove any saved password: the user chose not to keep one.
+    Forget,
+    /// Leave it alone, as for a password given on the command line.
+    #[default]
+    Untouched,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum State {
+    Closed,
+    Connecting,
+    Open,
+    Failed(String),
+}
+
+pub struct Connection {
+    saved: SavedConnection,
+    config: ConnectionConfig,
+    /// The password typed this session, if any, for the tabs' sessions too.
+    password: Password,
+    state: State,
+    schema: Option<Arc<Schema>>,
+    /// Reads the schema; `None` while closed.
+    session: Option<SessionHandle>,
+}
+
+impl Connection {
+    pub fn new(saved: SavedConnection, password: Password) -> Self {
+        Self {
+            config: ConnectionConfig::from(&saved),
+            saved,
+            password,
+            state: State::Closed,
+            schema: None,
+            session: None,
+        }
+    }
+
+    pub fn saved(&self) -> &SavedConnection {
+        &self.saved
+    }
+
+    pub fn config(&self) -> &ConnectionConfig {
+        &self.config
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn schema(&self) -> Option<&Arc<Schema>> {
+        self.schema.as_ref()
+    }
+
+    /// "shop.db", "shop on localhost".
+    pub fn name(&self) -> String {
+        self.config.display_name()
+    }
+
+    /// "SQLite · shop.db", for a tab's toolbar.
+    pub fn description(&self) -> String {
+        let product = match self.config {
+            ConnectionConfig::Sqlite(_) => "SQLite",
+            ConnectionConfig::Postgres(_) => "Postgres",
+        };
+        format!("{product} · {}", self.name())
+    }
+
+    pub fn read_only(&self) -> bool {
+        match &self.config {
+            ConnectionConfig::Sqlite(sqlite) => sqlite.read_only,
+            ConnectionConfig::Postgres(postgres) => postgres.read_only,
+        }
+    }
+
+    /// Whether a tab may open this connection without asking: a local
+    /// SQLite file costs nothing and needs no credentials.
+    pub fn opens_without_asking(&self) -> bool {
+        matches!(self.config, ConnectionConfig::Sqlite(_))
+    }
+
+    /// The password for a tab's session: the one typed this session, or else
+    /// the Keychain's. The Keychain is only ever updated by the connection.
+    pub fn password_for_a_tab(&self) -> Password {
+        Password {
+            typed: self.password.typed.clone(),
+            keychain: KeychainChoice::Untouched,
+        }
+    }
+
+    /// A password typed again (the ⌘N form for a saved connection): used from
+    /// the next connect on, and saved to or removed from the Keychain then.
+    pub fn set_password(&mut self, password: Password) {
+        self.password = password;
+        if matches!(self.state, State::Failed(_)) {
+            self.state = State::Closed;
+        }
+    }
+
+    /// Connects, if it isn't open or connecting, and loads the schema.
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Open | State::Connecting) {
+            return;
+        }
+        self.state = State::Connecting;
+        let (session, connected) =
+            SessionHandle::connect(self.config.clone(), self.password.typed.clone());
+        let keychain_update = match &self.config {
+            ConnectionConfig::Postgres(postgres)
+                if self.password.keychain != KeychainChoice::Untouched =>
+            {
+                Some((
+                    postgres.clone(),
+                    self.password.typed.clone(),
+                    self.password.keychain,
+                ))
+            }
+            _ => None,
+        };
+        cx.spawn(async move |this, cx| {
+            let outcome = connected
+                .recv_async()
+                .await
+                .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
+            if outcome.is_ok()
+                && let Some((postgres, typed, choice)) = keychain_update
+            {
+                update_keychain(postgres, typed, choice);
+            }
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(_) => {
+                        crate::trace::connected();
+                        // Only the first connect touches the Keychain.
+                        this.password.keychain = KeychainChoice::Untouched;
+                        this.state = State::Open;
+                    }
+                    Err(error) => {
+                        this.state = State::Failed(error.message);
+                        this.session = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        self.session = Some(session);
+        // Queued now, so the worker loads the schema the moment it has connected.
+        self.reload_schema(cx);
+        cx.notify();
+    }
+
+    /// Reads the schema again, after DDL.
+    pub fn reload_schema(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let reply = session.load_schema();
+        cx.spawn(async move |this, cx| {
+            let loaded = reply
+                .recv_async()
+                .await
+                .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
+            let _ = this.update(cx, |this, cx| {
+                match loaded {
+                    Ok(schema) => {
+                        crate::trace::schema_loaded();
+                        this.schema = Some(Arc::new(schema));
+                    }
+                    Err(error) if this.state != State::Connecting => {
+                        this.state =
+                            State::Failed(format!("Couldn't read the tables: {}", error.message));
+                    }
+                    // Connecting failed: that error says it better.
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// Saves (or forgets) the password, off the UI thread: macOS may ask the
+/// user for permission first.
+fn update_keychain(config: PostgresConfig, typed: Option<String>, choice: KeychainChoice) {
+    std::thread::spawn(move || match (choice, typed) {
+        (KeychainChoice::Remember, Some(password)) => {
+            if let Err(message) = crate::keychain::save_password(&config, &password) {
+                eprintln!("{message}");
+            }
+        }
+        (KeychainChoice::Forget, _) => crate::keychain::forget_password(&config),
+        _ => {}
+    });
+}

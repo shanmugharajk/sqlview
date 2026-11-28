@@ -2,7 +2,7 @@
 
 pub mod actions;
 pub mod assets;
-pub mod database_view;
+pub mod connection;
 pub mod drivers;
 pub mod export;
 pub mod format;
@@ -12,6 +12,7 @@ pub mod main_window;
 pub mod menus;
 pub mod postgres_connect;
 pub mod query_history;
+pub mod query_tab;
 pub mod result_set;
 pub mod results_table;
 pub mod session_worker;

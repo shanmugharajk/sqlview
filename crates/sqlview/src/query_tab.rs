@@ -1,4 +1,8 @@
-//! One open database: its tables on the left, a SQL editor and results on the right.
+//! A query tab: a SQL file attached to a saved connection, with its results.
+//!
+//! The tab never connects on its own. Its session opens on its first run:
+//! straight away for SQLite or a connection already open, after asking for a
+//! closed Postgres connection.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -14,13 +18,12 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::{
-    ConnectionConfig, Dialect, DriverError, ExecutionError, ExecutionEvent, Schema, StatementKind,
-};
+use sqlview_driver::{Dialect, DriverError, ExecutionError, ExecutionEvent, StatementKind};
 use sqlview_sql::{TokenKind, dangers, statement_at, tokenize};
 
 use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery, ShowHistory};
 use crate::assets::icon;
+use crate::connection::{Connection, State};
 use crate::export;
 use crate::format::{count_of, format_duration, line_and_column};
 use crate::history_panel::{HistoryPanel, Picked};
@@ -28,55 +31,29 @@ use crate::query_history;
 use crate::result_set::ResultSet;
 use crate::results_table::ResultsTable;
 use crate::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
-use crate::sidebar::{OpenRelation, Sidebar};
 use crate::sql_completion::SqlCompletionProvider;
 use crate::sql_highlighter::SqlHighlighter;
 
 /// A run stops loading rows once its results hold this much; the status line says so.
 const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
-const SIDEBAR_WIDTH: Pixels = px(240.);
 const TOOLBAR_HEIGHT: Pixels = px(40.);
 /// Dense enough for data, roomy enough to read.
 const GRID_ROW_HEIGHT: f32 = 24.;
 const GRID_HEADER_HEIGHT: f32 = 28.;
 
-/// A Postgres password the user typed, and what to do with the Keychain.
-#[derive(Default)]
-pub struct Password {
-    pub typed: Option<String>,
-    pub keychain: KeychainChoice,
-}
-
-/// What happens to the Keychain once connecting succeeds.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub enum KeychainChoice {
-    /// Save the typed password.
-    Remember,
-    /// Remove any saved password: the user chose not to keep one.
-    Forget,
-    /// Leave it alone, as for a password given on the command line.
-    #[default]
-    Untouched,
-}
-
 /// The editor's text changed: the tab has something to save.
 pub struct Edited;
 
-impl EventEmitter<Edited> for DatabaseView {}
+impl EventEmitter<Edited> for QueryTab {}
 
-pub struct DatabaseView {
-    /// What it connected to, and with which typed password, to open it again.
-    config: ConnectionConfig,
-    typed_password: Option<String>,
-    /// What the toolbar says this connection is: "SQLite · shop.db".
-    description: SharedString,
-    read_only: bool,
+pub struct QueryTab {
+    /// The saved connection the tab runs on.
+    connection: Entity<Connection>,
     dialect: Dialect,
-    session: SessionHandle,
-    schema: Option<Arc<Schema>>,
-    sidebar: Entity<Sidebar>,
+    /// The tab's own session, opened on its first run.
+    session: Option<SessionHandle>,
     editor: Entity<EditorState>,
-    /// Suggests from the latest schema; shared with the editor.
+    /// Suggests from the connection's schema; shared with the editor.
     completion: Rc<SqlCompletionProvider>,
     results: Entity<TableState<ResultsTable>>,
     run: RunState,
@@ -84,10 +61,18 @@ pub struct DatabaseView {
     in_transaction: bool,
     /// A run held back until it's confirmed, because it would destroy data.
     unconfirmed: Option<UnconfirmedRun>,
+    /// A run held back until the user agrees to connect.
+    awaiting_connection: Option<PendingRun>,
     /// How the last export went, for the status line.
     export_note: Option<String>,
     /// The history panel, while it's open in place of the results.
     history: Option<(Entity<HistoryPanel>, Subscription)>,
+}
+
+/// SQL waiting to run, and where it starts in the editor.
+struct PendingRun {
+    sql: String,
+    editor_start: Option<(usize, usize)>,
 }
 
 enum RunState {
@@ -124,60 +109,21 @@ enum RunOutcome {
     Cancelled,
 }
 
-impl DatabaseView {
-    /// Opens a session for `config`. A typed Postgres password is used instead
-    /// of a saved one, and saved (or a saved one forgotten) once connected.
+impl QueryTab {
+    /// A tab on `connection`, which it doesn't open.
     pub fn new(
-        config: ConnectionConfig,
-        password: Password,
+        connection: Entity<Connection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let dialect = config.dialect();
-        let description = SharedString::from(describe_connection(&config));
-        let read_only = match &config {
-            ConnectionConfig::Sqlite(sqlite) => sqlite.read_only,
-            ConnectionConfig::Postgres(postgres) => postgres.read_only,
-        };
-        let sidebar = cx.new(|_| Sidebar::new(config.display_name().into()));
-        cx.subscribe_in(
-            &sidebar,
-            window,
-            |this, _, open: &OpenRelation, window, cx| {
-                this.open_relation(open.namespace, open.relation, cx);
-                // Keep the cursor in the editor, ready to type.
-                this.editor
-                    .update(cx, |editor, cx| editor.focus(window, cx));
-            },
-        )
-        .detach();
-
-        let keychain_update = match &config {
-            ConnectionConfig::Postgres(postgres)
-                if password.keychain != KeychainChoice::Untouched =>
-            {
-                Some((postgres.clone(), password.typed.clone(), password.keychain))
+        let dialect = connection.read(cx).config().dialect();
+        // Completion follows the connection's schema as it loads and reloads.
+        // Nothing on screen changes with it, so the tab doesn't redraw: the
+        // frame that shows a connection's tables stays cheap.
+        cx.observe(&connection, |this, connection, cx| {
+            if let Some(schema) = connection.read(cx).schema() {
+                this.completion.set_schema(schema.clone());
             }
-            _ => None,
-        };
-        let typed_password = password.typed.clone();
-        let (session, connected) = SessionHandle::connect(config.clone(), password.typed);
-        cx.spawn(async move |this, cx| {
-            let outcome = connected
-                .recv_async()
-                .await
-                .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
-            if outcome.is_ok()
-                && let Some((postgres, typed, choice)) = keychain_update
-            {
-                update_keychain(postgres, typed, choice);
-            }
-            let _ = this.update(cx, |this, cx| match outcome {
-                Ok(_) => crate::trace::connected(),
-                Err(error) => this
-                    .sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_failure(error.message, cx)),
-            });
         })
         .detach();
 
@@ -215,45 +161,27 @@ impl DatabaseView {
                 .row_header(false)
         });
 
-        let mut view = Self {
-            config,
-            typed_password,
-            description,
-            read_only,
+        if let Some(schema) = connection.read(cx).schema() {
+            completion.set_schema(schema.clone());
+        }
+        Self {
+            connection,
             dialect,
-            session,
-            schema: None,
-            sidebar,
+            session: None,
             editor,
             completion,
             results,
             run: RunState::Idle,
             in_transaction: false,
             unconfirmed: None,
+            awaiting_connection: None,
             export_note: None,
             history: None,
-        };
-        // Queued now, so the worker loads the schema the moment it has connected.
-        view.reload_schema(cx);
-        view
+        }
     }
 
-    /// What it takes to open this database again, in another tab.
-    pub fn reopen(&self) -> (ConnectionConfig, Password) {
-        let password = Password {
-            typed: self.typed_password.clone(),
-            keychain: KeychainChoice::Untouched,
-        };
-        (self.config.clone(), password)
-    }
-
-    /// The database's short name, for its tab: "shop.db".
-    pub fn name(&self) -> String {
-        self.config.display_name()
-    }
-
-    pub fn config(&self) -> &ConnectionConfig {
-        &self.config
+    pub fn connection(&self) -> &Entity<Connection> {
+        &self.connection
     }
 
     /// The editor's text.
@@ -286,37 +214,18 @@ impl DatabaseView {
             .update(cx, |editor, cx| editor.focus(window, cx));
     }
 
-    fn reload_schema(&mut self, cx: &mut Context<Self>) {
-        let reply = self.session.load_schema();
-        cx.spawn(async move |this, cx| {
-            let loaded = reply
-                .recv_async()
-                .await
-                .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
-            let _ = this.update(cx, |this, cx| match loaded {
-                Ok(schema) => {
-                    crate::trace::schema_loaded();
-                    let schema = Arc::new(schema);
-                    this.schema = Some(schema.clone());
-                    this.completion.set_schema(schema.clone());
-                    this.sidebar
-                        .update(cx, |sidebar, cx| sidebar.show_schema(schema, cx));
-                }
-                Err(error) => {
-                    let message = format!("Couldn't read the tables: {}", error.message);
-                    this.sidebar
-                        .update(cx, |sidebar, cx| sidebar.show_failure(message, cx));
-                }
-            });
-        })
-        .detach();
-    }
-
     /// ⌘↩: runs the selection, or the statement under the cursor.
     fn run_query(&mut self, _: &RunQuery, _: &mut Window, cx: &mut Context<Self>) {
         let Some((sql, start)) = self.sql_to_run(cx) else {
             return;
         };
+        // ⌘↩ again while asked to connect is the answer.
+        if let Some(pending) = &self.awaiting_connection
+            && pending.sql == sql
+        {
+            self.connect_and_run(cx);
+            return;
+        }
         // ⌘↩ again on the same SQL is the confirmation, once there's been
         // time to read the warning: a double-tap or a held key isn't a decision.
         if let Some(unconfirmed) = &self.unconfirmed
@@ -328,7 +237,7 @@ impl DatabaseView {
             return;
         }
         let dangers = self.dangers_in(&sql);
-        if !dangers.is_empty() && !self.read_only {
+        if !dangers.is_empty() && !self.connection.read(cx).read_only() {
             self.unconfirmed = Some(UnconfirmedRun {
                 sql,
                 start,
@@ -402,14 +311,55 @@ impl DatabaseView {
         (!sql.trim().is_empty()).then_some((sql, start))
     }
 
-    /// Shows the rows of relation `relation` in namespace `namespace`.
-    fn open_relation(&mut self, namespace: usize, relation: usize, cx: &mut Context<Self>) {
-        let Some(schema) = &self.schema else { return };
-        let namespace = &schema.namespaces[namespace];
-        let name = self
-            .dialect
-            .qualified_name(&namespace.name, &namespace.relations[relation].name);
+    /// Shows the rows of relation `relation` in namespace `namespace` of the
+    /// connection's schema.
+    pub fn open_relation(&mut self, namespace: usize, relation: usize, cx: &mut Context<Self>) {
+        let Some(schema) = self.connection.read(cx).schema().cloned() else {
+            return;
+        };
+        let Some(namespace) = schema.namespaces.get(namespace) else {
+            return;
+        };
+        let Some(relation) = namespace.relations.get(relation) else {
+            return;
+        };
+        let name = self.dialect.qualified_name(&namespace.name, &relation.name);
         self.start_run(format!("SELECT * FROM {name}"), None, cx);
+    }
+
+    /// Opens the tab's session, and the connection itself (for its tables)
+    /// if it's closed. A failure to connect ends the run waiting on it.
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        self.connection
+            .update(cx, |connection, cx| connection.open(cx));
+        let (config, password) = {
+            let connection = self.connection.read(cx);
+            (connection.config().clone(), connection.password_for_a_tab())
+        };
+        let (session, connected) = SessionHandle::connect(config, password.typed);
+        self.session = Some(session);
+        cx.spawn(async move |this, cx| {
+            let outcome = connected
+                .recv_async()
+                .await
+                .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
+            if let Err(error) = outcome {
+                let _ = this.update(cx, |this, cx| {
+                    this.session = None;
+                    this.finish(Err(ExecutionError::Session(error)), cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Connects, then runs what was waiting for it.
+    fn connect_and_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.awaiting_connection.take() {
+            self.connect(cx);
+            self.start_run(pending.sql, pending.editor_start, cx);
+        }
     }
 
     fn start_run(
@@ -418,14 +368,30 @@ impl DatabaseView {
         editor_start: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) {
+        // Whatever was waiting for confirmation is moot: something else runs.
+        self.unconfirmed = None;
+        self.awaiting_connection = None;
+        if self.session.is_none() {
+            let may_connect = {
+                let connection = self.connection.read(cx);
+                *connection.state() == State::Open || connection.opens_without_asking()
+            };
+            if !may_connect {
+                self.awaiting_connection = Some(PendingRun { sql, editor_start });
+                cx.notify();
+                return;
+            }
+            self.connect(cx);
+        }
+        let Some(session) = &mut self.session else {
+            return;
+        };
         if let RunState::Running(run) = &self.run {
-            self.session.cancel(run.id);
+            session.cancel(run.id);
         }
         self.export_note = None;
         self.history = None;
-        // Whatever was waiting for confirmation is moot: something else runs.
-        self.unconfirmed = None;
-        let execution = self.session.execute(sql.clone(), RUN_BYTE_CAP);
+        let execution = session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
         self.run = RunState::Running(Run {
             id,
@@ -477,8 +443,8 @@ impl DatabaseView {
     }
 
     fn cancel_query(&mut self, _: &CancelQuery, _: &mut Window, _: &mut Context<Self>) {
-        if let RunState::Running(run) = &self.run {
-            self.session.cancel(run.id);
+        if let (RunState::Running(run), Some(session)) = (&self.run, &self.session) {
+            session.cancel(run.id);
         }
     }
 
@@ -557,7 +523,8 @@ impl DatabaseView {
             },
         };
         if run.schema_may_have_changed {
-            self.reload_schema(cx);
+            self.connection
+                .update(cx, |connection, cx| connection.reload_schema(cx));
         }
         self.record_in_history(&run, &outcome, cx);
         self.run = RunState::Finished(run, outcome);
@@ -582,7 +549,7 @@ impl DatabaseView {
             RunOutcome::Failed { message, .. } => recorded.error = Some(message.clone()),
             RunOutcome::Cancelled => return,
         }
-        let connection = sqlview_store::SavedConnection::from(&self.config).key();
+        let connection = self.connection.read(cx).saved().key();
         query_history::record(connection, recorded, cx);
     }
 
@@ -591,7 +558,7 @@ impl DatabaseView {
         if self.history.take().is_some() {
             self.focus_editor(window, cx);
         } else {
-            let connection = sqlview_store::SavedConnection::from(&self.config).key();
+            let connection = self.connection.read(cx).saved().key();
             let panel = cx.new(|cx| HistoryPanel::new(connection, window, cx));
             let subscription =
                 cx.subscribe_in(&panel, window, |this, _, Picked(sql), window, cx| {
@@ -643,32 +610,6 @@ fn sets_a_password(sql: &str, dialect: Dialect) -> bool {
     })
 }
 
-fn describe_connection(config: &ConnectionConfig) -> String {
-    let product = match config {
-        ConnectionConfig::Sqlite(_) => "SQLite",
-        ConnectionConfig::Postgres(_) => "Postgres",
-    };
-    format!("{product} · {}", config.display_name())
-}
-
-/// Saves (or forgets) the password, off the UI thread: macOS may ask the
-/// user for permission first.
-fn update_keychain(
-    config: sqlview_driver::PostgresConfig,
-    typed: Option<String>,
-    choice: KeychainChoice,
-) {
-    std::thread::spawn(move || match (choice, typed) {
-        (KeychainChoice::Remember, Some(password)) => {
-            if let Err(message) = crate::keychain::save_password(&config, &password) {
-                eprintln!("{message}");
-            }
-        }
-        (KeychainChoice::Forget, _) => crate::keychain::forget_password(&config),
-        _ => {}
-    });
-}
-
 impl Run {
     /// "line 3, column 14" for a byte offset in the run's SQL, counted in the editor.
     fn describe_location(&self, offset: usize) -> Option<String> {
@@ -683,10 +624,10 @@ impl Run {
     }
 }
 
-impl Render for DatabaseView {
+impl Render for QueryTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .key_context("DatabaseView")
+            .key_context("QueryTab")
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::cancel_query))
             .on_action(cx.listener(Self::format_sql))
@@ -695,13 +636,6 @@ impl Render for DatabaseView {
             .on_action(cx.listener(Self::copy_row))
             .size_full()
             .flex()
-            .child(
-                div().w(SIDEBAR_WIDTH).flex_none().h_full().child(
-                    self.sidebar
-                        .clone()
-                        .cached(StyleRefinement::default().size_full()),
-                ),
-            )
             .child(
                 div()
                     .flex_1()
@@ -733,7 +667,7 @@ impl Render for DatabaseView {
     }
 }
 
-impl DatabaseView {
+impl QueryTab {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let running = matches!(self.run, RunState::Running(_));
@@ -743,7 +677,7 @@ impl DatabaseView {
                 .label("Stop")
                 .outline()
                 .small()
-                .tooltip_with_action("Stop", &CancelQuery, Some("DatabaseView"))
+                .tooltip_with_action("Stop", &CancelQuery, Some("QueryTab"))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.cancel_query(&CancelQuery, window, cx)),
                 )
@@ -754,7 +688,7 @@ impl DatabaseView {
                 .label("Run")
                 .outline()
                 .small()
-                .tooltip_with_action("Run", &RunQuery, Some("DatabaseView"))
+                .tooltip_with_action("Run", &RunQuery, Some("QueryTab"))
                 .on_click(cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)))
         };
         div()
@@ -776,7 +710,7 @@ impl DatabaseView {
                     )
                     .ghost()
                     .small()
-                    .tooltip_with_action("Format", &FormatSql, Some("DatabaseView"))
+                    .tooltip_with_action("Format", &FormatSql, Some("QueryTab"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.format_sql(&FormatSql, window, cx)),
                     ),
@@ -791,7 +725,7 @@ impl DatabaseView {
                     .ghost()
                     .small()
                     .selected(self.history.is_some())
-                    .tooltip_with_action("History", &ShowHistory, Some("DatabaseView"))
+                    .tooltip_with_action("History", &ShowHistory, Some("QueryTab"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_history(&ShowHistory, window, cx)
                     })),
@@ -803,12 +737,17 @@ impl DatabaseView {
 
     /// "Postgres · shop on localhost", and a read-only tag when it is.
     fn render_connection_badge(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (description, read_only) = {
+            let connection = self.connection.read(cx);
+            (connection.description(), connection.read_only())
+        };
         let theme = cx.theme();
-        // A pill: a dot that says the connection is live (amber when read-only), then its name.
-        let dot = if self.read_only {
-            theme.warning
-        } else {
-            theme.success
+        // A pill: a dot that says the tab's session is live (amber when
+        // read-only, hollow until its first run), then the connection's name.
+        let dot = match (self.session.is_some(), read_only) {
+            (false, _) => theme.muted_foreground.opacity(0.4),
+            (true, true) => theme.warning,
+            (true, false) => theme.success,
         };
         div()
             .flex()
@@ -823,8 +762,8 @@ impl DatabaseView {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().size(px(6.)).rounded_full().bg(dot))
-            .child(self.description.clone())
-            .when(self.read_only, |badge| {
+            .child(description)
+            .when(read_only, |badge| {
                 badge.child(
                     div()
                         .px(px(5.))
@@ -844,6 +783,9 @@ impl DatabaseView {
         let area = div().flex_1().min_h_0().flex().flex_col();
         if let Some(unconfirmed) = &self.unconfirmed {
             return area.child(self.render_confirmation(unconfirmed, cx));
+        }
+        if self.awaiting_connection.is_some() {
+            return area.child(self.render_connect_prompt(cx));
         }
         if let Some((panel, _)) = &self.history {
             return area.child(panel.clone());
@@ -943,6 +885,47 @@ impl DatabaseView {
         )
     }
 
+    /// Asks before connecting a closed Postgres connection to run something.
+    fn render_connect_prompt(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.connection.read(cx).name();
+        let theme = cx.theme();
+        div().p(px(16.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .p(px(14.))
+                .rounded(theme.radius_lg)
+                .bg(theme.muted)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .child(format!("Not connected to {name}. Connect and run?")),
+                )
+                .child(
+                    Button::new("connect-and-run")
+                        .label("Connect")
+                        .primary()
+                        .small()
+                        .tooltip_with_action("Connect and run", &RunQuery, Some("QueryTab"))
+                        .on_click(cx.listener(|this, _, _, cx| this.connect_and_run(cx))),
+                )
+                .child(
+                    Button::new("cancel-connect")
+                        .label("Cancel")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.awaiting_connection = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     /// Asks before running SQL that would destroy data: what it would
     /// destroy, and Run or Cancel. ⌘↩ again runs it too.
     fn render_confirmation(
@@ -983,7 +966,7 @@ impl DatabaseView {
                                 .label("Run")
                                 .danger()
                                 .small()
-                                .tooltip_with_action("Run", &RunQuery, Some("DatabaseView"))
+                                .tooltip_with_action("Run", &RunQuery, Some("QueryTab"))
                                 .on_click(cx.listener(|this, _, _, cx| this.confirm_run(cx))),
                         )
                         .child(
