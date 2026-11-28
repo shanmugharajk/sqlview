@@ -155,6 +155,9 @@ fn main() {
             "SELECT count(*) FROM orders;\nSELECT 1;"
         );
         screen.press("cmd-w");
+        // A folder opens as the workspace: its .sql files, ready to open.
+        screen.open_database(database_dir.path());
+        screen.save(&output_dir.join(format!("workspace-{theme_name}.png")));
         // Right-clicking a connection offers to remove it.
         screen.right_click(("connection", 0usize));
         screen.save(&output_dir.join(format!("connection-menu-{theme_name}.png")));

@@ -23,6 +23,7 @@ pub mod sql_highlighter;
 pub mod theme;
 pub mod trace;
 pub mod welcome;
+pub mod workspace;
 
 use std::path::PathBuf;
 use std::sync::Arc;

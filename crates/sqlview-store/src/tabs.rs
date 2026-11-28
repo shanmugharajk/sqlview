@@ -29,6 +29,9 @@ pub struct Manifest {
     /// The index of the tab that was showing.
     #[serde(default)]
     pub active: usize,
+    /// The workspace folder that was open, if any.
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,7 +192,11 @@ mod tests {
     fn snapshot(number: u64, tabs: Vec<SavedTab>, texts: &[(u64, &str)]) -> Snapshot {
         Snapshot {
             number,
-            manifest: Manifest { tabs, active: 0 },
+            manifest: Manifest {
+                tabs,
+                active: 0,
+                workspace: None,
+            },
             texts: texts
                 .iter()
                 .map(|(id, text)| (*id, text.to_string()))
@@ -291,6 +298,7 @@ mod tests {
         let manifest = Manifest {
             tabs: vec![tab(4, 1), tab(2, 2)],
             active: 0,
+            workspace: None,
         };
         assert_eq!(store.unused_tab_id(&manifest), 5);
     }

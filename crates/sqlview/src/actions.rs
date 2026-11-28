@@ -29,6 +29,8 @@ actions!(
         CloseTab,
         /// Bring back the tab closed last.
         ReopenClosedTab,
+        /// Choose a folder of `.sql` files to work in.
+        OpenFolder,
         /// Save the tab showing to its `.sql` file, asking for one the first time.
         SaveFile,
         /// Save the tab showing to a `.sql` file of the user's choosing.
@@ -51,6 +53,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
         KeyBinding::new("cmd-s", SaveFile, None),
+        KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-shift-s", SaveFileAs, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),

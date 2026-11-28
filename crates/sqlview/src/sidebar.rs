@@ -6,9 +6,11 @@
 //! state changes, not on every keystroke or every batch of rows.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme;
@@ -33,11 +35,19 @@ pub struct Sidebar {
     expanded_relations: HashSet<(String, String, String)>,
     /// The connections with tabs open, by key: those can't be removed.
     with_tabs: HashSet<String>,
+    /// The workspace folder, and the `.sql` files in it.
+    workspace: Option<(PathBuf, Vec<PathBuf>)>,
     _observing: Vec<Subscription>,
 }
 
 /// The user clicked a connection: open it.
 pub struct OpenConnection(pub Entity<Connection>);
+
+/// The user picked a file in the workspace.
+pub struct OpenFile(pub PathBuf);
+
+/// The user closed the workspace.
+pub struct CloseWorkspace;
 
 /// The user chose to remove a saved connection.
 pub struct RemoveConnection(pub Entity<Connection>);
@@ -60,6 +70,8 @@ impl EventEmitter<OpenConnection> for Sidebar {}
 impl EventEmitter<OpenRelation> for Sidebar {}
 impl EventEmitter<RemoveConnection> for Sidebar {}
 impl EventEmitter<ShowDefinition> for Sidebar {}
+impl EventEmitter<OpenFile> for Sidebar {}
+impl EventEmitter<CloseWorkspace> for Sidebar {}
 
 impl Sidebar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -77,8 +89,83 @@ impl Sidebar {
             expanded_connections: HashSet::new(),
             expanded_relations: HashSet::new(),
             with_tabs: HashSet::new(),
+            workspace: None,
             _observing: Vec::new(),
         }
+    }
+
+    /// Shows the workspace's files, or none.
+    pub fn set_workspace(
+        &mut self,
+        workspace: Option<(PathBuf, Vec<PathBuf>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace = workspace;
+        cx.notify();
+    }
+
+    /// The workspace's files that pass the filter, under a heading with the
+    /// folder's name.
+    fn render_files(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some((folder, files)) = &self.workspace else {
+            return Vec::new();
+        };
+        let filter = self.filter_text(cx);
+        let theme = cx.theme();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let folder_name = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let heading = div()
+            .flex()
+            .items_center()
+            .pr(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .child(section_heading(format!("Files · {folder_name}"), cx)),
+            )
+            .child(
+                Button::new("close-workspace")
+                    .icon(IconName::Close)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Close Folder")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseWorkspace))),
+            )
+            .into_any_element();
+        let mut elements = vec![heading];
+        for (index, path) in files.iter().enumerate() {
+            let shown = path
+                .strip_prefix(folder)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned();
+            if !passes(&shown, &filter) {
+                continue;
+            }
+            let opened = path.clone();
+            elements.push(
+                div()
+                    .id(("file", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .mx(px(8.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(theme.radius)
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
+                    .child(Icon::new(IconName::File).xsmall().text_color(muted))
+                    .child(div().min_w_0().truncate().child(shown))
+                    .into_any_element(),
+            );
+        }
+        elements
     }
 
     /// The filter's text, lowercased; empty when there's none.
@@ -132,7 +219,8 @@ impl Render for Sidebar {
         if shows_tables {
             crate::trace::tables_rendered(window);
         }
-        let mut rows = Vec::new();
+        let mut rows = self.render_files(cx);
+        rows.push(section_heading("Connections".to_string(), cx).into_any_element());
         for index in 0..self.connections.len() {
             rows.extend(self.render_connection(index, cx));
         }
@@ -144,11 +232,11 @@ impl Render for Sidebar {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(section_heading("Connections".to_string(), cx))
             .child(
                 div()
                     .px(px(12.))
-                    .pb(px(6.))
+                    .pt(px(12.))
+                    .pb(px(2.))
                     .child(Input::new(&self.filter).small()),
             )
             .child(

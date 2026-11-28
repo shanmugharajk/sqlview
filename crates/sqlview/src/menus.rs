@@ -3,8 +3,8 @@
 use gpui_kit::{App, Menu, MenuItem};
 
 use crate::actions::{
-    CloseTab, ConnectToPostgres, NewTab, OpenSqliteFile, Quit, ReopenClosedTab, SaveFile,
-    SaveFileAs,
+    CloseTab, ConnectToPostgres, NewTab, OpenFolder, OpenSqliteFile, Quit, ReopenClosedTab,
+    SaveFile, SaveFileAs,
 };
 
 pub fn install(cx: &mut App) {
@@ -13,6 +13,7 @@ pub fn install(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("Open…", OpenSqliteFile),
+            MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::action("Connect to Postgres…", ConnectToPostgres),
             MenuItem::separator(),
             MenuItem::action("Save", SaveFile),

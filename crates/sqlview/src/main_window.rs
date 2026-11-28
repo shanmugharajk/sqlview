@@ -23,13 +23,16 @@ use sqlview_store::tabs::{Manifest, Saved, SavedTab, Snapshot, next_untitled_num
 use sqlview_store::{SavedConnection, Store, write_atomically};
 
 use crate::actions::{
-    CloseTab, ConnectToPostgres, NewTab, NextTab, OpenSqliteFile, PreviousTab, ReopenClosedTab,
-    SaveFile, SaveFileAs,
+    CloseTab, ConnectToPostgres, NewTab, NextTab, OpenFolder, OpenSqliteFile, PreviousTab,
+    ReopenClosedTab, SaveFile, SaveFileAs,
 };
 use crate::connection::{Connection, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::query_tab::{Edited, QueryTab};
-use crate::sidebar::{OpenConnection, OpenRelation, RemoveConnection, ShowDefinition, Sidebar};
+use crate::sidebar::{
+    CloseWorkspace, OpenConnection, OpenFile, OpenRelation, RemoveConnection, ShowDefinition,
+    Sidebar,
+};
 use crate::welcome::Welcome;
 use crate::{theme, trace};
 
@@ -68,6 +71,8 @@ pub struct MainWindow {
     saves_started: u64,
     /// Tabs closed this session, the latest last, for ⌘⇧T to bring back.
     closed: Vec<ClosedTab>,
+    /// The workspace folder, whose `.sql` files the sidebar lists.
+    workspace: Option<PathBuf>,
 }
 
 /// One tab: Untitled-N, a SQL file attached to a connection.
@@ -157,6 +162,16 @@ impl MainWindow {
             |this, _, shown: &ShowDefinition, window, cx| this.show_definition(shown, window, cx),
         )
         .detach();
+        cx.subscribe_in(&sidebar, window, |this, _, OpenFile(path), window, cx| {
+            this.open_sql_file(path.clone(), window, cx)
+        })
+        .detach();
+        cx.subscribe(&sidebar, |this, _, _: &CloseWorkspace, cx| {
+            this.workspace = None;
+            this.list_workspace_files(cx);
+            this.save_soon(cx);
+        })
+        .detach();
         cx.subscribe_in(
             &sidebar,
             window,
@@ -180,6 +195,7 @@ impl MainWindow {
             pending_save: None,
             saves_started: 0,
             closed: Vec::new(),
+            workspace: None,
         };
         let saved_connections = main
             .store
@@ -195,6 +211,8 @@ impl MainWindow {
         // Shown, not saved: nothing changed, and a list that couldn't be read
         // must not be written over.
         main.show_connections(cx);
+        main.workspace = manifest.workspace;
+        main.list_workspace_files(cx);
         if let Some(store) = &main.store {
             crate::query_history::open(store.history_path(), cx);
             // Once the schema cache is open, the connections with tabs can
@@ -623,11 +641,18 @@ impl MainWindow {
         }
     }
 
-    /// Opens a `.sql` file in a tab, or else a SQLite database.
+    /// Opens a folder as the workspace, a `.sql` file in a tab, or else a
+    /// SQLite database.
     pub fn open_sqlite(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // The full path, so a restored tab and its history find the file
         // whatever folder sqlview starts in next time.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if path.is_dir() {
+            self.workspace = Some(path);
+            self.list_workspace_files(cx);
+            self.save_soon(cx);
+            return;
+        }
         if path.extension().is_some_and(|extension| extension == "sql") {
             self.open_sql_file(path, window, cx);
             return;
@@ -675,6 +700,52 @@ impl MainWindow {
         self.save_soon(cx);
     }
 
+    /// ⌘⇧O: picks a folder of `.sql` files to work in.
+    fn open_folder(&mut self, _: &OpenFolder, _: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.workspace = paths.into_iter().next();
+                this.list_workspace_files(cx);
+                this.save_soon(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Lists the workspace's `.sql` files in the sidebar, reading the folder
+    /// off the UI thread.
+    fn list_workspace_files(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.workspace.clone() else {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.set_workspace(None, cx));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let scanned = folder.clone();
+            let files = cx
+                .background_spawn(async move { crate::workspace::sql_files(&scanned) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Only if it's still the workspace.
+                if this.workspace.as_ref() == Some(&folder) {
+                    this.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.set_workspace(Some((folder, files)), cx)
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
     /// ⌘S: saves the tab showing to its file, asking for one the first time.
     fn save_file(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else {
@@ -692,9 +763,10 @@ impl MainWindow {
             return;
         };
         let id = tab.id;
-        let folder = match &tab.file {
-            Some(file) => file.path.parent().map(PathBuf::from).unwrap_or_default(),
-            None => std::env::var_os("HOME")
+        let folder = match (&tab.file, &self.workspace) {
+            (Some(file), _) => file.path.parent().map(PathBuf::from).unwrap_or_default(),
+            (None, Some(workspace)) => workspace.clone(),
+            (None, None) => std::env::var_os("HOME")
                 .map(|home| PathBuf::from(home).join("Documents"))
                 .unwrap_or_default(),
         };
@@ -724,6 +796,14 @@ impl MainWindow {
                 .await;
             let _ = this.update(cx, |this, cx| match written {
                 Ok(()) => {
+                    // A new file in the workspace joins its list.
+                    if this
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|folder| path.starts_with(folder))
+                    {
+                        this.list_workspace_files(cx);
+                    }
                     if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) {
                         tab.file = Some(TabFile { path, contents });
                         tab.dirty = false;
@@ -920,6 +1000,7 @@ impl MainWindow {
             manifest: Manifest {
                 tabs,
                 active: self.active,
+                workspace: self.workspace.clone(),
             },
             texts,
         }
@@ -1173,6 +1254,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::close_active_tab))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::save_file))
+            .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::save_file_as))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
