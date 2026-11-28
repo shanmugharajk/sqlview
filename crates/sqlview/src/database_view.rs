@@ -69,6 +69,8 @@ pub struct DatabaseView {
     completion: Rc<SqlCompletionProvider>,
     results: Entity<TableState<ResultsTable>>,
     run: RunState,
+    /// Whether the session has a transaction open, as of the last run.
+    in_transaction: bool,
 }
 
 enum RunState {
@@ -200,6 +202,7 @@ impl DatabaseView {
             completion,
             results,
             run: RunState::Idle,
+            in_transaction: false,
         };
         // Queued now, so the worker loads the schema the moment it has connected.
         view.reload_schema(cx);
@@ -381,6 +384,7 @@ impl DatabaseView {
                 );
             }
             ExecutionUpdate::Event(ExecutionEvent::Notice(_)) => {}
+            ExecutionUpdate::Transaction(open) => self.in_transaction = open,
             ExecutionUpdate::Finished(outcome) => self.finish(outcome, cx),
         }
         cx.notify();
@@ -561,6 +565,7 @@ impl DatabaseView {
                     ),
             )
             .child(div().flex_1())
+            .children(self.in_transaction.then(|| render_transaction_badge(cx)))
             .child(self.render_connection_badge(cx))
     }
 
@@ -802,6 +807,28 @@ impl DatabaseView {
                 .child(timing("done", *elapsed)),
         )
     }
+}
+
+/// An open transaction, in amber: changes aren't visible to anyone else, and
+/// locks may be held, until it's committed or rolled back.
+fn render_transaction_badge(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .id("transaction-open")
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(theme.radius)
+        .bg(theme.warning.opacity(0.12))
+        .text_xs()
+        .text_color(theme.warning)
+        .child(div().size(px(6.)).rounded_full().bg(theme.warning))
+        .child("Transaction open")
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("COMMIT or ROLLBACK to finish it").build(window, cx)
+        })
 }
 
 /// What a finished run produced: "60 rows · 2 statements".

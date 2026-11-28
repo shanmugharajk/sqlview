@@ -46,7 +46,7 @@ fn main() {
                 first_rows_after.get_or_insert_with(|| started.elapsed());
                 result.append(batch);
             }
-            ExecutionUpdate::Event(_) => {}
+            ExecutionUpdate::Event(_) | ExecutionUpdate::Transaction(_) => {}
             ExecutionUpdate::Finished(outcome) => {
                 outcome.expect("query");
                 break;

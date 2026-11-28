@@ -77,6 +77,15 @@ fn main() {
         screen.press("cmd-enter");
         screen.save(&output_dir.join(format!("results-{theme_name}.png")));
 
+        // An open transaction shows in the toolbar until it's finished.
+        screen.press("cmd-a");
+        screen.type_text("BEGIN;");
+        screen.press("cmd-enter");
+        screen.save(&output_dir.join(format!("transaction-{theme_name}.png")));
+        screen.press("cmd-a");
+        screen.type_text("ROLLBACK;");
+        screen.press("cmd-enter");
+
         // Completion: a join from the foreign key, then an alias's columns.
         screen.press("cmd-a");
         screen.type_text("SELECT * FROM orders o JOIN ");

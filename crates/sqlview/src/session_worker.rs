@@ -21,6 +21,9 @@ pub type RequestId = u64;
 #[derive(Debug)]
 pub enum ExecutionUpdate {
     Event(ExecutionEvent),
+    /// Whether the session has a transaction open once the request is done.
+    /// Sent just before `Finished`.
+    Transaction(bool),
     /// Always the last update for a request.
     Finished(Result<(), ExecutionError>),
 }
@@ -242,6 +245,7 @@ fn run_worker(
                     }
                 }
                 canceller.set_running(None);
+                let _ = updates.send(ExecutionUpdate::Transaction(session.in_transaction()));
                 let _ = updates.send(ExecutionUpdate::Finished(outcome));
             }
             Request::LoadSchema { reply } => {
@@ -358,10 +362,35 @@ mod tests {
         for update in execution.updates.iter() {
             match update {
                 ExecutionUpdate::Event(event) => events.push(event),
+                ExecutionUpdate::Transaction(_) => {}
                 ExecutionUpdate::Finished(outcome) => return (events, outcome),
             }
         }
         panic!("the worker hung up without finishing");
+    }
+
+    /// Whether the session reports a transaction open after running `sql`.
+    fn transaction_open_after(session: &mut SessionHandle, sql: &str) -> bool {
+        let execution = session.execute(sql.to_string(), usize::MAX);
+        let mut open = None;
+        for update in execution.updates.iter() {
+            match update {
+                ExecutionUpdate::Transaction(state) => open = Some(state),
+                ExecutionUpdate::Finished(_) => break,
+                ExecutionUpdate::Event(_) => {}
+            }
+        }
+        open.expect("the worker reports the transaction state")
+    }
+
+    #[test]
+    fn reports_whether_a_transaction_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, _) = SessionHandle::connect(sqlite(&dir), None);
+        assert!(!transaction_open_after(&mut session, "SELECT 1"));
+        assert!(transaction_open_after(&mut session, "BEGIN"));
+        assert!(transaction_open_after(&mut session, "SELECT 1"));
+        assert!(!transaction_open_after(&mut session, "COMMIT"));
     }
 
     #[test]
