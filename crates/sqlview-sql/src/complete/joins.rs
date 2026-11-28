@@ -232,6 +232,94 @@ impl<'a> Completer<'a> {
         partners
     }
 
+    /// The columns of `member` a foreign key links to the rest of a join
+    /// condition: after `ON d.id = e.|`, `department_id`; after `ON pay.|`,
+    /// the keys between `pay` and the other tables. Empty outside a condition.
+    pub(super) fn linking_columns(&self, member: &Source) -> Vec<String> {
+        let Some((member_namespace, member_relation)) = self.resolve_named(member) else {
+            return Vec::new();
+        };
+        // Where `member.` starts, to read what's before it.
+        let before_member = self.statement[..self.scope.prefix_start]
+            .trim_end_matches('.')
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
+        let others: Vec<&Source> = self
+            .scope
+            .sources
+            .iter()
+            .filter(|source| !std::ptr::eq(*source, member))
+            .collect();
+        let mut linking = Vec::new();
+        if let Some(compared) =
+            super::values::compared_column(self.statement, before_member.len(), self.dialect)
+        {
+            for other in &others {
+                let names_it = compared.qualifier.as_ref().is_none_or(|qualifier| {
+                    other
+                        .reference_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(qualifier))
+                });
+                let Some((namespace, relation)) = self.resolve_named(other).filter(|_| names_it)
+                else {
+                    continue;
+                };
+                for link in links_between(member_namespace, member_relation, namespace, relation) {
+                    for (mine, theirs) in link.pairs {
+                        if theirs.eq_ignore_ascii_case(&compared.name) {
+                            linking.push(mine);
+                        }
+                    }
+                }
+            }
+            return linking;
+        }
+        let last_word = before_member
+            .trim_end()
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        if !last_word.eq_ignore_ascii_case("ON") && !last_word.eq_ignore_ascii_case("AND") {
+            return linking;
+        }
+        for other in others {
+            if let Some((namespace, relation)) = self.resolve_named(other) {
+                for link in links_between(member_namespace, member_relation, namespace, relation) {
+                    linking.extend(link.pairs.into_iter().map(|(mine, _)| mine));
+                }
+            }
+        }
+        linking
+    }
+
+    /// Whether the cursor is typing the table of a join: `JOIN billing.|`.
+    pub(super) fn typing_after_join(&self) -> bool {
+        let before = self.statement[..self.scope.prefix_start]
+            .trim_end_matches('.')
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"')
+            .trim_end();
+        before
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("JOIN"))
+    }
+
+    /// Join clauses for the tables of `namespace`, written without it, for
+    /// after `JOIN namespace.`.
+    pub(super) fn join_clauses_in(&self, namespace: &str) -> Vec<Suggestion> {
+        let prefix = format!("{}.", self.identifier(namespace));
+        self.join_clauses()
+            .into_iter()
+            .filter_map(|suggestion| {
+                let label = suggestion.label.strip_prefix(&prefix)?.to_string();
+                Some(Suggestion {
+                    insert: label.clone(),
+                    label,
+                    ..suggestion
+                })
+            })
+            .collect()
+    }
+
     /// The tables of the query the cursor is in (not of an enclosing one),
     /// before the cursor, in the order they're named.
     pub(super) fn joined_sources(&self) -> Vec<&'a Source> {

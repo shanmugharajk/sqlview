@@ -49,6 +49,9 @@ impl<'a> Completer<'a> {
                 *times_seen.entry(column.name.to_lowercase()).or_default() += 1;
             }
         }
+        if self.scope.sources.is_empty() && !self.scope.prefix.is_empty() {
+            return self.columns_anywhere();
+        }
         let mut suggestions = Vec::new();
         for (reference, columns) in &own_columns {
             for column in columns {
@@ -154,6 +157,29 @@ impl<'a> Completer<'a> {
             .any(|name| inside.contains(&format!("{}.", name.to_lowercase())))
     }
 
+    /// With no table in the query yet (`SELECT full_n|`): every column in the
+    /// schema, once per name, each saying which table has it.
+    fn columns_anywhere(&self) -> Vec<Suggestion> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut suggestions = Vec::new();
+        for (_, relation) in self.schema.relations() {
+            for column in &relation.columns {
+                let key = column.name.to_lowercase();
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                suggestions.push(Suggestion {
+                    label: column.name.clone(),
+                    insert: self.identifier(&column.name),
+                    kind: SuggestionKind::Column,
+                    detail: relation.name.clone(),
+                });
+            }
+        }
+        suggestions
+    }
+
     /// A column, qualified by `reference` when given.
     fn column_suggestion(&self, reference: Option<&str>, column: &ColumnOf) -> Suggestion {
         let (label, insert) = match reference {
@@ -211,8 +237,10 @@ impl<'a> Completer<'a> {
         let columns = source
             .map(|source| self.columns_of(source))
             .unwrap_or_default();
-        if !columns.is_empty() {
-            return columns
+        if let Some(source) = source.filter(|_| !columns.is_empty()) {
+            // In a join condition, the columns a foreign key links come first.
+            let linking = self.linking_columns(source);
+            let mut suggestions: Vec<Suggestion> = columns
                 .into_iter()
                 .map(|column| Suggestion {
                     label: column.name.to_string(),
@@ -221,7 +249,20 @@ impl<'a> Completer<'a> {
                     detail: column.type_name.to_lowercase(),
                 })
                 .collect();
+            suggestions.sort_by_key(|suggestion| {
+                linking
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(&suggestion.label))
+                    .unwrap_or(usize::MAX)
+            });
+            return suggestions;
         }
+        // `JOIN billing.|`: whole join clauses for that schema's tables first.
+        let schema_joins: Vec<Suggestion> = if self.typing_after_join() {
+            self.join_clauses_in(qualifier)
+        } else {
+            Vec::new()
+        };
         let in_namespace: Vec<Suggestion> = self
             .schema
             .relations()
@@ -234,7 +275,7 @@ impl<'a> Completer<'a> {
             })
             .collect();
         if !in_namespace.is_empty() {
-            return in_namespace;
+            return [schema_joins, in_namespace].concat();
         }
         // A table used by its full name without being in FROM yet: `orders.`.
         self.find_relation(None, qualifier)

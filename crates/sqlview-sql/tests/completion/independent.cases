@@ -181,7 +181,6 @@ has: billing.invoices i ON i.client_id = c.id
 # A schema qualifier narrows the tables but keeps the foreign-key clause.
 SELECT * FROM employees e JOIN billing.|
 first: clients c ON c.account_manager_id = e.id
-gap: open, from the independent review
 SELECT * FROM "TimeEntries" te JOIN |
 first: tasks t ON t.id = te."taskId"
 has: employees e ON e.id = te."employeeId"
@@ -246,7 +245,6 @@ SELECT * FROM billing.invoices i JOIN billing.payments pay ON |
 first: pay.invoice_id = i.id
 SELECT * FROM billing.invoices i JOIN billing.payments pay ON pay.|
 first: invoice_id
-gap: open, from the independent review
 SELECT * FROM billing.invoices i JOIN billing.payments pay ON pay.invoice_id = |
 first: i.id
 SELECT * FROM tasks t JOIN "TimeEntries" te ON |
@@ -266,10 +264,8 @@ has: code
 not: state
 SELECT * FROM employees e JOIN departments d ON d.id = e.| WHERE d.budget > 0
 first: department_id
-gap: open, from the independent review
 SELECT * FROM "TimeEntries" te JOIN employees e ON e.id = te.|
 first: employeeId
-gap: open, from the independent review
 # The derived table's column comes from tasks.assignee_id, which references employees.
 SELECT * FROM employees e JOIN (SELECT assignee_id, count(*) AS open_tasks FROM tasks GROUP BY assignee_id) j ON |
 first: j.assignee_id = e.id
@@ -341,7 +337,6 @@ first: full_name
 # No FROM yet: the column name alone is enough to find it.
 SELECT full_n|
 first: full_name
-gap: open, from the independent review
 SELECT * FROM tasks WHERE sta|
 first: state
 SELECT * FROM tasks WHERE state = 'open' AND du|
