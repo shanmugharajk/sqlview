@@ -88,32 +88,38 @@ impl<'t> Tokens<'t> {
         self.text
     }
 
+    #[inline]
     pub(crate) fn get(&self, index: usize) -> Option<&'t Token> {
         self.tokens.get(index)
     }
 
+    #[inline]
     pub(crate) fn kind(&self, index: usize) -> Option<TokenKind> {
         self.get(index).map(|token| token.kind)
     }
 
     /// The token's text as written, or `""` past the end.
+    #[inline]
     pub(crate) fn text_of(&self, index: usize) -> &'t str {
         self.get(index)
             .map_or("", |token| &self.text[token.range.clone()])
     }
 
     /// The token's text when it's a word (a keyword or a bare name).
+    #[inline]
     pub(crate) fn word(&self, index: usize) -> Option<&'t str> {
         let token = self.get(index)?;
         (token.kind == TokenKind::Word).then(|| &self.text[token.range.clone()])
     }
 
     /// Whether the token is the word `keyword`, in any case.
+    #[inline]
     pub(crate) fn is(&self, index: usize, keyword: &str) -> bool {
         self.word(index)
             .is_some_and(|word| word.eq_ignore_ascii_case(keyword))
     }
 
+    #[inline]
     pub(crate) fn is_any(&self, index: usize, keywords: &[&str]) -> bool {
         self.word(index).is_some_and(|word| {
             keywords

@@ -867,25 +867,23 @@ const TAKE_COLUMNS: &[&str] = &[
 /// For each token, the byte range of the innermost parenthesis group around it.
 /// The whole statement is the outermost group.
 fn parenthesis_groups(tokens: Tokens) -> Vec<Range<usize>> {
-    let whole_statement = 0..tokens.text().len();
-    let group_of = |open: Option<usize>| match open {
-        Some(open) => {
-            let end = tokens
-                .matching(open)
-                .map_or(whole_statement.end, |close| tokens[close].range.start);
-            tokens[open].range.end..end
-        }
-        None => whole_statement.clone(),
-    };
+    let statement_end = tokens.text().len();
     let mut groups = Vec::with_capacity(tokens.len());
-    let mut open: Vec<usize> = Vec::new();
+    // The groups open at each token, innermost last.
+    let mut open: Vec<Range<usize>> = Vec::new();
+    open.push(0..statement_end);
     for index in 0..tokens.len() {
-        if tokens.kind(index) == Some(TokenKind::CloseParen) && tokens.matching(index).is_some() {
+        let closes_a_group =
+            tokens.kind(index) == Some(TokenKind::CloseParen) && tokens.matching(index).is_some();
+        if closes_a_group {
             open.pop();
         }
-        groups.push(group_of(open.last().copied()));
+        groups.push(open.last().expect("the statement is always open").clone());
         if tokens.kind(index) == Some(TokenKind::OpenParen) {
-            open.push(index);
+            let end = tokens
+                .matching(index)
+                .map_or(statement_end, |close| tokens[close].range.start);
+            open.push(tokens[index].range.end..end);
         }
     }
     groups
