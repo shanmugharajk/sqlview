@@ -46,12 +46,26 @@ report() { # name, measured, budget, unit, passed
     printf "%-24s %10s %-4s budget %6s %-4s %s\n" "$1" "$2" "$4" "$3" "$4" "$verdict"
 }
 
-is_within() { awk -v value="$1" -v limit="$2" 'BEGIN { exit !(value <= limit) }'; }
+# Whether $1 is a number no greater than $2. Anything that isn't a number
+# (a measurement that failed) is over, never within.
+is_within() {
+    [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] || return 1
+    awk -v value="$1" -v limit="$2" 'BEGIN { exit !(value <= limit) }'
+}
 
-# Median and 10th/90th percentiles of the numbers on stdin.
+# Stops the script if a measurement didn't come back as a number: a launch
+# that never drew a frame must not count as a fast one.
+must_be_number() { # what, value
+    [[ "$2" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] || { echo "No measurement for $1 (got '$2')." >&2; exit 1; }
+}
+
+# Median and 10th/90th percentiles of the numbers on stdin. An even count's
+# median is the mean of its two middle values.
 stats() {
     sort -n | awk '{ v[NR] = $1 } END {
-        printf "%.1f %.1f %.1f\n", v[int((NR + 1) / 2)], v[int(NR * 0.1) + 1], v[int(NR * 0.9)]
+        middle = (NR % 2) ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2
+        low = v[int(NR * 0.1) + 1]; high = v[NR - int(NR * 0.1)]
+        printf "%.1f %.1f %.1f\n", middle, low, high
     }'
 }
 
@@ -80,8 +94,7 @@ cat >"$FLOOR_APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# Startup: run sqlview and the empty AppKit window alternately, so both see
-# the same machine conditions. One warm-up run each fills the caches.
+# Startup: one warm-up run each fills the caches, then rounds as below.
 echo "Measuring startup ($RUNS runs each)…"
 SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>/dev/null || true
 "$FLOOR" >/dev/null
@@ -101,6 +114,9 @@ for round in $(seq "$RUNS"); do
     else
         restoring=$(measure_restoring); app=$(measure_app); floor=$("$FLOOR")
     fi
+    must_be_number "round $round, sqlview" "$app"
+    must_be_number "round $round, restoring a tab" "$restoring"
+    must_be_number "round $round, the empty window" "$floor"
     app_times+=("$app")
     restoring_times+=("$restoring")
     floor_times+=("$floor")
