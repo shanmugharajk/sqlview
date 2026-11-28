@@ -1,18 +1,24 @@
 # sqlview
 
-Native macOS client for SQLite and Postgres. Rust + GPUI (gpui-component). The current plan, requirements and progress are in `docs/goals/`.
+A native macOS client for SQLite and Postgres, written in Rust with GPUI and gpui-component.
 
-## Non-negotiables
+- Plan and milestone status: [docs/roadmap.md](docs/roadmap.md)
+- Architecture: [docs/architecture.md](docs/architecture.md)
+- Decision log: [docs/discussions/](docs/discussions/)
 
-- Performance and low memory are the product. Treat every millisecond on the startup path and every MB of resident memory as a feature regression. Measure, don't assume; `scripts/check-budgets.sh` enforces the budgets.
-- Budgets: app ≤ 50 MB; `main()` → first frame ~20 ms; connecting never blocks the first frame; ≤ 30 ms from connection-ready to usable.
-- No dialect details outside the driver crates. The UI speaks only the driver abstraction.
+## Principles
+
+- **Speed and memory are the product.** Every millisecond on the startup path and every megabyte of resident memory counts. Measure, don't assume, and don't wave a cost away as platform overhead.
+- **Budgets:** app bundle ≤ 50 MB. `main()` → first frame ≈ 20 ms. Connecting never blocks the first frame. Connection ready → usable ≤ 30 ms. How each is measured is in the architecture doc; `scripts/check-budgets.sh` checks them.
+- **Dialects stay in the drivers.** The UI talks only to the driver abstraction, never to SQLite or Postgres specifics.
 
 ## Code
 
-- Written for humans: obvious names, small functions, no clever tricks. Idiomatic Rust.
+- Write for the human reader: names and structure carry the logic, functions stay small, no clever tricks.
+- Idiomatic Rust. `cargo clippy --workspace --all-targets` and `cargo test --workspace` stay clean.
 
 ## Workflow
 
-- One logical, testable task per commit. One-line conventional commit messages naming that task (`feat: add postgres connection dialog`).
-- After substantive research, decisions or direction changes, write `docs/discussions/YYYY-MM-DD-<topic>.md` (question, findings, decisions, open questions, sources) and commit it.
+- One logical, testable task per commit, with a one-line conventional commit message that names it (`feat: add postgres connection dialog`).
+- After substantive research, a decision or a change of direction, write `docs/discussions/YYYY-MM-DD-<topic>.md` (question, findings, decisions, open questions, sources) and commit it.
+- The repository is public. Docs never include absolute local paths or machine-specific details.
