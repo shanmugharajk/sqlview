@@ -43,15 +43,18 @@ pub struct Suggestion {
     names: Names,
 }
 
-/// What a suggestion names, when ordering it needs to know.
+/// What a suggestion names, when ordering it needs to know. Where in the
+/// suggestion to find the name is recorded as it's made, so nothing has to
+/// be read back out of the text, and nothing more is allocated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Names {
-    /// A column, by its own name (`status`, whatever qualifies it in the label).
-    Column(String),
-    /// A table or view in this namespace.
-    Table {
-        namespace: String,
+    /// A column, its own name the label's end from byte `name_at` on:
+    /// `o.status` names `status`.
+    Column {
+        name_at: usize,
     },
+    /// A table or view, in the namespace its detail shows.
+    Table,
     /// A CTE of the statement.
     Cte,
     Nothing,
@@ -60,18 +63,15 @@ enum Names {
 impl Suggestion {
     /// The column it names, if it names one.
     fn column(&self) -> Option<&str> {
-        match &self.names {
-            Names::Column(name) => Some(name),
+        match self.names {
+            Names::Column { name_at } => self.label.get(name_at..),
             _ => None,
         }
     }
 
     /// The namespace of the table or view it names, if it names one.
     fn namespace(&self) -> Option<&str> {
-        match &self.names {
-            Names::Table { namespace } => Some(namespace),
-            _ => None,
-        }
+        (self.names == Names::Table).then_some(self.detail.as_str())
     }
 
     fn is_cte(&self) -> bool {

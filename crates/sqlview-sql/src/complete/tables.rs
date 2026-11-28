@@ -133,9 +133,7 @@ impl Completer<'_> {
                 insert,
                 kind: relation_kind(relation),
                 detail: namespace.to_string(),
-                names: Names::Table {
-                    namespace: namespace.to_string(),
-                },
+                names: Names::Table,
             }
         }));
         // Tables the script created, and (once typing shows it) the database's built-in ones.
@@ -168,9 +166,7 @@ impl Completer<'_> {
                 names: if function {
                     Names::Nothing
                 } else {
-                    Names::Table {
-                        namespace: namespace.clone(),
-                    }
+                    Names::Table
                 },
             })
         }));

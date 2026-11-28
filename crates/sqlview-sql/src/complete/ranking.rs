@@ -72,6 +72,13 @@ const AGGREGATES: &[&str] = &[
     "cume_dist",
 ];
 
+/// Whether a column's name says it's a key: `id`, or `…_id`, in any case.
+fn is_key_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    name.eq_ignore_ascii_case("id")
+        || (bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b"_id"))
+}
+
 /// Functions whose arguments are of one family.
 const TAKES_TEMPORAL: &[&str] = &[
     "date_trunc",
@@ -118,8 +125,12 @@ pub(super) struct Preferences {
 
 impl Preferences {
     /// Whether `suggestion` is what the context wants first.
+    ///
+    /// Ranking asks this many times per suggestion, so it reads names in
+    /// place, in any case, without making lowercase copies.
     pub(super) fn prefer(&self, suggestion: &Suggestion) -> bool {
-        let name = suggestion.label.trim_end_matches("()").to_ascii_lowercase();
+        let name = suggestion.label.trim_end_matches("()");
+        let is = |words: &[&str]| words.iter().any(|word| word.eq_ignore_ascii_case(name));
         match suggestion.kind {
             // A CTE defined right here is likelier than a table of a similar name.
             SuggestionKind::Table | SuggestionKind::View => {
@@ -129,24 +140,25 @@ impl Preferences {
                         .iter()
                         .any(|table| table.eq_ignore_ascii_case(&suggestion.label))
             }
-            SuggestionKind::Function if self.aggregates => AGGREGATES.contains(&name.as_str()),
+            SuggestionKind::Function if self.aggregates => is(AGGREGATES),
             SuggestionKind::Function => {
                 self.family == Some(Family::Temporal)
-                    && matches!(name.as_str(), "now" | "current_timestamp" | "current_date")
+                    && is(&["now", "current_timestamp", "current_date"])
             }
             SuggestionKind::Keyword | SuggestionKind::Expected => {
-                (self.family == Some(Family::Boolean) && matches!(name.as_str(), "true" | "false"))
-                    || (self.interval && name == "interval")
+                (self.family == Some(Family::Boolean) && is(&["true", "false"]))
+                    || (self.interval && is(&["interval"]))
             }
             SuggestionKind::Column => {
-                let column = suggestion.column().unwrap_or_default().to_ascii_lowercase();
-                let column = column.as_str();
-                let is_key = column == "id" || column.ends_with("_id");
+                let column = suggestion.column().unwrap_or_default();
                 self.family.is_some()
                     && !self.assigning
                     && Family::of(&suggestion.detail) == self.family
-                    && self.compared.as_deref() != Some(column)
-                    && !(self.family == Some(Family::Number) && is_key)
+                    && !self
+                        .compared
+                        .as_deref()
+                        .is_some_and(|compared| compared.eq_ignore_ascii_case(column))
+                    && !(self.family == Some(Family::Number) && is_key_name(column))
             }
             _ => false,
         }
@@ -174,13 +186,11 @@ impl Completer<'_> {
             preferences.assigning = clause == Clause::Other && self.in_assignment();
             // Against a key, the key's partner leads (offered as a join), not
             // any number of the same type.
-            let name = compared.name.to_ascii_lowercase();
-            let is_key = name == "id" || name.ends_with("_id");
             // A column with allowed values gets those first, not other columns.
-            if !is_key && self.quoted_values().is_empty() {
+            if !is_key_name(&compared.name) && self.quoted_values().is_empty() {
                 preferences.family = self.type_of(compared.qualifier.as_deref(), &compared.name);
             }
-            preferences.compared = Some(compared.name.to_ascii_lowercase());
+            preferences.compared = Some(compared.name.clone());
             return preferences;
         }
         if let Some((position, column)) = super::values::inserted_position(self.tokens, at) {

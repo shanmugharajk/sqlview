@@ -289,7 +289,7 @@ impl<'a> Completer<'a> {
                 insert: self.identifier(output),
                 kind: SuggestionKind::Column,
                 detail: "output".into(),
-                names: Names::Column(output.clone()),
+                names: Names::Column { name_at: 0 },
             })
             .collect();
         suggestions.splice(0..0, output_only);
@@ -588,7 +588,7 @@ impl<'a> Completer<'a> {
                     insert: self.identifier(&column.name),
                     kind: SuggestionKind::Column,
                     detail: relation.name.clone(),
-                    names: Names::Column(column.name.clone()),
+                    names: Names::Column { name_at: 0 },
                 });
             }
         }
@@ -613,11 +613,13 @@ impl<'a> Completer<'a> {
             None => (column.name.to_string(), self.identifier(column.name)),
         };
         Suggestion {
+            names: Names::Column {
+                name_at: label.len() - column.name.len(),
+            },
             label,
             insert,
             kind: SuggestionKind::Column,
             detail: column.type_name.to_lowercase(),
-            names: Names::Column(column.name.to_string()),
         }
     }
 
@@ -759,14 +761,12 @@ impl<'a> Completer<'a> {
             .schema
             .relations()
             .filter(|(candidate, _)| candidate.eq_ignore_ascii_case(namespace))
-            .map(|(candidate, relation)| Suggestion {
+            .map(|(_, relation)| Suggestion {
                 label: relation.name.clone(),
                 insert: self.identifier(&relation.name),
                 kind: relation_kind(relation),
                 detail: namespace.to_string(),
-                names: Names::Table {
-                    namespace: candidate.to_string(),
-                },
+                names: Names::Table,
             });
         relations
             .chain(self.functions_in(namespace, self.typing_a_table()))
