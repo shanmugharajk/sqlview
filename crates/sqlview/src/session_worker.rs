@@ -191,8 +191,20 @@ fn run_worker(
     };
     canceller.set_session(session.cancel_handle());
     let _ = connected.send(Ok(session.dialect()));
+    let mut was_in_transaction = false;
 
     for request in incoming.iter() {
+        // A connection that dropped while idle is only noticed when used. If
+        // we already know, reconnect before running anything.
+        if !session.is_connected() {
+            match reconnect(&config, password.as_deref(), &canceller) {
+                Ok(fresh) => session = fresh,
+                Err(error) => {
+                    answer_with_error(request, error);
+                    continue;
+                }
+            }
+        }
         match request {
             Request::Execute {
                 id,
@@ -201,7 +213,7 @@ fn run_worker(
                 updates,
             } => {
                 canceller.set_running(Some(id));
-                let outcome = execute(
+                let mut outcome = execute(
                     session.as_mut(),
                     &sql,
                     result_byte_cap,
@@ -209,11 +221,57 @@ fn run_worker(
                     &canceller,
                 );
                 canceller.set_running(None);
+                if !session.is_connected() {
+                    // This run found the connection gone. Say what was lost, and
+                    // reconnect now so the next run works. Never retry the SQL:
+                    // it may already have reached the server.
+                    outcome = Err(ExecutionError::Session(connection_lost(was_in_transaction)));
+                    if let Ok(fresh) = reconnect(&config, password.as_deref(), &canceller) {
+                        session = fresh;
+                    }
+                }
                 let _ = updates.send(ExecutionUpdate::Finished(outcome));
             }
             Request::LoadSchema { reply } => {
                 let _ = reply.send(session.load_schema());
             }
+        }
+        was_in_transaction = session.in_transaction();
+    }
+}
+
+fn connection_lost(was_in_transaction: bool) -> DriverError {
+    DriverError::new(if was_in_transaction {
+        "The connection was lost while a transaction was open, so the server rolled it back. \
+         Run again to continue on a new connection."
+    } else {
+        "The connection was lost. Run again to continue on a new connection."
+    })
+}
+
+/// Opens a fresh session after the old one's connection dropped.
+fn reconnect(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+    canceller: &Canceller,
+) -> Result<Box<dyn Session>, DriverError> {
+    let session = drivers::open_session(config, password).map_err(|error| {
+        DriverError::new(format!(
+            "The connection was lost, and reconnecting failed: {error}"
+        ))
+    })?;
+    canceller.set_session(session.cancel_handle());
+    Ok(session)
+}
+
+fn answer_with_error(request: Request, error: DriverError) {
+    match request {
+        Request::Execute { updates, .. } => {
+            let failure = Err(ExecutionError::Session(error));
+            let _ = updates.send(ExecutionUpdate::Finished(failure));
+        }
+        Request::LoadSchema { reply } => {
+            let _ = reply.send(Err(error));
         }
     }
 }
@@ -252,15 +310,7 @@ fn execute(
 /// Answers every request that arrives after connecting failed.
 fn fail_all(incoming: flume::Receiver<Request>, error: DriverError) {
     for request in incoming.iter() {
-        match request {
-            Request::Execute { updates, .. } => {
-                let failure = Err(ExecutionError::Session(error.clone()));
-                let _ = updates.send(ExecutionUpdate::Finished(failure));
-            }
-            Request::LoadSchema { reply } => {
-                let _ = reply.send(Err(error.clone()));
-            }
-        }
+        answer_with_error(request, error.clone());
     }
 }
 
@@ -378,6 +428,97 @@ mod tests {
             })
             .sum();
         assert_eq!(rows, 200);
+    }
+
+    #[test]
+    fn postgres_reconnects_after_the_connection_drops() {
+        let Some((mut session, mut admin)) = two_dev_postgres_sessions() else {
+            return;
+        };
+        let pid = backend_pid(&mut session);
+        finish(&admin.execute(format!("SELECT pg_terminate_backend({pid})"), usize::MAX))
+            .1
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        // The first run notices the dropped connection and fails; it reconnects for the next.
+        let _ = finish(&session.execute("SELECT 1".into(), usize::MAX));
+        finish(&session.execute("SELECT 1".into(), usize::MAX))
+            .1
+            .unwrap();
+        assert_ne!(
+            backend_pid(&mut session),
+            pid,
+            "a new backend serves the session"
+        );
+    }
+
+    #[test]
+    fn a_dropped_transaction_is_reported_not_hidden() {
+        let Some((mut session, mut admin)) = two_dev_postgres_sessions() else {
+            return;
+        };
+        finish(&session.execute("BEGIN".into(), usize::MAX))
+            .1
+            .unwrap();
+        let pid = backend_pid(&mut session);
+        finish(&admin.execute(format!("SELECT pg_terminate_backend({pid})"), usize::MAX))
+            .1
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        let mut outcomes = vec![
+            finish(&session.execute("SELECT 1".into(), usize::MAX)).1,
+            finish(&session.execute("SELECT 1".into(), usize::MAX)).1,
+        ];
+        let after_reconnect = outcomes.pop().unwrap();
+        let Err(ExecutionError::Session(error)) = outcomes.pop().unwrap() else {
+            panic!("the first run after the drop should say what happened");
+        };
+        assert!(
+            error.message.contains("rolled it back"),
+            "{}",
+            error.message
+        );
+        after_reconnect.unwrap();
+    }
+
+    /// Two sessions on the dev Postgres: one to test, one to act on it from outside.
+    fn two_dev_postgres_sessions() -> Option<(SessionHandle, SessionHandle)> {
+        let connect = || {
+            let config = sqlview_driver::PostgresConfig {
+                port: 54329,
+                ssl_mode: sqlview_driver::SslMode::Disable,
+                connect_timeout_seconds: 2,
+                ..sqlview_driver::PostgresConfig::new("sqlview", "shop")
+            };
+            let (session, connected) =
+                SessionHandle::connect(ConnectionConfig::Postgres(config), Some("sqlview".into()));
+            connected.recv().unwrap().ok().map(|_| session)
+        };
+        match (connect(), connect()) {
+            (Some(session), Some(admin)) => Some((session, admin)),
+            _ => {
+                eprintln!("skipping: no dev Postgres");
+                None
+            }
+        }
+    }
+
+    fn backend_pid(session: &mut SessionHandle) -> i64 {
+        let (events, outcome) =
+            finish(&session.execute("SELECT pg_backend_pid()".into(), usize::MAX));
+        outcome.unwrap();
+        events
+            .iter()
+            .find_map(|event| match event {
+                ExecutionEvent::Rows(batch) => match batch.cell(0, 0) {
+                    sqlview_driver::Cell::Int(pid) => Some(pid),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a pid")
     }
 
     #[test]
