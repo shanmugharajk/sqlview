@@ -12,6 +12,7 @@ mod dialect;
 pub mod format;
 mod keywords;
 mod lexer;
+pub mod row_edits;
 pub mod schema;
 pub mod scope;
 mod statements;
