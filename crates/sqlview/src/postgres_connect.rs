@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme;
@@ -34,6 +35,11 @@ pub struct PostgresConnect {
     database: Entity<InputState>,
     ssl_mode: SslMode,
     read_only: bool,
+    /// Save the typed password in the Keychain once the connection works.
+    remember_password: bool,
+    /// The URL we last wrote into the URL field ourselves (with its password
+    /// removed), so that change isn't read back as the user's.
+    rewritten_url: Option<String>,
     test: TestState,
     _subscriptions: Vec<Subscription>,
 }
@@ -50,6 +56,7 @@ pub enum ConnectEvent {
     Connect {
         config: PostgresConfig,
         password: Option<String>,
+        remember_password: bool,
     },
     Cancel,
 }
@@ -69,19 +76,28 @@ impl PostgresConnect {
         let user = field(&user_name, window, cx);
         let password = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Saved in your Keychain")
+                .placeholder("Empty: use the Keychain or ~/.pgpass")
                 .masked(true)
         });
         let database = field(&user_name, window, cx);
 
-        let subscriptions = vec![
-            cx.subscribe_in(&url, window, |this, url, event, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = url.read(cx).value();
+        let fill_from_pasted_url = cx.subscribe_in(&url, window, |this, url, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = url.read(cx).value().to_string();
+                if this.rewritten_url.as_deref() != Some(text.as_str()) {
                     this.fill_from_url(&text, window, cx);
                 }
-            }),
-        ];
+            }
+        });
+        let mut subscriptions = vec![fill_from_pasted_url];
+        // Any edit makes an earlier test result stale.
+        for field in [&url, &host, &port, &user, &password, &database] {
+            subscriptions.push(cx.subscribe(field, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.forget_test_result(cx);
+                }
+            }));
+        }
         url.update(cx, |url, cx| url.focus(window, cx));
 
         Self {
@@ -93,12 +109,18 @@ impl PostgresConnect {
             database,
             ssl_mode: SslMode::Prefer,
             read_only: false,
+            remember_password: true,
+            rewritten_url: None,
             test: TestState::NotRun,
             _subscriptions: subscriptions,
         }
     }
 
     /// Fills the fields from a pasted connection URL, once it parses.
+    ///
+    /// The password field always takes the URL's password, or is cleared, so
+    /// a password typed for one server never goes to another. The password
+    /// is then removed from the visible URL. TLS changes only if the URL says.
     fn fill_from_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((config, password)) = sqlview_postgres::parse_url(url) else {
             return;
@@ -113,11 +135,28 @@ impl PostgresConnect {
         set(&self.port, config.port.to_string(), window, cx);
         set(&self.user, config.user, window, cx);
         set(&self.database, config.database, window, cx);
-        if let Some(password) = password {
-            set(&self.password, password, window, cx);
+        set(
+            &self.password,
+            password.clone().unwrap_or_default(),
+            window,
+            cx,
+        );
+        if url.contains("sslmode=") {
+            self.ssl_mode = config.ssl_mode;
         }
-        self.ssl_mode = config.ssl_mode;
+        if let Some(password) = password {
+            let without_password = url.replacen(&format!(":{password}@"), "@", 1);
+            self.rewritten_url = Some(without_password.clone());
+            set(&self.url, without_password, window, cx);
+        }
         cx.notify();
+    }
+
+    fn forget_test_result(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.test, TestState::NotRun | TestState::Running) {
+            self.test = TestState::NotRun;
+            cx.notify();
+        }
     }
 
     /// The settings as entered, with `psql`'s defaults for empty fields.
@@ -185,6 +224,7 @@ impl PostgresConnect {
             Ok(config) => cx.emit(ConnectEvent::Connect {
                 config,
                 password: self.password(cx),
+                remember_password: self.remember_password,
             }),
             Err(message) => {
                 self.test = TestState::Failed(message);
@@ -198,10 +238,13 @@ impl PostgresConnect {
     }
 }
 
-/// Opens a session, asks for the server's version, and closes it again.
+/// Opens a session exactly as Connect would, asks for the server's version,
+/// and closes it again.
 fn try_connection(config: &PostgresConfig, password: Option<&str>) -> Result<String, String> {
     let started = Instant::now();
-    let mut session = sqlview_postgres::open(config, password).map_err(|error| error.message)?;
+    let password = crate::drivers::postgres_password(config, password);
+    let mut session =
+        sqlview_postgres::open(config, password.as_deref()).map_err(|error| error.message)?;
     let mut version = String::new();
     session
         .execute("SHOW server_version", &mut |event| {
@@ -294,6 +337,15 @@ impl Render for PostgresConnect {
                             let ssl_modes = self.render_ssl_modes(cx);
                             labeled("TLS", ssl_modes, cx)
                         })
+                        .child(
+                            Checkbox::new("remember-password")
+                                .checked(self.remember_password)
+                                .label("Remember the password in the Keychain")
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.remember_password = *checked;
+                                    cx.notify();
+                                })),
+                        )
                         .child(
                             Switch::new("read-only")
                                 .checked(self.read_only)

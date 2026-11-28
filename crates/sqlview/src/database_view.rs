@@ -32,6 +32,25 @@ const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
 const SIDEBAR_WIDTH: Pixels = px(240.);
 const TITLE_BAR_HEIGHT: Pixels = px(40.);
 
+/// A Postgres password the user typed, and what to do with the Keychain.
+#[derive(Default)]
+pub struct Password {
+    pub typed: Option<String>,
+    pub keychain: KeychainChoice,
+}
+
+/// What happens to the Keychain once connecting succeeds.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainChoice {
+    /// Save the typed password.
+    Remember,
+    /// Remove any saved password: the user chose not to keep one.
+    Forget,
+    /// Leave it alone, as for a password given on the command line.
+    #[default]
+    Untouched,
+}
+
 pub struct DatabaseView {
     dialect: Dialect,
     session: SessionHandle,
@@ -79,11 +98,11 @@ enum RunOutcome {
 }
 
 impl DatabaseView {
-    /// Opens a session for `config`. A Postgres `password`, when given, is
-    /// used instead of the one in the Keychain.
+    /// Opens a session for `config`. A typed Postgres password is used instead
+    /// of a saved one, and saved (or a saved one forgotten) once connected.
     pub fn new(
         config: ConnectionConfig,
-        password: Option<String>,
+        password: Password,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -101,12 +120,25 @@ impl DatabaseView {
         )
         .detach();
 
-        let (session, connected) = SessionHandle::connect(config, password);
+        let keychain_update = match &config {
+            ConnectionConfig::Postgres(postgres)
+                if password.keychain != KeychainChoice::Untouched =>
+            {
+                Some((postgres.clone(), password.typed.clone(), password.keychain))
+            }
+            _ => None,
+        };
+        let (session, connected) = SessionHandle::connect(config, password.typed);
         cx.spawn(async move |this, cx| {
             let outcome = connected
                 .recv_async()
                 .await
                 .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
+            if outcome.is_ok()
+                && let Some((postgres, typed, choice)) = keychain_update
+            {
+                update_keychain(postgres, typed, choice);
+            }
             let _ = this.update(cx, |this, cx| match outcome {
                 Ok(_) => crate::trace::connected(),
                 Err(error) => this
@@ -353,6 +385,24 @@ impl DatabaseView {
             cx.notify();
         });
     }
+}
+
+/// Saves (or forgets) the password, off the UI thread: macOS may ask the
+/// user for permission first.
+fn update_keychain(
+    config: sqlview_driver::PostgresConfig,
+    typed: Option<String>,
+    choice: KeychainChoice,
+) {
+    std::thread::spawn(move || match (choice, typed) {
+        (KeychainChoice::Remember, Some(password)) => {
+            if let Err(message) = crate::keychain::save_password(&config, &password) {
+                eprintln!("{message}");
+            }
+        }
+        (KeychainChoice::Forget, _) => crate::keychain::forget_password(&config),
+        _ => {}
+    });
 }
 
 impl Run {

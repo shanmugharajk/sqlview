@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::{ConnectionConfig, PostgresConfig, SqliteConfig};
+use sqlview_driver::{ConnectionConfig, SqliteConfig};
 
 use crate::actions::{ConnectToPostgres, OpenSqliteFile};
-use crate::database_view::DatabaseView;
+use crate::database_view::{DatabaseView, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::welcome::Welcome;
-use crate::{keychain, theme, trace};
+use crate::{theme, trace};
 
 /// Where the macOS traffic lights sit, matching our title bar height.
 const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
@@ -27,6 +27,8 @@ enum Screen {
     Welcome(Entity<Welcome>),
     ConnectPostgres {
         form: Entity<PostgresConnect>,
+        /// The database that was open, to go back to on Cancel.
+        previous: Option<Entity<DatabaseView>>,
         /// Keeps us listening to the form while it's showing.
         _subscription: Subscription,
     },
@@ -84,7 +86,7 @@ impl MainWindow {
             path,
             read_only: false,
         });
-        self.open_database(config, None, window, cx);
+        self.open_database(config, Default::default(), window, cx);
     }
 
     /// Opens a Postgres URL, or else treats `target` as a SQLite file path.
@@ -92,6 +94,10 @@ impl MainWindow {
         if target.starts_with("postgres://") || target.starts_with("postgresql://") {
             match sqlview_postgres::parse_url(target) {
                 Ok((config, password)) => {
+                    let password = Password {
+                        typed: password,
+                        keychain: KeychainChoice::Untouched,
+                    };
                     self.open_database(ConnectionConfig::Postgres(config), password, window, cx);
                 }
                 Err(error) => eprintln!("{error}"),
@@ -127,41 +133,59 @@ impl MainWindow {
         let form = cx.new(|cx| PostgresConnect::new(window, cx));
         let subscription =
             cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
-                ConnectEvent::Connect { config, password } => {
-                    this.connect_postgres(config.clone(), password.clone(), window, cx);
+                ConnectEvent::Connect {
+                    config,
+                    password,
+                    remember_password,
+                } => {
+                    let password = Password {
+                        typed: password.clone(),
+                        keychain: if *remember_password {
+                            KeychainChoice::Remember
+                        } else {
+                            KeychainChoice::Forget
+                        },
+                    };
+                    this.open_database(
+                        ConnectionConfig::Postgres(config.clone()),
+                        password,
+                        window,
+                        cx,
+                    );
                 }
-                ConnectEvent::Cancel => this.show_welcome(window, cx),
+                ConnectEvent::Cancel => this.leave_postgres_form(window, cx),
             });
+        let previous = match &self.screen {
+            Screen::Database(database) => Some(database.clone()),
+            _ => None,
+        };
         self.screen = Screen::ConnectPostgres {
             form,
+            previous,
             _subscription: subscription,
         };
         cx.notify();
     }
 
-    fn connect_postgres(
-        &mut self,
-        config: PostgresConfig,
-        password: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(password) = password.clone() {
-            // Saving can wait on a macOS permission prompt; keep it off the UI thread.
-            let config = config.clone();
-            std::thread::spawn(move || {
-                if let Err(message) = keychain::save_password(&config, &password) {
-                    eprintln!("{message}");
-                }
-            });
+    /// Cancel on the Postgres form: back to the database that was open, or the welcome screen.
+    fn leave_postgres_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = match &self.screen {
+            Screen::ConnectPostgres { previous, .. } => previous.clone(),
+            _ => None,
+        };
+        match previous {
+            Some(database) => {
+                self.screen = Screen::Database(database);
+                cx.notify();
+            }
+            None => self.show_welcome(window, cx),
         }
-        self.open_database(ConnectionConfig::Postgres(config), password, window, cx);
     }
 
     fn open_database(
         &mut self,
         config: ConnectionConfig,
-        password: Option<String>,
+        password: Password,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
