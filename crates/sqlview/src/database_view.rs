@@ -11,7 +11,7 @@ use gpui_kit::component::input::Editor;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Icon, Selectable, Sizable};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{
@@ -637,6 +637,47 @@ impl DatabaseView {
                 (message.clone(), location.clone(), theme.danger)
             }
         };
+        // An error reads as a message to act on: at the top, with where it happened.
+        if let RunState::Finished(_, RunOutcome::Failed { .. }) = &self.run {
+            return area.child(
+                div().p(px(16.)).child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .p(px(12.))
+                        .rounded(theme.radius_lg)
+                        .bg(theme.danger.opacity(0.08))
+                        .border_1()
+                        .border_color(theme.danger.opacity(0.25))
+                        .child(
+                            Icon::new(IconName::CircleX)
+                                .small()
+                                .text_color(theme.danger)
+                                .flex_none()
+                                .mt(px(1.)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.danger)
+                                        .child(message),
+                                )
+                                .children(detail.map(|detail| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(detail)
+                                })),
+                        ),
+                ),
+            );
+        }
         area.child(
             div()
                 .size_full()
@@ -701,12 +742,11 @@ impl DatabaseView {
             RunState::Finished(_, RunOutcome::Cancelled) => {
                 ("Cancelled".to_string(), theme.muted_foreground)
             }
-            RunState::Finished(_, RunOutcome::Failed { message, location }) => {
-                // The status line shows the first line; the results area shows it all.
-                let first_line = message.lines().next().unwrap_or_default();
+            RunState::Finished(_, RunOutcome::Failed { location, .. }) => {
+                // The results area shows the message; here, just that it failed and where.
                 let text = match location {
-                    Some(location) => format!("{first_line} ({location})"),
-                    None => first_line.to_string(),
+                    Some(location) => format!("Failed · {location}"),
+                    None => "Failed".to_string(),
                 };
                 (text, theme.danger)
             }
