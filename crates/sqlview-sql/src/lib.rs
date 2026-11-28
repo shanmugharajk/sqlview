@@ -7,6 +7,7 @@
 pub mod checks;
 mod classify;
 pub mod complete;
+mod danger;
 mod dialect;
 pub mod format;
 mod keywords;
@@ -16,7 +17,8 @@ pub mod scope;
 mod statements;
 mod tokens;
 
-pub use classify::{StatementKind, destructive};
+pub use classify::StatementKind;
+pub use danger::dangers;
 pub use dialect::Dialect;
 pub use keywords::is_keyword;
 pub use lexer::{Token, TokenKind, tokenize};

@@ -17,7 +17,7 @@ use gpui_kit::*;
 use sqlview_driver::{
     ConnectionConfig, Dialect, DriverError, ExecutionError, ExecutionEvent, Schema, StatementKind,
 };
-use sqlview_sql::{destructive, split_statements, statement_at};
+use sqlview_sql::{dangers, statement_at};
 
 use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery, ShowHistory};
 use crate::assets::icon;
@@ -371,10 +371,7 @@ impl DatabaseView {
 
     /// What the statements in `sql` would destroy, one line each.
     fn dangers_in(&self, sql: &str) -> Vec<String> {
-        split_statements(sql, self.dialect)
-            .into_iter()
-            .filter_map(|range| destructive(&sql[range], self.dialect))
-            .collect()
+        dangers(sql, self.dialect)
     }
 
     /// Runs what was held back for confirmation.
