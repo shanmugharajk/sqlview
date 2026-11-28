@@ -15,7 +15,7 @@ use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, SqliteConfig};
-use sqlview_store::tabs::{Manifest, SavedTab, next_untitled_number};
+use sqlview_store::tabs::{Manifest, Saved, SavedTab, Snapshot, next_untitled_number};
 use sqlview_store::{SavedConnection, Store};
 
 use crate::actions::{CloseTab, ConnectToPostgres, NewTab, NextTab, OpenSqliteFile, PreviousTab};
@@ -46,6 +46,8 @@ pub struct MainWindow {
     next_id: u64,
     /// The save waiting for typing to stop. Replacing it cancels it.
     pending_save: Option<Task<()>>,
+    /// How many save snapshots were taken, to number the next one.
+    snapshots_taken: u64,
 }
 
 /// One tab: Untitled-N, and what it shows.
@@ -54,8 +56,10 @@ struct Tab {
     id: u64,
     untitled: u32,
     screen: Screen,
-    /// Whether it was typed in since its text was last saved.
-    unsaved: bool,
+    /// A fingerprint of the text as last written to disk; `None` if it never
+    /// was. Set only once a write succeeds, so a save that was cancelled or
+    /// failed is simply tried again.
+    saved_text: Option<u64>,
 }
 
 enum Screen {
@@ -100,7 +104,10 @@ impl MainWindow {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         finish_setup_after_first_frame(window);
-        let next_id = manifest.unused_id();
+        let next_id = match &store {
+            Some(store) => store.unused_tab_id(&manifest),
+            None => 1,
+        };
         let tabs = manifest
             .tabs
             .into_iter()
@@ -108,7 +115,7 @@ impl MainWindow {
                 id: saved.id,
                 untitled: saved.untitled,
                 screen: Screen::Unopened(saved),
-                unsaved: false,
+                saved_text: None,
             })
             .collect();
         let mut main = Self {
@@ -118,6 +125,7 @@ impl MainWindow {
             store,
             next_id,
             pending_save: None,
+            snapshots_taken: 0,
         };
         if main.tabs.is_empty() {
             let tab = main.welcome_tab(cx);
@@ -126,11 +134,14 @@ impl MainWindow {
         if let Some(store) = &main.store {
             let history = store.history_path();
             crate::query_history::open(history, cx);
+            // Quitting saves everything; so does closing the window, which
+            // releases this view before the app gets to quit.
             cx.on_app_quit(|this, cx| {
                 this.save_now(cx);
                 async {}
             })
             .detach();
+            cx.on_release(|this, cx| this.save_now(cx)).detach();
         }
         let active = manifest.active.min(main.tabs.len() - 1);
         main.activate(active, window, cx);
@@ -149,7 +160,8 @@ impl MainWindow {
             id,
             untitled,
             screen,
-            unsaved: false,
+            // A new tab is empty, which is how a tab with no file reads.
+            saved_text: Some(fingerprint("")),
         }
     }
 
@@ -162,17 +174,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Entity<DatabaseView> {
         let database = cx.new(|cx| DatabaseView::new(config, password, window, cx));
-        cx.subscribe(&database, |this, database, _: &Edited, cx| {
-            let edited = this
-                .tabs
-                .iter_mut()
-                .find(|tab| tab.screen.database() == Some(&database));
-            if let Some(tab) = edited {
-                tab.unsaved = true;
-            }
-            this.save_soon(cx);
-        })
-        .detach();
+        cx.subscribe(&database, |this, _, _: &Edited, cx| this.save_soon(cx))
+            .detach();
         database
     }
 
@@ -268,6 +271,7 @@ impl MainWindow {
                 database.update(cx, |database, cx| {
                     database.restore_text(&text, saved.cursor, window, cx)
                 });
+                self.tabs[self.active].saved_text = Some(fingerprint(&text));
                 Screen::Database(database)
             }
             None => Screen::Welcome(cx.new(|_| Welcome)),
@@ -284,49 +288,53 @@ impl MainWindow {
         }
     }
 
-    /// Saves once typing has stopped for a moment.
+    /// Saves once typing has stopped for a moment, on a background thread.
     fn save_soon(&mut self, cx: &mut Context<Self>) {
-        if self.store.is_none() {
+        let Some(store) = self.store.clone() else {
             return;
-        }
+        };
         self.pending_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            let Ok(Some((store, manifest, texts))) = this.update(cx, |this, cx| {
-                let store = this.store.clone()?;
-                let (manifest, texts) = this.take_unsaved(cx);
-                Some((store, manifest, texts))
-            }) else {
+            let Ok(snapshot) = this.update(cx, |this, cx| this.take_snapshot(cx)) else {
                 return;
             };
-            cx.background_spawn(async move { write_tabs(&store, &manifest, &texts) })
+            let saved = cx
+                .background_spawn(async move {
+                    let saved = store.save_tabs(&snapshot);
+                    (saved, snapshot)
+                })
                 .await;
+            let _ = this.update(cx, |this, _| this.note_saved(saved));
         }));
     }
 
-    /// Saves everything now, as sqlview quits.
-    fn save_now(&mut self, cx: &mut Context<Self>) {
+    /// Saves everything now: sqlview is quitting, or the window closing.
+    fn save_now(&mut self, cx: &App) {
         self.pending_save = None;
         if let Some(store) = self.store.clone() {
-            let (manifest, texts) = self.take_unsaved(cx);
-            write_tabs(&store, &manifest, &texts);
+            let snapshot = self.take_snapshot(cx);
+            let saved = store.save_tabs(&snapshot);
+            self.note_saved((saved, snapshot));
         }
     }
 
-    /// The list of tabs to save, and the text of each tab typed in since it
-    /// was last saved (which then counts as saved).
-    fn take_unsaved(&mut self, cx: &App) -> (Manifest, Vec<(u64, String)>) {
+    /// What a save writes now: the list of tabs, and each text that differs
+    /// from what was last written.
+    fn take_snapshot(&mut self, cx: &App) -> Snapshot {
+        self.snapshots_taken += 1;
         let mut texts = Vec::new();
         let mut saved_tabs = Vec::with_capacity(self.tabs.len());
-        for tab in &mut self.tabs {
+        for tab in &self.tabs {
             if let Screen::Unopened(saved) = &tab.screen {
                 saved_tabs.push(saved.clone());
                 continue;
             }
             let database = tab.screen.database().map(|database| database.read(cx));
-            if std::mem::take(&mut tab.unsaved)
-                && let Some(database) = database
-            {
-                texts.push((tab.id, database.text(cx)));
+            if let Some(database) = database {
+                let text = database.text(cx);
+                if tab.saved_text != Some(fingerprint(&text)) {
+                    texts.push((tab.id, text));
+                }
             }
             saved_tabs.push(SavedTab {
                 id: tab.id,
@@ -335,11 +343,31 @@ impl MainWindow {
                 cursor: database.map_or(0, |database| database.cursor(cx)),
             });
         }
-        let manifest = Manifest {
-            tabs: saved_tabs,
-            active: self.active,
-        };
-        (manifest, texts)
+        Snapshot {
+            number: self.snapshots_taken,
+            manifest: Manifest {
+                tabs: saved_tabs,
+                active: self.active,
+            },
+            texts,
+        }
+    }
+
+    /// Records which texts are now on disk. A failed save is reported, never
+    /// fatal: those texts still differ, so the next save writes them again.
+    fn note_saved(&mut self, (saved, snapshot): (std::io::Result<Saved>, Snapshot)) {
+        match saved {
+            Ok(Saved::Written) => {
+                for (id, text) in &snapshot.texts {
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
+                        tab.saved_text = Some(fingerprint(text));
+                    }
+                }
+            }
+            // A newer snapshot was written instead; it had these texts or newer.
+            Ok(Saved::Stale) => {}
+            Err(error) => eprintln!("sqlview couldn't save its tabs: {error}"),
+        }
     }
 
     /// ⌘O: asks for a SQLite file, then opens it.
@@ -541,17 +569,12 @@ pub fn open(to_open: Option<String>, store: Option<(Arc<Store>, Manifest)>, cx: 
     trace::mark("window open");
 }
 
-/// Writes the tab texts, then the list of tabs. A failure is reported, never
-/// fatal: the next save tries again.
-fn write_tabs(store: &Store, manifest: &Manifest, texts: &[(u64, String)]) {
-    for (id, text) in texts {
-        if let Err(error) = store.save_tab_text(*id, text) {
-            eprintln!("sqlview couldn't save a tab: {error}");
-        }
-    }
-    if let Err(error) = store.save_tabs(manifest) {
-        eprintln!("sqlview couldn't save its tabs: {error}");
-    }
+/// A fingerprint of a tab's text, to tell whether it changed since it was saved.
+fn fingerprint(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Work nobody needs before the window appears, done right after its first

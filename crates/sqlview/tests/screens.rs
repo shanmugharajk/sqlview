@@ -130,8 +130,11 @@ fn main() {
         let store = Arc::new(Store::open(&store_dir).expect("open the store"));
         let mut screen = Screen::open_with_store(mode, Some(store.clone()));
         screen.open_database(&database);
-        screen.type_text("SELECT name FROM customers;");
+        screen.type_text("SELECT name FROM customers");
         screen.settle_for(Duration::from_millis(800));
+        // Closing the window right after typing, before the timed save, saves too.
+        screen.type_text(";");
+        screen.close();
         let saved = store.load_tabs();
         assert_eq!(saved.tabs.len(), 1);
         assert!(
@@ -209,7 +212,8 @@ fn create_sample_database(dir: &Path) -> PathBuf {
 struct Screen {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
-    main: Entity<MainWindow>,
+    /// Weak, so closing the window releases the view as it does in the app.
+    main: WeakEntity<MainWindow>,
 }
 
 impl Screen {
@@ -252,6 +256,7 @@ impl Screen {
                 })
             })
             .expect("open an offscreen window");
+        let main = main.downgrade();
         let mut screen = Self { cx, window, main };
         screen.settle();
         screen
@@ -263,7 +268,8 @@ impl Screen {
             .update_window(self.window, |_, window, cx| {
                 main.update(cx, |main, cx| {
                     main.open_sqlite(path.to_path_buf(), window, cx)
-                });
+                })
+                .expect("the window is open");
             })
             .expect("open the database");
         self.settle();
@@ -306,6 +312,14 @@ impl Screen {
                 .expect("render");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Closes the window, as its red button does.
+    fn close(&mut self) {
+        self.cx
+            .update_window(self.window, |_, window, _| window.remove_window())
+            .expect("close");
+        self.cx.run_until_parked();
     }
 
     fn save(&mut self, path: &Path) {

@@ -20,6 +20,8 @@ pub mod tabs;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 pub use atomic::write_atomically;
 pub use connection::SavedConnection;
@@ -29,6 +31,12 @@ pub struct Store {
     folder: PathBuf,
     /// Held open for as long as the store lives: the lock goes with it.
     _lock: File,
+    /// Tab saves run one at a time; this is the newest snapshot written, so
+    /// an older one finishing late is dropped instead of undoing it.
+    newest_tabs_written: Mutex<u64>,
+    /// Set when the manifest couldn't be read: the tab texts on disk may then
+    /// be all that's left of the tabs, so none are deleted until next launch.
+    keep_every_tab_text: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -76,6 +84,8 @@ impl Store {
         Ok(Store {
             folder: folder.to_path_buf(),
             _lock: lock,
+            newest_tabs_written: Mutex::new(0),
+            keep_every_tab_text: AtomicBool::new(false),
         })
     }
 
