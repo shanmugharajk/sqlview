@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -19,16 +20,19 @@ use crate::connection::{Connection, State};
 #[derive(Default)]
 pub struct Sidebar {
     connections: Vec<Entity<Connection>>,
-    /// The connections showing their tables, by index.
-    expanded_connections: HashSet<usize>,
-    /// Relations showing their columns, as (connection, namespace, relation),
-    /// so they stay open when the schema reloads.
-    expanded_relations: HashSet<(usize, String, String)>,
+    /// The connections showing their tables, by key.
+    expanded_connections: HashSet<String>,
+    /// Relations showing their columns, as (connection key, namespace,
+    /// relation), so they stay open when the schema reloads.
+    expanded_relations: HashSet<(String, String, String)>,
     _observing: Vec<Subscription>,
 }
 
 /// The user clicked a connection: open it.
 pub struct OpenConnection(pub Entity<Connection>);
+
+/// The user chose to remove a saved connection.
+pub struct RemoveConnection(pub Entity<Connection>);
 
 /// The user picked a relation: the indexes of its namespace and of the
 /// relation within it, in the connection's schema.
@@ -40,6 +44,7 @@ pub struct OpenRelation {
 
 impl EventEmitter<OpenConnection> for Sidebar {}
 impl EventEmitter<OpenRelation> for Sidebar {}
+impl EventEmitter<RemoveConnection> for Sidebar {}
 
 impl Sidebar {
     pub fn set_connections(
@@ -57,33 +62,31 @@ impl Sidebar {
 
     /// Shows `connection`'s tables (once it's open).
     pub fn expand(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .connections
-            .iter()
-            .position(|known| known == connection)
-        {
-            self.expanded_connections.insert(index);
-            cx.notify();
-        }
+        self.expanded_connections
+            .insert(connection.read(cx).saved().key());
+        cx.notify();
     }
 
-    fn click_connection(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.expanded_connections.remove(&index) {
+    fn click_connection(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
+        let key = connection.read(cx).saved().key();
+        if self.expanded_connections.remove(&key) {
             cx.notify();
             return;
         }
-        self.expanded_connections.insert(index);
-        cx.emit(OpenConnection(self.connections[index].clone()));
+        self.expanded_connections.insert(key);
+        cx.emit(OpenConnection(connection));
         cx.notify();
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shows_tables = self.expanded_connections.iter().any(|&index| {
-            self.connections
-                .get(index)
-                .is_some_and(|connection| connection.read(cx).schema().is_some())
+        let shows_tables = self.connections.iter().any(|connection| {
+            let connection = connection.read(cx);
+            connection.schema().is_some()
+                && self
+                    .expanded_connections
+                    .contains(&connection.saved().key())
         });
         if shows_tables {
             crate::trace::tables_rendered(window);
@@ -117,15 +120,19 @@ impl Sidebar {
     /// A connection's row, and its tables under it when it's expanded.
     fn render_connection(&self, index: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let connection = self.connections[index].clone();
-        let (name, kind, state) = {
+        let (name, kind, state, key) = {
             let connection = connection.read(cx);
             let kind = match connection.config() {
                 ConnectionConfig::Sqlite(_) => "SQLite",
                 ConnectionConfig::Postgres(_) => "Postgres",
             };
-            (connection.name(), kind, connection.state().clone())
+            let state = connection.state().clone();
+            (connection.name(), kind, state, connection.saved().key())
         };
-        let expanded = self.expanded_connections.contains(&index);
+        let expanded = self.expanded_connections.contains(&key);
+        let clicked = connection.clone();
+        let removed = connection.clone();
+        let sidebar = cx.entity().downgrade();
         let theme = cx.theme();
         let (hover, muted) = (theme.list_hover, theme.muted_foreground);
         let dot = match state {
@@ -150,7 +157,7 @@ impl Sidebar {
             .text_sm()
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.click_connection(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.click_connection(clicked.clone(), cx)))
             .test_support()
             .child(Icon::new(chevron).xsmall().text_color(muted))
             .child(
@@ -169,9 +176,19 @@ impl Sidebar {
             )
             .child(div().flex_none().text_xs().text_color(muted).child(kind))
             .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot)));
+        // Right-click to remove it. Its tabs close, and ⌘⇧T brings them back,
+        // connection and all.
+        let row = row.context_menu(move |menu, _, _| {
+            let (sidebar, removed) = (sidebar.clone(), removed.clone());
+            menu.item(
+                PopupMenuItem::new("Remove Connection").on_click(move |_, _, cx| {
+                    let _ = sidebar.update(cx, |_, cx| cx.emit(RemoveConnection(removed.clone())));
+                }),
+            )
+        });
         let mut elements = vec![row.into_any_element()];
         if expanded {
-            elements.extend(self.render_contents(&connection, index, cx));
+            elements.extend(self.render_contents(&connection, index, &key, cx));
         }
         elements
     }
@@ -180,6 +197,7 @@ impl Sidebar {
         &self,
         connection: &Entity<Connection>,
         connection_index: usize,
+        connection_key: &str,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (state, schema) = {
@@ -230,7 +248,7 @@ impl Sidebar {
                 );
                 for (relation_index, relation) in relations {
                     let expanded = self.expanded_relations.contains(&(
-                        connection_index,
+                        connection_key.to_string(),
                         namespace.name.clone(),
                         relation.name.clone(),
                     ));
@@ -270,7 +288,7 @@ impl Sidebar {
         // Debug formatting quotes both names, so no two relations share an id.
         let id = format!("{connection_index}:{namespace_name:?}.{:?}", relation.name);
         let key = (
-            connection_index,
+            connection.read(cx).saved().key(),
             namespace_name.to_string(),
             relation.name.clone(),
         );

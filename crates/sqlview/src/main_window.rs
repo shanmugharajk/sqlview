@@ -28,7 +28,7 @@ use crate::actions::{
 use crate::connection::{Connection, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::query_tab::{Edited, QueryTab};
-use crate::sidebar::{OpenConnection, OpenRelation, Sidebar};
+use crate::sidebar::{OpenConnection, OpenRelation, RemoveConnection, Sidebar};
 use crate::welcome::Welcome;
 use crate::{theme, trace};
 
@@ -118,6 +118,14 @@ impl MainWindow {
             &sidebar,
             window,
             |this, _, open: &OpenRelation, window, cx| this.open_relation(open, window, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, RemoveConnection(connection), window, cx| {
+                this.remove_connection(connection, window, cx)
+            },
         )
         .detach();
         let next_id = match &store {
@@ -309,6 +317,22 @@ impl MainWindow {
         }
     }
 
+    /// Removes a saved connection. Its tabs close; ⌘⇧T brings each back,
+    /// and its connection with it.
+    fn remove_connection(
+        &mut self,
+        connection: &Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while let Some(index) = self.tab_on(connection, cx) {
+            self.close_tab(index, window, cx);
+        }
+        self.connections.retain(|known| known != connection);
+        self.show_connections(cx);
+        cx.notify();
+    }
+
     /// The user picked a table in the sidebar: show its rows in a tab on its
     /// connection, the one showing if it's on it.
     fn open_relation(&mut self, open: &OpenRelation, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,7 +407,15 @@ impl MainWindow {
         let Some(closed) = self.closed.pop() else {
             return;
         };
-        let query = self.new_query(closed.connection, window, cx);
+        // Its connection may have been removed since: put it back.
+        let known = self.connections.len();
+        let saved = closed.connection.read(cx).saved().clone();
+        let password = closed.connection.read(cx).password_for_a_tab();
+        let connection = self.connection_for(&saved, password, cx);
+        if self.connections.len() != known {
+            self.show_connections(cx);
+        }
+        let query = self.new_query(connection, window, cx);
         query.update(cx, |query, cx| {
             query.restore_text(&closed.text, closed.cursor, window, cx)
         });

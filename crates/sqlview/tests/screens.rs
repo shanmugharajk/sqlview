@@ -129,6 +129,10 @@ fn main() {
         screen.settle_for(Duration::from_millis(300));
         screen.save(&output_dir.join(format!("reopened-{theme_name}.png")));
         screen.press("cmd-w");
+        // Right-clicking a connection offers to remove it.
+        screen.right_click(("connection", 0usize));
+        screen.save(&output_dir.join(format!("connection-menu-{theme_name}.png")));
+        screen.press("escape");
 
         // Hot exit: what was typed comes back in a new window, on its database.
         let store_dir = database_dir.path().join(format!("store-{theme_name}"));
@@ -319,6 +323,14 @@ impl Screen {
                 .expect("render");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn right_click(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.cx
+            .update_window(self.window, |_, window, cx| window.right_click(id, cx))
+            .expect("right-click");
+        self.settle();
     }
 
     /// Closes the window, as its red button does.
