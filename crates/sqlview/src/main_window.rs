@@ -226,7 +226,7 @@ impl MainWindow {
             crate::query_history::open(store.history_path(), cx);
             // Once the schema cache is open, the connections with tabs can
             // complete from the schema they had last time.
-            let cache_open = crate::schema_cache::open(store.history_path(), cx);
+            let cache_open = crate::schema_cache::open(store.schema_cache_path(), cx);
             cx.spawn(async move |this, cx| {
                 cache_open.await;
                 let _ = this.update(cx, |this, cx| {

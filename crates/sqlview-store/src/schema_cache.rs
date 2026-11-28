@@ -1,6 +1,7 @@
 //! Each connection's schema as last loaded, so a tab completes before its
-//! connection is open. Kept in the store's SQLite database, beside the
-//! history; read and written off the UI thread.
+//! connection is open. Kept in a SQLite database of its own (not the
+//! history's: both open at launch, and two first opens of one file race to
+//! set its journal mode); read and written off the UI thread.
 
 use std::path::Path;
 

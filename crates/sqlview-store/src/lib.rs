@@ -106,6 +106,12 @@ impl Store {
     pub fn history_path(&self) -> PathBuf {
         self.folder.join("history.db")
     }
+
+    /// Where the schema cache lives: a database of its own, so opening it and
+    /// the history at the same moment never contend for one file.
+    pub fn schema_cache_path(&self) -> PathBuf {
+        self.folder.join("schema-cache.db")
+    }
 }
 
 #[cfg(test)]
