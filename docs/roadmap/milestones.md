@@ -77,8 +77,8 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 
 ## M3 · Tabs that never lose work 🚧
 
-- `sqlview-store`: tab manifest, per-tab files, the history database
-- Untitled-N tabs, VS Code style; hot exit restores text, cursor and connection
+- ✅ `sqlview-store`: tab manifest, per-tab files, the history database, one copy of sqlview at a time
+- ✅ Untitled-N tabs, VS Code style (⌘T, ⌘W, ⌃Tab); hot exit restores text, cursor and connection, and a restored tab connects only once it's shown
 - Query history per connection
 - ✅ Format on ⇧⌥F, dialect-aware
 - ✅ A transaction indicator when the tab's session has a transaction open
