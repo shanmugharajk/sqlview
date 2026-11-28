@@ -28,7 +28,7 @@ use crate::actions::{
 use crate::connection::{Connection, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::query_tab::{Edited, QueryTab};
-use crate::sidebar::{OpenConnection, OpenRelation, RemoveConnection, Sidebar};
+use crate::sidebar::{OpenConnection, OpenRelation, RemoveConnection, ShowDefinition, Sidebar};
 use crate::welcome::Welcome;
 use crate::{theme, trace};
 
@@ -105,7 +105,7 @@ impl MainWindow {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         finish_setup_after_first_frame(window);
-        let sidebar = cx.new(|_| Sidebar::default());
+        let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         cx.subscribe_in(
             &sidebar,
             window,
@@ -118,6 +118,12 @@ impl MainWindow {
             &sidebar,
             window,
             |this, _, open: &OpenRelation, window, cx| this.open_relation(open, window, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, shown: &ShowDefinition, window, cx| this.show_definition(shown, window, cx),
         )
         .detach();
         cx.subscribe_in(
@@ -343,6 +349,22 @@ impl MainWindow {
         self.connections.retain(|known| known != connection);
         self.show_connections(cx);
         cx.notify();
+    }
+
+    /// Opens a new tab on the connection holding a definition, to read it
+    /// or adapt it.
+    fn show_definition(
+        &mut self,
+        shown: &ShowDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_tab(shown.connection.clone(), window, cx);
+        if let Some(tab) = self.tabs.get(self.active) {
+            let sql = shown.sql.trim_end().to_string();
+            tab.query
+                .update(cx, |query, cx| query.restore_text(&sql, 0, window, cx));
+        }
     }
 
     /// The user picked a table in the sidebar: show its rows in a tab on its

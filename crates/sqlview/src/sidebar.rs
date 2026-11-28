@@ -1,5 +1,6 @@
 //! The sidebar: the saved connections, each expandable, once open, to its
-//! tables and views, and those to their columns.
+//! tables and views (and those to their columns), then its functions,
+//! indexes, triggers and sequences, in groups. A filter narrows it by name.
 //!
 //! It's its own view so it only re-renders when a connection or its own
 //! state changes, not on every keystroke or every batch of rows.
@@ -8,17 +9,22 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::{ConnectionConfig, Relation, RelationKind, Schema};
+use sqlview_driver::{ConnectionConfig, ObjectKind, Relation, RelationKind, Schema};
 
 use crate::connection::{Connection, State};
 
-#[derive(Default)]
 pub struct Sidebar {
+    /// Narrows the tree to names containing its text, in any case.
+    filter: Entity<InputState>,
+    /// The groups (functions, indexes, …) showing their members, as
+    /// "connection key|namespace|group".
+    expanded_groups: HashSet<String>,
     connections: Vec<Entity<Connection>>,
     /// The connections showing their tables, by key.
     expanded_connections: HashSet<String>,
@@ -34,6 +40,12 @@ pub struct OpenConnection(pub Entity<Connection>);
 /// The user chose to remove a saved connection.
 pub struct RemoveConnection(pub Entity<Connection>);
 
+/// The user asked to see how something was defined: its `CREATE` statement.
+pub struct ShowDefinition {
+    pub connection: Entity<Connection>,
+    pub sql: String,
+}
+
 /// The user picked a relation: the indexes of its namespace and of the
 /// relation within it, in the connection's schema.
 pub struct OpenRelation {
@@ -45,8 +57,32 @@ pub struct OpenRelation {
 impl EventEmitter<OpenConnection> for Sidebar {}
 impl EventEmitter<OpenRelation> for Sidebar {}
 impl EventEmitter<RemoveConnection> for Sidebar {}
+impl EventEmitter<ShowDefinition> for Sidebar {}
 
 impl Sidebar {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            filter,
+            expanded_groups: HashSet::new(),
+            connections: Vec::new(),
+            expanded_connections: HashSet::new(),
+            expanded_relations: HashSet::new(),
+            _observing: Vec::new(),
+        }
+    }
+
+    /// The filter's text, lowercased; empty when there's none.
+    fn filter_text(&self, cx: &App) -> String {
+        self.filter.read(cx).value().trim().to_lowercase()
+    }
+
     pub fn set_connections(
         &mut self,
         connections: Vec<Entity<Connection>>,
@@ -104,6 +140,12 @@ impl Render for Sidebar {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(section_heading("Connections".to_string(), cx))
+            .child(
+                div()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .child(Input::new(&self.filter).small()),
+            )
             .child(
                 div()
                     .id("sidebar-list")
@@ -216,9 +258,18 @@ impl Sidebar {
             }
         };
 
+        let filter = self.filter_text(cx);
+        let matches = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
         let mut elements = Vec::new();
         let show_namespace = schema.namespaces.len() > 1;
         for (namespace_index, namespace) in schema.namespaces.iter().enumerate() {
+            let heading_for = |heading: &str| {
+                if show_namespace {
+                    format!("{} · {heading}", namespace.name)
+                } else {
+                    heading.to_string()
+                }
+            };
             for (heading, kinds) in [
                 ("Tables", &[RelationKind::Table][..]),
                 (
@@ -230,20 +281,17 @@ impl Sidebar {
                     .relations
                     .iter()
                     .enumerate()
-                    .filter(|(_, relation)| kinds.contains(&relation.kind))
+                    .filter(|(_, relation)| {
+                        kinds.contains(&relation.kind) && matches(&relation.name)
+                    })
                     .peekable();
                 if relations.peek().is_none() {
                     continue;
                 }
-                let heading = if show_namespace {
-                    format!("{} · {heading}", namespace.name)
-                } else {
-                    heading.to_string()
-                };
                 elements.push(
                     div()
                         .pl(px(12.))
-                        .child(section_heading(heading, cx))
+                        .child(section_heading(heading_for(heading), cx))
                         .into_any_element(),
                 );
                 for (relation_index, relation) in relations {
@@ -265,6 +313,58 @@ impl Sidebar {
                         )
                         .into_any_element(),
                     );
+                }
+            }
+            // The rest, in groups that open on a click (or when filtering).
+            let functions: Vec<Member> = namespace
+                .functions
+                .iter()
+                .filter(|function| matches(&function.name))
+                .map(|function| Member {
+                    name: function.name.clone(),
+                    detail: Some(format!("({})", function.arguments)),
+                    definition: function.definition.clone(),
+                })
+                .collect();
+            let objects_of = |kind: ObjectKind| -> Vec<Member> {
+                namespace
+                    .objects
+                    .iter()
+                    .filter(|object| object.kind == kind && matches(&object.name))
+                    .map(|object| Member {
+                        name: object.name.clone(),
+                        detail: object.table.clone(),
+                        definition: object.definition.clone(),
+                    })
+                    .collect()
+            };
+            for (label, members) in [
+                ("Functions", functions),
+                ("Indexes", objects_of(ObjectKind::Index)),
+                ("Triggers", objects_of(ObjectKind::Trigger)),
+                ("Sequences", objects_of(ObjectKind::Sequence)),
+            ] {
+                if members.is_empty() {
+                    continue;
+                }
+                // Remembered by the connection's key; named on screen by its
+                // place, like tables, so ids stay short and predictable.
+                let group = format!("{connection_key}|{}|{label}", namespace.name);
+                let id = format!("{connection_index}:{:?}:{label}", namespace.name);
+                let open = !filter.is_empty() || self.expanded_groups.contains(&group);
+                elements.push(self.render_group_heading(
+                    &group,
+                    &id,
+                    heading_for(label),
+                    members.len(),
+                    open,
+                    cx,
+                ));
+                if open {
+                    for (index, member) in members.into_iter().enumerate() {
+                        let id = format!("{id}:{index}");
+                        elements.push(self.render_member(id, member, connection, cx));
+                    }
                 }
             }
         }
@@ -293,6 +393,9 @@ impl Sidebar {
             relation.name.clone(),
         );
         let opened = connection.clone();
+        let definition = relation_definition(connection, namespace_name, relation, cx);
+        let sidebar = cx.entity().downgrade();
+        let shown = connection.clone();
         let icon = if relation.kind == RelationKind::Table {
             crate::assets::icon::TABLE
         } else {
@@ -341,6 +444,22 @@ impl Sidebar {
             .child(Icon::default().path(icon).xsmall().text_color(muted))
             .child(div().truncate().child(relation.name.clone()));
 
+        // Right-click for its definition, when the database keeps one.
+        let row = row.context_menu(move |menu, _, _| {
+            let Some(sql) = definition.clone() else {
+                return menu;
+            };
+            let (sidebar, shown) = (sidebar.clone(), shown.clone());
+            menu.item(
+                PopupMenuItem::new("Show Definition").on_click(move |_, _, cx| {
+                    let event = ShowDefinition {
+                        connection: shown.clone(),
+                        sql: sql.clone(),
+                    };
+                    let _ = sidebar.update(cx, |_, cx| cx.emit(event));
+                }),
+            )
+        });
         div().flex().flex_col().child(row).when(expanded, |list| {
             list.children(relation.columns.iter().map(|column| {
                 let is_key = relation.primary_key.contains(&column.name);
@@ -370,6 +489,148 @@ impl Sidebar {
                     )
             }))
         })
+    }
+}
+
+/// A table's or view's `CREATE` statement. Postgres gives a view's query
+/// alone, so it's wrapped in `CREATE VIEW`.
+fn relation_definition(
+    connection: &Entity<Connection>,
+    namespace: &str,
+    relation: &Relation,
+    cx: &App,
+) -> Option<String> {
+    let definition = relation.definition.as_ref()?;
+    if definition.trim_start().to_uppercase().starts_with("CREATE") {
+        return Some(definition.clone());
+    }
+    let dialect = connection.read(cx).config().dialect();
+    let name = dialect.qualified_name(namespace, &relation.name);
+    let kind = if relation.kind == RelationKind::MaterializedView {
+        "MATERIALIZED VIEW"
+    } else {
+        "VIEW"
+    };
+    Some(format!(
+        "CREATE {kind} {name} AS\n{}",
+        definition.trim_start()
+    ))
+}
+
+/// A function, index, trigger or sequence, as a group lists it.
+struct Member {
+    name: String,
+    /// Shown muted after the name: a function's arguments, an index's table.
+    detail: Option<String>,
+    definition: Option<String>,
+}
+
+impl Sidebar {
+    /// A group's heading, which opens or closes it: "INDEXES  12".
+    #[allow(clippy::too_many_arguments)]
+    fn render_group_heading(
+        &self,
+        group: &str,
+        id: &str,
+        label: String,
+        count: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let chevron = if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let toggled = group.to_string();
+        div()
+            .id(SharedString::from(format!("group:{id}")))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mt(px(6.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .py(px(3.))
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded_groups.remove(&toggled) {
+                    this.expanded_groups.insert(toggled.clone());
+                }
+                cx.notify();
+            }))
+            .test_support()
+            .child(Icon::new(chevron).xsmall().text_color(muted))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted.opacity(0.8))
+                    .child(label.to_uppercase()),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(muted.opacity(0.6))
+                    .child(count.to_string()),
+            )
+            .into_any_element()
+    }
+
+    /// One member of a group; clicking it shows its definition.
+    fn render_member(
+        &self,
+        id: String,
+        member: Member,
+        connection: &Entity<Connection>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let shown = connection.clone();
+        let definition = member.definition.clone();
+        div()
+            .id(SharedString::from(format!("member:{id}")))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(34.))
+            .pr(px(8.))
+            .py(px(3.))
+            .rounded(theme.radius)
+            .text_sm()
+            .when(definition.is_some(), |row| {
+                row.cursor_pointer().hover(move |style| style.bg(hover))
+            })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                if let Some(sql) = definition.clone() {
+                    cx.emit(ShowDefinition {
+                        connection: shown.clone(),
+                        sql,
+                    });
+                }
+            }))
+            .test_support()
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(150.))
+                    .truncate()
+                    .child(member.name),
+            )
+            .children(member.detail.map(|detail| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted.opacity(0.75))
+                    .child(detail)
+            }))
+            .into_any_element()
     }
 }
 

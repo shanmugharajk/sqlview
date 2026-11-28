@@ -32,6 +32,9 @@ const SAMPLE_DATABASE: &str = "
         placed_at DATETIME
     );
     CREATE VIEW recent_orders AS SELECT * FROM orders WHERE placed_at > '2026-06-01';
+    CREATE INDEX orders_by_customer ON orders (customer_id);
+    CREATE INDEX orders_by_status ON orders (status, placed_at);
+    CREATE TRIGGER orders_stamp AFTER INSERT ON orders BEGIN SELECT 1; END;
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 60)
     INSERT INTO customers
     SELECT i, 'Customer ' || i, 'customer' || i || '@example.com',
@@ -60,6 +63,15 @@ fn main() {
         screen.click(r#"relation:0:"main"."customers""#);
         screen.click(r#"expand:0:"main"."orders""#);
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
+        // The indexes, in a group that opens; one's definition in a new tab.
+        screen.click(r#"expand:0:"main"."orders""#);
+        screen.click(r#"group:0:"main":Indexes"#);
+        screen.save(&output_dir.join(format!("schema-objects-{theme_name}.png")));
+        screen.click(r#"member:0:"main":Indexes:1"#);
+        screen.save(&output_dir.join(format!("definition-{theme_name}.png")));
+        screen.press("cmd-w");
+        screen.click(r#"group:0:"main":Indexes"#);
+        screen.click(r#"expand:0:"main"."orders""#);
 
         // Real keystrokes: type into the editor, then ⌘↩.
         screen.type_text("SELECT country, count(*) AS customers\nFROM customers\nGROUP BY country\nORDER BY customers DESC;\n\nSELECT nme FROM customers;");
