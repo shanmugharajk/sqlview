@@ -1,7 +1,9 @@
 //! Developer tasks that aren't part of the app itself.
 //!
-//! `cargo xtask icon` renders `assets/brand/icon.svg` into the PNG sizes macOS
-//! wants and packs them into `assets/brand/AppIcon.icns` with `iconutil`.
+//! - `cargo xtask icon` renders `assets/brand/icon.svg` into the PNG sizes
+//!   macOS wants and packs them into `assets/brand/AppIcon.icns` with `iconutil`.
+//! - `cargo xtask bundle` builds the shipping binary and wraps it in
+//!   `target/dist/sqlview.app`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -26,7 +28,8 @@ fn main() -> ExitCode {
     let task = std::env::args().nth(1);
     let result = match task.as_deref() {
         Some("icon") => build_icon(),
-        _ => Err("usage: cargo xtask icon".to_string()),
+        Some("bundle") => build_bundle(),
+        _ => Err("usage: cargo xtask <icon|bundle>".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -61,6 +64,72 @@ fn build_icon() -> Result<(), String> {
     }
     println!("wrote assets/brand/AppIcon.icns and icon-512.png");
     Ok(())
+}
+
+fn build_bundle() -> Result<(), String> {
+    let root = workspace_root();
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "--profile", "dist", "--package", "sqlview"])
+        .current_dir(&root)
+        .status()
+        .map_err(|e| format!("running cargo: {e}"))?;
+    if !status.success() {
+        return Err("building sqlview failed".to_string());
+    }
+
+    let app = root.join("target/dist/sqlview.app");
+    let contents = app.join("Contents");
+    if app.exists() {
+        std::fs::remove_dir_all(&app).map_err(|e| format!("removing old bundle: {e}"))?;
+    }
+    for dir in ["MacOS", "Resources"] {
+        std::fs::create_dir_all(contents.join(dir)).map_err(|e| e.to_string())?;
+    }
+    copy(&root.join("target/dist/sqlview"), &contents.join("MacOS/sqlview"))?;
+    copy(&root.join("assets/brand/AppIcon.icns"), &contents.join("Resources/AppIcon.icns"))?;
+    std::fs::write(contents.join("Info.plist"), info_plist()).map_err(|e| e.to_string())?;
+
+    println!("wrote target/dist/sqlview.app");
+    Ok(())
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
+}
+
+fn info_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>sqlview</string>
+    <key>CFBundleDisplayName</key>
+    <string>sqlview</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.sqlview.app</string>
+    <key>CFBundleExecutable</key>
+    <string>sqlview</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{version}</string>
+    <key>CFBundleVersion</key>
+    <string>{version}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+"#,
+        version = env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn render_png(tree: &usvg::Tree, size: u32, path: &Path) -> Result<(), String> {
