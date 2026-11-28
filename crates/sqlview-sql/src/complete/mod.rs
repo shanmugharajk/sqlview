@@ -120,6 +120,15 @@ fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> 
         statement: &text[statement.clone()],
     };
     let mut suggestions = completer.candidates();
+    // Typing a quoted name (`"or|`): a name, never a keyword or function.
+    if text[statement.start + scope.prefix_start..].starts_with('"') {
+        suggestions.retain(|suggestion| {
+            !matches!(
+                suggestion.kind,
+                SuggestionKind::Keyword | SuggestionKind::Expected | SuggestionKind::Function
+            )
+        });
+    }
     rank(&mut suggestions, &scope.prefix);
     suggestions.truncate(MAX_SUGGESTIONS);
     Completions {
@@ -228,6 +237,11 @@ impl<'a> Completer<'a> {
             Some(Next::TargetColumns { listed }) => self.target_columns(&listed),
             Some(Next::Types) => self.types(),
             Some(Next::Windows) => self.windows(),
+            Some(Next::Values) => [
+                self.expected_keywords(&["DEFAULT", "NULL"]),
+                self.functions(),
+            ]
+            .concat(),
         }
     }
 
@@ -239,7 +253,11 @@ impl<'a> Completer<'a> {
             Context::Table => self.tables(),
             // Retyping the table of a join that already has its alias or `ON`:
             // just the table.
-            Context::JoinedTable if self.join_already_written() => self.tables_linked_first(),
+            Context::JoinedTable
+                if self.join_already_written() || self.joins_without_condition() =>
+            {
+                self.tables_linked_first()
+            }
             Context::JoinedTable => [self.join_clauses(), self.tables_linked_first()].concat(),
             // Right after a table people often type an alias; offer the next
             // clause only once two letters make the intent clear.

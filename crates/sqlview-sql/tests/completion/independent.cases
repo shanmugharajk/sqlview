@@ -123,19 +123,14 @@ first: employees
 ALTER TABLE employees DROP COLUMN |
 first: id
 has: salary
-gap: open, from the independent review
 ALTER TABLE employees RENAME COLUMN sal|
 first: salary
-gap: open, from the independent review
 COPY emp|
 first: employees
-gap: open, from the independent review
 VACUUM ANALYZE ta|
 first: tasks
-gap: open, from the independent review
 GRANT SELECT ON |
 has: employees
-gap: open, from the independent review
 UPDATE tasks t SET state = 'done' FROM |
 has: projects
 DELETE FROM tasks t USING |
@@ -220,7 +215,6 @@ gap: open, from the independent review
 SELECT * FROM projects p CROSS JOIN |
 has: employees
 not: employees e ON e.id = p.owner_id
-gap: open, from the independent review
 select * from tasks t join |
 first: projects p on p.id = t.project_id
 SELECT * FROM tasks t WHERE EXISTS (SELECT 1 FROM billing.invoices i JOIN |
@@ -358,7 +352,6 @@ SELECT ord| FROM tasks
 first: order
 SELECT * FROM tasks WHERE "or|
 first: order
-gap: open, from the independent review
 SELECT * FROM tasks ORDER BY due_on |
 has: DESC
 has: ASC
@@ -424,7 +417,6 @@ SELECT cast(amount AS |) FROM billing.invoices
 has: numeric
 has: text
 not: amount
-gap: open, from the independent review
 SELECT amount::nu| FROM billing.invoices
 first: numeric
 SELECT coun| FROM tasks
@@ -472,7 +464,6 @@ has: SELECT
 INSERT INTO tags (label) VALUES (|
 has: DEFAULT
 not: label
-gap: open, from the independent review
 INSERT INTO tasks (title) VALUES ('x') |
 has: RETURNING
 has: ON CONFLICT
@@ -492,7 +483,6 @@ first: id
 has: label
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (label) DO UPDATE SET label = EXCLUDED.|
 exactly: id, label
-gap: open, from the independent review
 INSERT INTO billing.payments (invoice_id, amount) SELECT i.| FROM billing.invoices i
 first: id
 has: amount
@@ -726,7 +716,6 @@ SELECT * FROM employees LIMIT 10 OFFSET 2|
 none
 SELECT * FROM employees WHERE id = $1|
 none
-gap: open, from the independent review
 SELECT full_name AS |
 none
 SELECT full_name AS na| FROM employees

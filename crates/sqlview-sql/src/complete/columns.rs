@@ -124,6 +124,13 @@ impl<'a> Completer<'a> {
             .collect()
     }
 
+    /// Whether the statement uses `word` as a word anywhere.
+    fn statement_mentions(&self, word: &str) -> bool {
+        self.statement
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|candidate| candidate.eq_ignore_ascii_case(word))
+    }
+
     /// Whether the subquery in `group` refers to the enclosing query: it
     /// follows `EXISTS` or `LATERAL`, or names an outer table already.
     fn is_correlated(&self, group: &Range<usize>, outer: &[&Source]) -> bool {
@@ -192,6 +199,10 @@ impl<'a> Completer<'a> {
 
     /// After `qualifier.`: that alias's or table's columns, or that schema's tables.
     pub(super) fn members(&self, qualifier: &str) -> Vec<Suggestion> {
+        // `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the row that wasn't inserted.
+        if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.statement_mentions("CONFLICT") {
+            return self.target_columns(&[]);
+        }
         let source = self.scope.sources.iter().find(|source| {
             source
                 .reference_name()

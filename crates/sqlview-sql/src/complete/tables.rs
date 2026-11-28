@@ -47,6 +47,20 @@ impl Completer<'_> {
             })
     }
 
+    /// Whether the join being written takes no condition: `CROSS JOIN`, `NATURAL JOIN`.
+    pub(super) fn joins_without_condition(&self) -> bool {
+        let before = self.statement[..self.scope.prefix_start].trim_end();
+        let before_join = before
+            .get(..before.len().saturating_sub(4))
+            .unwrap_or_default()
+            .trim_end();
+        let word_before = before_join
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        word_before.eq_ignore_ascii_case("CROSS") || word_before.eq_ignore_ascii_case("NATURAL")
+    }
+
     /// Whether the word being typed after `JOIN` is already followed by an
     /// alias or `ON`: `JOIN pro|jects p ON …`.
     pub(super) fn join_already_written(&self) -> bool {

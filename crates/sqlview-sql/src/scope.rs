@@ -564,10 +564,21 @@ impl<'a> Reader<'a> {
         } else if self.is_word(index, "USING") {
             self.is_word(0, "DELETE") && self.kind(index + 1) != Some(TokenKind::OpenParen)
         } else if self.is_word(index, "ON") {
-            self.names_indexed_table(index)
+            self.names_indexed_table(index) || self.names_granted_table(index)
+        } else if self.is_word(index, "TABLE") {
+            previous_is("ALTER") || previous_is("LOCK")
+        } else if self.is_any_word(index, MAINTENANCE) {
+            // `VACUUM [FULL] [ANALYZE] t`: the last of the leading words.
+            self.is_any_word(0, &["VACUUM", "ANALYZE"]) && !self.is_any_word(index + 1, MAINTENANCE)
         } else {
-            self.is_any_word(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES"])
+            self.is_any_word(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES", "COPY"])
         }
+    }
+
+    /// Whether the `ON` at `index` names what a `GRANT` or `REVOKE` is about.
+    fn names_granted_table(&self, index: usize) -> bool {
+        self.is_any_word(0, &["GRANT", "REVOKE"])
+            && !(0..index).any(|before| self.is_word(before, "ON"))
     }
 
     /// Whether the `ON` at `index` names the table of a `CREATE INDEX` or
@@ -677,9 +688,6 @@ impl<'a> Reader<'a> {
                 Some(qualifier) => Context::Member { qualifier },
                 None => Context::Nothing,
             };
-        }
-        if self.is_word(previous, "AS") {
-            return Context::Nothing; // Naming an alias: nothing to suggest.
         }
         if self.is_word(previous, "JOIN") {
             return Context::JoinedTable;
@@ -861,12 +869,16 @@ fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usi
     }
 }
 
-/// Whether the cursor sits right after a number, where nothing should pop up.
+/// Whether the cursor sits right after a number or a parameter (`$1`),
+/// where nothing should pop up.
 fn ends_a_number(tokens: &[Token], cursor: usize) -> bool {
-    tokens
-        .iter()
-        .any(|token| token.kind == TokenKind::Number && token.range.end == cursor)
+    tokens.iter().any(|token| {
+        matches!(token.kind, TokenKind::Number | TokenKind::Parameter) && token.range.end == cursor
+    })
 }
+
+/// The words that can lead a `VACUUM` or `ANALYZE` before its table.
+const MAINTENANCE: &[&str] = &["VACUUM", "ANALYZE", "FULL", "FREEZE", "VERBOSE"];
 
 /// Whether the cursor sits inside a string, a quoted name or a comment. The
 /// end of a line comment, or of a quote that was never closed, still counts.

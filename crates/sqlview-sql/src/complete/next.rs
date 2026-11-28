@@ -29,6 +29,8 @@ pub(super) enum Next {
     Types,
     /// A window named in the statement's `WINDOW` clause: `OVER |`.
     Windows,
+    /// A value in a `VALUES` row: `DEFAULT`, `NULL` or a function, not a column.
+    Values,
 }
 
 /// The clause a column is being written in, which changes how columns rank.
@@ -298,6 +300,9 @@ impl<'a> Before<'a> {
                 Next::TargetColumns { listed: Vec::new() }
             }
             "AS" if self.in_cast() => Next::Types,
+            "AS" if self.statement_is("CREATE") => Next::Only(&["SELECT", "WITH", "VALUES"]),
+            // Naming an alias.
+            "AS" => Next::Nothing,
             "ASC" | "DESC" => Next::Only(AFTER_DIRECTION),
             _ => return None,
         };
@@ -341,7 +346,7 @@ impl<'a> Before<'a> {
             return Some(Next::Only(STATEMENTS));
         }
         if opener_is("VALUES") || self.continues_values(open) {
-            return Some(Next::First(&["DEFAULT", "NULL"]));
+            return Some(Next::Values);
         }
         if opener_is("CONFLICT") || self.is_insert_column_list(open) {
             return Some(Next::TargetColumns {
