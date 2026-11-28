@@ -1,0 +1,380 @@
+use super::joins::unique_alias;
+use super::*;
+use crate::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind};
+
+fn relation(
+    name: &str,
+    columns: &[&str],
+    primary_key: &[&str],
+    foreign_keys: Vec<ForeignKey>,
+) -> Relation {
+    Relation {
+        name: name.into(),
+        kind: RelationKind::Table,
+        columns: columns
+            .iter()
+            .map(|column| ColumnInfo {
+                name: column.to_string(),
+                type_name: "integer".into(),
+                nullable: true,
+            })
+            .collect(),
+        primary_key: primary_key
+            .iter()
+            .map(|column| column.to_string())
+            .collect(),
+        foreign_keys,
+        definition: None,
+    }
+}
+
+fn key(columns: &[&str], namespace: &str, table: &str, referenced: &[&str]) -> ForeignKey {
+    ForeignKey {
+        columns: columns.iter().map(|column| column.to_string()).collect(),
+        referenced_namespace: namespace.into(),
+        referenced_relation: table.into(),
+        referenced_columns: referenced.iter().map(|column| column.to_string()).collect(),
+    }
+}
+
+/// A small shop: customers ← orders ← order_lines ← line_notes (composite key).
+fn shop() -> Schema {
+    Schema {
+        namespaces: vec![
+            Namespace {
+                name: "public".into(),
+                relations: vec![relation(
+                    "customers",
+                    &["id", "name", "created_at"],
+                    &["id"],
+                    vec![],
+                )],
+            },
+            Namespace {
+                name: "sales".into(),
+                relations: vec![
+                    relation(
+                        "orders",
+                        &["id", "customer_id", "status", "created_at"],
+                        &["id"],
+                        vec![key(&["customer_id"], "public", "customers", &["id"])],
+                    ),
+                    relation(
+                        "order_lines",
+                        &["order_id", "line_no", "quantity"],
+                        &["order_id", "line_no"],
+                        vec![key(&["order_id"], "sales", "orders", &[])],
+                    ),
+                    relation(
+                        "line_notes",
+                        &["order_id", "line_no", "note"],
+                        &[],
+                        vec![key(
+                            &["order_id", "line_no"],
+                            "sales",
+                            "order_lines",
+                            &["order_id", "line_no"],
+                        )],
+                    ),
+                ],
+            },
+        ],
+    }
+}
+
+/// The labels suggested at the `|`.
+fn labels(sql: &str) -> Vec<String> {
+    let cursor = sql.find('|').expect("a | marks the cursor");
+    let text = sql.replacen('|', "", 1);
+    complete(&text, cursor, &shop(), Dialect::Postgres)
+        .suggestions
+        .into_iter()
+        .map(|suggestion| suggestion.label)
+        .collect()
+}
+
+#[test]
+fn an_alias_lists_exactly_its_tables_columns() {
+    assert_eq!(
+        labels("SELECT o.| FROM sales.orders o JOIN customers c ON true"),
+        ["id", "customer_id", "status", "created_at"],
+        "in the table's own order"
+    );
+    assert_eq!(
+        labels("SELECT c.na| FROM sales.orders o, customers c"),
+        ["name"]
+    );
+}
+
+#[test]
+fn shared_column_names_are_offered_qualified() {
+    let suggestions =
+        labels("SELECT | FROM sales.orders o JOIN customers c ON c.id = o.customer_id");
+    assert!(suggestions.contains(&"o.id".to_string()));
+    assert!(suggestions.contains(&"c.id".to_string()));
+    assert!(
+        suggestions.contains(&"status".to_string()),
+        "unique names stay short"
+    );
+    assert!(!suggestions.contains(&"id".to_string()));
+}
+
+#[test]
+fn after_join_offers_whole_clauses_from_foreign_keys_both_ways() {
+    let suggestions = labels("SELECT * FROM sales.orders o JOIN |");
+    assert_eq!(
+        suggestions[0], "customers c ON c.id = o.customer_id",
+        "{suggestions:?}"
+    );
+    assert!(
+        suggestions.contains(&"sales.order_lines ol ON ol.order_id = o.id".to_string()),
+        "{suggestions:?}"
+    );
+}
+
+#[test]
+fn after_on_offers_the_foreign_key_condition_first() {
+    let suggestions = labels("SELECT * FROM customers c JOIN sales.orders o ON |");
+    assert_eq!(suggestions[0], "o.customer_id = c.id");
+}
+
+#[test]
+fn composite_foreign_keys_join_on_every_column() {
+    let suggestions = labels("SELECT * FROM sales.order_lines l JOIN sales.line_notes n ON |");
+    assert_eq!(
+        suggestions[0],
+        "n.order_id = l.order_id AND n.line_no = l.line_no"
+    );
+}
+
+#[test]
+fn on_joins_the_table_at_the_cursor_not_the_last_one() {
+    let suggestions = labels(
+        "SELECT * FROM customers c JOIN sales.orders o ON | JOIN sales.order_lines l ON l.order_id = o.id",
+    );
+    assert_eq!(suggestions[0], "o.customer_id = c.id");
+    let in_subquery = labels("SELECT (SELECT 1 FROM customers c JOIN sales.orders o ON |) FROM x");
+    assert_eq!(in_subquery[0], "o.customer_id = c.id");
+}
+
+#[test]
+fn the_table_being_typed_is_not_a_taken_alias() {
+    let suggestions = labels("SELECT * FROM sales.orders o JOIN c|");
+    assert_eq!(
+        suggestions[0], "customers c ON c.id = o.customer_id",
+        "{suggestions:?}"
+    );
+}
+
+#[test]
+fn aliases_are_never_keywords() {
+    assert_eq!(unique_alias("order_refunds", &[], Dialect::Postgres), "or2");
+    assert_eq!(
+        unique_alias("account_settings", &[], Dialect::Postgres),
+        "as2"
+    );
+    assert_eq!(unique_alias("2fa_codes", &[], Dialect::Postgres), "t");
+    assert_eq!(unique_alias("UserAccounts", &[], Dialect::Postgres), "ua");
+    assert_eq!(unique_alias("HTTPLog", &[], Dialect::Postgres), "h");
+}
+
+#[test]
+fn names_are_quoted_only_when_sql_needs_it() {
+    let schema = Schema::default();
+    let scope = analyze("", 0, Dialect::Postgres);
+    let postgres = Completer {
+        schema: &schema,
+        dialect: Dialect::Postgres,
+        scope: &scope,
+        statement: "",
+    };
+    let sqlite = Completer {
+        schema: &schema,
+        dialect: Dialect::Sqlite,
+        scope: &scope,
+        statement: "",
+    };
+    assert_eq!(postgres.identifier("type"), "type", "not reserved");
+    assert_eq!(postgres.identifier("order"), "\"order\"");
+    assert_eq!(
+        postgres.identifier("UserAccounts"),
+        "\"UserAccounts\"",
+        "Postgres folds case"
+    );
+    assert_eq!(sqlite.identifier("TrackId"), "TrackId", "SQLite doesn't");
+    assert_eq!(sqlite.identifier("my table"), "\"my table\"");
+}
+
+#[test]
+fn accepting_mid_word_replaces_the_whole_word() {
+    let text = "SELECT cuomer_id FROM sales.orders";
+    let completions = complete(text, "SELECT cu".len(), &shop(), Dialect::Postgres);
+    assert_eq!(
+        completions.replace,
+        "SELECT ".len().."SELECT cuomer_id".len()
+    );
+}
+
+#[test]
+fn star_expands_in_ctes_and_subqueries() {
+    let cte = labels("WITH recent AS (SELECT * FROM sales.orders) SELECT r.| FROM recent r");
+    assert_eq!(cte, ["id", "customer_id", "status", "created_at"]);
+    let qualified =
+        labels("WITH recent AS (SELECT o.* FROM sales.orders o) SELECT r.| FROM recent r");
+    assert_eq!(qualified, ["id", "customer_id", "status", "created_at"]);
+    let derived = labels("SELECT d.| FROM (SELECT * FROM customers) d");
+    assert_eq!(derived, ["id", "name", "created_at"]);
+    let chained =
+        labels("WITH a AS (SELECT * FROM customers), b AS (SELECT * FROM a) SELECT b.| FROM b");
+    assert_eq!(chained, ["id", "name", "created_at"]);
+}
+
+#[test]
+fn inner_queries_dont_see_outer_tables() {
+    let suggestions = labels("WITH b AS (SELECT | FROM sales.orders) SELECT 1 FROM customers c");
+    assert!(suggestions.contains(&"status".to_string()));
+    assert!(
+        !suggestions.contains(&"name".to_string()),
+        "{suggestions:?}"
+    );
+}
+
+#[test]
+fn stays_quiet_where_a_menu_would_get_in_the_way() {
+    assert!(
+        labels("SELECT * FROM customers LIMIT 1|").is_empty(),
+        "after a number"
+    );
+    assert!(
+        labels("SELECT count(*) AS to|").is_empty(),
+        "naming an alias"
+    );
+    assert!(
+        labels("SELECT * FROM customers o|").is_empty(),
+        "typing an alias"
+    );
+    assert!(
+        labels(r#"SELECT * FROM "Us|"#).is_empty(),
+        "inside an open quote"
+    );
+}
+
+#[test]
+fn offers_the_next_clause() {
+    assert!(
+        labels("SELECT * FROM customers c JOIN sales.orders o ON o.customer_id = c.id jo|")
+            .contains(&"join".to_string())
+    );
+    assert_eq!(
+        labels("SELECT * FROM customers WHERE id IN (sel|")[0],
+        "select"
+    );
+    assert!(labels("UPDATE sales.orders o se|").contains(&"set".to_string()));
+}
+
+#[test]
+fn keywords_never_become_tables() {
+    let sql = "SELECT * FROM customers c WHERE c.id IS DISTINCT FROM c.id AND ";
+    let aliases: Vec<String> = complete(sql, sql.len(), &shop(), Dialect::Postgres)
+        .suggestions
+        .into_iter()
+        .filter(|suggestion| suggestion.kind == SuggestionKind::Alias)
+        .map(|suggestion| suggestion.label)
+        .collect();
+    assert_eq!(aliases, ["c"], "only the real alias");
+}
+
+#[test]
+fn delete_using_and_lateral_name_tables() {
+    assert!(
+        labels("DELETE FROM sales.orders o USING customers c WHERE c.|")
+            .contains(&"name".to_string())
+    );
+    assert_eq!(
+        labels("SELECT * FROM customers c, LATERAL (SELECT 1 AS n) l WHERE l.|"),
+        ["n"]
+    );
+}
+
+#[test]
+fn keyword_case_follows_the_statement() {
+    assert!(labels("select * from customers where |").contains(&"and".to_string()));
+}
+
+#[test]
+fn join_aliases_never_clash() {
+    let suggestions = labels("SELECT * FROM sales.orders c JOIN |");
+    assert!(
+        suggestions[0].starts_with("customers c2 ON c2.id = c.customer_id"),
+        "{suggestions:?}"
+    );
+}
+
+#[test]
+fn tables_from_other_schemas_are_qualified() {
+    let cursor = "SELECT * FROM ord".len();
+    let completions = complete("SELECT * FROM ord", cursor, &shop(), Dialect::Postgres);
+    let first = &completions.suggestions[0];
+    assert_eq!(first.label, "orders");
+    assert_eq!(first.insert, "sales.orders");
+    assert_eq!(completions.replace, "SELECT * FROM ".len()..cursor);
+}
+
+#[test]
+fn a_schema_lists_its_tables() {
+    assert_eq!(
+        labels("SELECT * FROM sales.|"),
+        ["orders", "order_lines", "line_notes"]
+    );
+}
+
+#[test]
+fn cte_columns_are_known() {
+    let suggestions = labels(
+        "WITH recent AS (SELECT o.id, o.status AS state FROM sales.orders o) SELECT r.| FROM recent r",
+    );
+    assert_eq!(suggestions, ["id", "state"]);
+    let expanded = labels(
+        "WITH everything AS (SELECT customers.* FROM customers) SELECT e.| FROM everything e",
+    );
+    assert_eq!(expanded, ["id", "name", "created_at"]);
+}
+
+#[test]
+fn fuzzy_typing_finds_tables() {
+    assert_eq!(labels("SELECT * FROM ordln|")[0], "order_lines");
+}
+
+#[test]
+fn keywords_follow_the_case_being_typed() {
+    assert_eq!(labels("sel|")[0], "select");
+    assert_eq!(labels("SEL|")[0], "SELECT");
+}
+
+#[test]
+fn nothing_inside_a_comment_after_a_statement() {
+    assert!(labels("SELECT 1;\n-- comm|ent").is_empty());
+}
+
+#[test]
+fn nothing_inside_strings() {
+    assert!(labels("SELECT * FROM customers WHERE name = 'ab|'").is_empty());
+}
+
+#[test]
+fn a_cursor_above_the_first_statement_is_safe() {
+    assert!(
+        labels("-- my no|te\nSELECT 1").is_empty(),
+        "nothing inside a comment"
+    );
+    assert_eq!(
+        labels("  |  SELECT 1")[0],
+        "SELECT",
+        "a statement can start here"
+    );
+}
+
+#[test]
+fn a_new_statement_starts_after_a_semicolon() {
+    assert_eq!(labels("SELECT 1;\nsel|")[0], "select");
+}
