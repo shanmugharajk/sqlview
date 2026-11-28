@@ -231,11 +231,12 @@ impl Connection {
                         crate::schema_cache::save(this.saved.key(), schema.clone(), cx);
                         this.schema = Some(schema);
                     }
-                    Err(error) if this.state != State::Connecting => {
+                    // Only an open connection's error is about reading the
+                    // tables; otherwise connecting failed, and says so itself.
+                    Err(error) if this.state == State::Open => {
                         this.state =
                             State::Failed(format!("Couldn't read the tables: {}", error.message));
                     }
-                    // Connecting failed: that error says it better.
                     Err(_) => {}
                 }
                 cx.notify();

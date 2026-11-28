@@ -374,7 +374,9 @@ impl QueryTab {
         if self.session.is_none() {
             let may_connect = {
                 let connection = self.connection.read(cx);
-                *connection.state() == State::Open || connection.opens_without_asking()
+                // Opening it, or already open, is the user's say-so.
+                matches!(connection.state(), State::Open | State::Connecting)
+                    || connection.opens_without_asking()
             };
             if !may_connect {
                 self.awaiting_connection = Some(PendingRun { sql, editor_start });
