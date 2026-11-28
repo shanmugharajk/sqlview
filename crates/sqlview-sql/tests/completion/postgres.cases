@@ -260,3 +260,30 @@ has: order_total()
 has: orders
 SELECT * FROM sales.orders o WHERE sales.order_total(o.id) > 0 AND order_t|
 first: order_total()
+
+== Found by the code review
+# A script's table with a short name, and columns with commas in a default and a comment.
+CREATE TABLE e (aa int, bb int);\nSELECT | FROM e
+first: aa
+CREATE TABLE notes (aa text DEFAULT 'x,y', bb int, -- c, d\ncc int);\nSELECT n.| FROM notes n
+exactly: aa, bb, cc
+# A blank line inside a string doesn't end the statement.
+SELECT * FROM sales.orders WHERE status = 'a\n\nDelete me' AND |
+first: id
+# Nor does a `;` inside a comment.
+SELECT * FROM sales.orders WHERE -- a; b\n|
+first: id
+# Postgres's E'…' strings close like any other.
+SELECT * FROM sales.orders o WHERE o.status = E'abc' |
+has: AND
+# Every named window.
+SELECT rank() OVER | FROM customers WINDOW w1 AS (ORDER BY id), w2 AS (ORDER BY name)
+has: w1
+has: w2
+# `s.` inside `sales.` doesn't make the subquery correlated.
+SELECT * FROM customers s WHERE id IN (SELECT | FROM sales.orders)
+not: s.id
+# A keyword after a table isn't its alias.
+INSERT INTO sales.orders DEFAULT VALUES RETURNING |
+first: id
+not: DEFAULT

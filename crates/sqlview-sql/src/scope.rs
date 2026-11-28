@@ -1091,6 +1091,15 @@ pub(crate) fn unquote(text: &str) -> String {
     }
 }
 
+/// A name as SQL means it: a quoted one without its quotes, a word as written.
+pub(crate) fn unquote_if_quoted(text: &str, kind: TokenKind) -> String {
+    if kind == TokenKind::QuotedIdentifier {
+        unquote(text)
+    } else {
+        text.to_string()
+    }
+}
+
 /// The text of a closed `'…'` string literal, with `''` back to `'`.
 /// `None` for anything else, including a string still being typed.
 pub(crate) fn string_value(text: &str) -> Option<String> {
