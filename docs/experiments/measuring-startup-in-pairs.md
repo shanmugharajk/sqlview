@@ -40,7 +40,25 @@ Restoring a tab still reads more noisily (33.6 vs 39.5 ms): it draws a full work
 
 Trace marks around sqlview's own window setup (building the sidebar, tabs and welcome screen) put it at **0.14 ms**. Everything else in building the window is GPUI and AppKit: about 47 ms creating the native window and its Metal renderer before our code runs, about 12 ms of GPUI's first layout after it, then 15 to 20 ms until the first frame is on screen. The empty-window floor does the native part too, so the 25 ms difference is what GPUI does on top. An earlier profile ([how fast can a Mac window open](how-fast-can-a-mac-window-open.md)) found two candidates there: about 15 ms of macOS answering GPUI's window-tabbing question, and about 9 ms of a keyboard-layout lookup that could wait until after the first frame.
 
+## Trying to win it back
+
+We profiled five launches (Time Profiler, main thread, symbols from the release build) to see what GPUI does that the empty window doesn't. Per launch:
+
+| Where | Time | The empty window pays it too? |
+|---|---|---|
+| Creating the `NSWindow` (title bar, its buttons, full-screen behaviour) | ~25 ms | Yes: it uses the same window style |
+| Reading the keyboard layout, twice | ~7 ms | No |
+| Finding the GPU | ~4 ms | Yes |
+| Drawing the first glyphs | ~3 ms | No (it draws no text) |
+
+Two corrections to what we believed:
+
+- **The ~15 ms we'd put down to window tabbing isn't that.** GPUI already turns tabbing off; the expensive part of creating the window is macOS working out its title bar and full-screen behaviour, and the empty window pays the same.
+- **The keyboard layout is read while GPUI itself starts up**, once building the platform and once building the app, before any of our code runs. Making it wait until after the first frame needs changes in GPUI's core crate, not just its macOS one.
+
+So the gap is GPUI's own startup, spread thin, and the biggest named piece (~7 ms) would take a patched copy of GPUI's core. That would bring us to about 18 ms, just inside the budget, for the cost of maintaining a fork of a large, fast-moving crate. We stopped there: that trade is a decision to make deliberately, not a side effect of an experiment.
+
 ## What's left
 
-- Bring startup back under 20 ms. Our own code is already a fraction of a millisecond, so this means changing GPUI's window creation: skip the window-tabbing call, and move the keyboard-layout lookup after the first frame. That takes a patched copy of GPUI's macOS crate (it's Apache-licensed), which is a maintenance cost to decide on deliberately.
+- Bring startup back under 20 ms. Our own code is a fraction of a millisecond; the clearest win (~7 ms, reading the keyboard layout after the first frame) needs a patched copy of GPUI's core crate. Proposing the change upstream to GPUI would win it without a fork.
 - Restoring a tab is about 10 ms more than starting empty, and noisier; drawing the editor and its font is the place to look.
