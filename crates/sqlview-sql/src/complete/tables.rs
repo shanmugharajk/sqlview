@@ -1,6 +1,6 @@
 //! Tables, views, CTEs and schemas, after `FROM`, `JOIN`, `UPDATE` and the like.
 
-use super::{Completer, Suggestion, SuggestionKind};
+use super::{Completer, Names, Suggestion, SuggestionKind};
 use crate::schema::{Relation, RelationKind};
 
 impl Completer<'_> {
@@ -23,8 +23,9 @@ impl Completer<'_> {
         }
         let mut tables = self.tables();
         tables.sort_by_cached_key(|suggestion| {
-            first_link
-                .get(&(suggestion.detail.as_str(), suggestion.label.as_str()))
+            suggestion
+                .namespace()
+                .and_then(|namespace| first_link.get(&(namespace, suggestion.label.as_str())))
                 .copied()
                 .unwrap_or(usize::MAX)
         });
@@ -41,7 +42,11 @@ impl Completer<'_> {
                 _ => false,
             })
             .filter(|suggestion| {
-                namespace.is_none_or(|namespace| suggestion.detail.eq_ignore_ascii_case(namespace))
+                namespace.is_none_or(|wanted| {
+                    suggestion
+                        .namespace()
+                        .is_some_and(|namespace| namespace.eq_ignore_ascii_case(wanted))
+                })
             })
             .map(|suggestion| match namespace {
                 // `ON archive.|` already says where: write the bare name.
@@ -110,6 +115,7 @@ impl Completer<'_> {
                 insert: self.identifier(&cte.name),
                 kind: SuggestionKind::Table,
                 detail: "CTE".into(),
+                names: Names::Cte,
             })
             .collect();
         suggestions.extend(self.schema.relations().map(|(namespace, relation)| {
@@ -127,6 +133,9 @@ impl Completer<'_> {
                 insert,
                 kind: relation_kind(relation),
                 detail: namespace.to_string(),
+                names: Names::Table {
+                    namespace: namespace.to_string(),
+                },
             }
         }));
         // Tables the script created, and (once typing shows it) the database's built-in ones.
@@ -156,6 +165,13 @@ impl Completer<'_> {
                     relation_kind(relation)
                 },
                 detail: namespace.clone(),
+                names: if function {
+                    Names::Nothing
+                } else {
+                    Names::Table {
+                        namespace: namespace.clone(),
+                    }
+                },
             })
         }));
         suggestions.extend(
@@ -168,15 +184,14 @@ impl Completer<'_> {
                     insert: self.identifier(&namespace.name),
                     kind: SuggestionKind::Schema,
                     detail: "schema".into(),
+                    names: Names::Nothing,
                 }),
         );
         // Tables on the search path before the same names elsewhere.
         suggestions.sort_by_key(|suggestion| {
-            matches!(
-                suggestion.kind,
-                SuggestionKind::Table | SuggestionKind::View
-            ) && suggestion.detail != default
-                && suggestion.detail != "CTE"
+            suggestion
+                .namespace()
+                .is_some_and(|namespace| namespace != default)
         });
         suggestions
     }

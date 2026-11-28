@@ -9,7 +9,9 @@
 //! quoted where no string has been started yet.
 
 use super::rank::rank;
-use super::{Completer, Completions, Statement, Suggestion, SuggestionKind, extra_relations};
+use super::{
+    Completer, Completions, Names, Statement, Suggestion, SuggestionKind, extra_relations,
+};
 use crate::schema::Schema;
 use crate::scope::is_closed;
 use crate::tokens::Tokens;
@@ -87,6 +89,7 @@ pub(super) fn inside_string(
             insert: value.replace('\'', "''"),
             kind: SuggestionKind::Value,
             detail: type_name.to_lowercase(),
+            names: Names::Nothing,
         })
         .collect();
     rank(&mut suggestions, &text[content_start..cursor], |_| false);
@@ -113,6 +116,7 @@ impl<'a> Completer<'a> {
                 insert: format!("'{}'", value.replace('\'', "''")),
                 kind: SuggestionKind::Value,
                 detail: type_name.to_lowercase(),
+                names: Names::Nothing,
             })
             .collect()
     }

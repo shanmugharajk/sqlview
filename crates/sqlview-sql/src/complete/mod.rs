@@ -39,6 +39,44 @@ pub struct Suggestion {
     pub kind: SuggestionKind,
     /// A short note shown beside the label: a column's type, a table's schema.
     pub detail: String,
+    /// What it names, for ordering suggestions without reading their labels.
+    names: Names,
+}
+
+/// What a suggestion names, when ordering it needs to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Names {
+    /// A column, by its own name (`status`, whatever qualifies it in the label).
+    Column(String),
+    /// A table or view in this namespace.
+    Table {
+        namespace: String,
+    },
+    /// A CTE of the statement.
+    Cte,
+    Nothing,
+}
+
+impl Suggestion {
+    /// The column it names, if it names one.
+    fn column(&self) -> Option<&str> {
+        match &self.names {
+            Names::Column(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The namespace of the table or view it names, if it names one.
+    fn namespace(&self) -> Option<&str> {
+        match &self.names {
+            Names::Table { namespace } => Some(namespace),
+            _ => None,
+        }
+    }
+
+    fn is_cte(&self) -> bool {
+        self.names == Names::Cte
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

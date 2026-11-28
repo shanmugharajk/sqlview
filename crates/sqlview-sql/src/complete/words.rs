@@ -1,6 +1,6 @@
 //! Keywords, functions, and writing names the way SQL needs them.
 
-use super::{Completer, Suggestion, SuggestionKind};
+use super::{Completer, Names, Suggestion, SuggestionKind};
 use crate::Dialect;
 use crate::schema::Function;
 
@@ -20,6 +20,7 @@ impl Completer<'_> {
                     insert: text,
                     kind: SuggestionKind::Keyword,
                     detail: String::new(),
+                    names: Names::Nothing,
                 }
             })
             .collect()
@@ -46,6 +47,7 @@ impl Completer<'_> {
                     insert: text,
                     kind: SuggestionKind::Expected,
                     detail: String::new(),
+                    names: Names::Nothing,
                 }
             })
             .collect()
@@ -60,6 +62,7 @@ impl Completer<'_> {
                 insert: word.to_string(),
                 kind: SuggestionKind::Expected,
                 detail: String::new(),
+                names: Names::Nothing,
             })
             .collect()
     }
@@ -84,6 +87,7 @@ impl Completer<'_> {
                 insert: self.identifier(&namespace.name),
                 kind: SuggestionKind::Schema,
                 detail: String::new(),
+                names: Names::Nothing,
             })
             .collect()
     }
@@ -101,6 +105,7 @@ impl Completer<'_> {
                 insert: name.to_string(),
                 kind: SuggestionKind::Keyword,
                 detail: "type".into(),
+                names: Names::Nothing,
             })
             .collect()
     }
@@ -124,6 +129,7 @@ impl Completer<'_> {
                 insert: self.identifier(name),
                 kind: SuggestionKind::Alias,
                 detail: "window".into(),
+                names: Names::Nothing,
             })
             .collect()
     }
@@ -154,6 +160,7 @@ impl Completer<'_> {
                 insert: format!("{name}("),
                 kind: SuggestionKind::Function,
                 detail: String::new(),
+                names: Names::Nothing,
             }
         });
         let default = self.dialect.default_namespace();
@@ -212,6 +219,7 @@ impl Completer<'_> {
             insert: format!("{written}("),
             kind: SuggestionKind::Function,
             detail: format!("({}) → {}", function.arguments, function.result),
+            names: Names::Nothing,
         }
     }
 

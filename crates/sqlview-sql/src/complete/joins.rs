@@ -1,6 +1,6 @@
 //! Joins from foreign keys: whole `JOIN` clauses, `ON` conditions and `USING` lists.
 
-use super::{Completer, Suggestion, SuggestionKind};
+use super::{Completer, Names, Suggestion, SuggestionKind};
 use crate::schema::{ForeignKey, Relation};
 use crate::scope::{Scope, Source};
 use crate::{Dialect, is_keyword};
@@ -77,6 +77,7 @@ impl<'a> Completer<'a> {
                         insert: clause,
                         kind: SuggestionKind::Join,
                         detail: "FK".into(),
+                        names: Names::Nothing,
                     };
                     if inside_it && self.scope.recursive {
                         recursive.push(suggestion);
@@ -114,6 +115,7 @@ impl<'a> Completer<'a> {
                     insert: clause,
                     kind: SuggestionKind::Join,
                     detail: "FK".into(),
+                    names: Names::Nothing,
                 };
                 if self.mentions_all(reference, link.second_columns()) {
                     reused.push(suggestion);
@@ -290,6 +292,7 @@ impl<'a> Completer<'a> {
                     insert: condition,
                     kind: SuggestionKind::Join,
                     detail: "FK".into(),
+                    names: Names::Nothing,
                 };
                 let other_side_used = self.mentions_all(name, link.second_columns())
                     || self.mentions_all(newest_name, link.first_columns());
@@ -374,6 +377,7 @@ impl<'a> Completer<'a> {
                             label,
                             kind: SuggestionKind::Join,
                             detail: "FK".into(),
+                            names: Names::Nothing,
                         });
                     }
                 }
@@ -527,6 +531,7 @@ impl<'a> Completer<'a> {
                 insert: self.identifier(column.name),
                 kind: SuggestionKind::Column,
                 detail: column.type_name.to_lowercase(),
+                names: Names::Column(column.name.to_string()),
             })
             .collect()
     }

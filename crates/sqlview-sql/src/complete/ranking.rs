@@ -123,7 +123,7 @@ impl Preferences {
         match suggestion.kind {
             // A CTE defined right here is likelier than a table of a similar name.
             SuggestionKind::Table | SuggestionKind::View => {
-                (self.ctes_first && suggestion.detail == "CTE")
+                (self.ctes_first && suggestion.is_cte())
                     || self
                         .tables
                         .iter()
@@ -139,7 +139,8 @@ impl Preferences {
                     || (self.interval && name == "interval")
             }
             SuggestionKind::Column => {
-                let column = name.rsplit('.').next().unwrap_or_default();
+                let column = suggestion.column().unwrap_or_default().to_ascii_lowercase();
+                let column = column.as_str();
                 let is_key = column == "id" || column.ends_with("_id");
                 self.family.is_some()
                     && !self.assigning

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use super::next::Clause;
 use super::tables::relation_kind;
-use super::{ColumnOf, Completer, Suggestion, SuggestionKind};
+use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
 use crate::schema::{ColumnInfo, Relation, Schema};
 use crate::scope::{Cte, Source, SourceRelation};
 
@@ -107,7 +107,7 @@ impl<'a> Completer<'a> {
         {
             let back_references = self.keys_back_to(&outer, &own, &compared.name);
             suggestions.sort_by_key(|suggestion| {
-                let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+                let name = suggestion.column().unwrap_or_default();
                 if back_references
                     .iter()
                     .any(|key| key.eq_ignore_ascii_case(name))
@@ -184,7 +184,7 @@ impl<'a> Completer<'a> {
             return;
         };
         suggestions.sort_by_key(|suggestion| {
-            let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+            let name = suggestion.column().unwrap_or_default();
             !keys.iter().any(|key| {
                 key.referenced_relation == target.referenced_relation
                     && key.columns[0].eq_ignore_ascii_case(name)
@@ -199,7 +199,7 @@ impl<'a> Completer<'a> {
     fn order_for_clause(&self, mut suggestions: Vec<Suggestion>) -> Vec<Suggestion> {
         let selected = &self.scope.output_names;
         let is_selected = |suggestion: &Suggestion| {
-            let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+            let name = suggestion.column().unwrap_or_default();
             selected
                 .iter()
                 .any(|output| output.eq_ignore_ascii_case(name))
@@ -210,7 +210,7 @@ impl<'a> Completer<'a> {
             Clause::GroupBy => {
                 let grouped = self.listed_in_clause("BY");
                 suggestions.sort_by_key(|suggestion| {
-                    let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+                    let name = suggestion.column().unwrap_or_default();
                     let is_grouped = grouped.iter().any(|done| done.eq_ignore_ascii_case(name));
                     (is_grouped, !is_selected(suggestion))
                 });
@@ -219,46 +219,21 @@ impl<'a> Completer<'a> {
             // timestamp. Only for its first sort key, not in a window or call.
             Clause::OrderBy if self.first_sort_key() => {
                 suggestions.sort_by_key(|suggestion| {
-                    let name = suggestion
-                        .label
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    let sort_key = [
-                        "order_index",
-                        "position",
-                        "sort_order",
-                        "sort_index",
-                        "ordinal",
-                        "seq",
-                        "rank",
-                    ]
-                    .contains(&name.as_str());
-                    let temporal = super::ranking::Family::of(&suggestion.detail)
-                        == Some(super::ranking::Family::Temporal)
-                        || name.ends_with("_at")
-                        || name.ends_with("_date");
-                    if sort_key {
-                        0
-                    } else if temporal {
-                        1
-                    } else {
-                        2
-                    }
+                    sort_key_rank(suggestion.column().unwrap_or_default(), &suggestion.detail)
                 });
                 let output_only: Vec<Suggestion> = selected
                     .iter()
                     .filter(|output| {
-                        !suggestions.iter().any(|suggestion| {
-                            suggestion.label.rsplit('.').next() == Some(output.as_str())
-                        })
+                        !suggestions
+                            .iter()
+                            .any(|suggestion| suggestion.column() == Some(output.as_str()))
                     })
                     .map(|output| Suggestion {
                         label: output.clone(),
                         insert: self.identifier(output),
                         kind: SuggestionKind::Column,
                         detail: "output".into(),
+                        names: Names::Column(output.clone()),
                     })
                     .collect();
                 suggestions.splice(0..0, output_only);
@@ -266,7 +241,7 @@ impl<'a> Completer<'a> {
             Clause::OrderBy => {
                 let sorted = self.listed_in_clause("BY");
                 suggestions.sort_by_key(|suggestion| {
-                    let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+                    let name = suggestion.column().unwrap_or_default();
                     sorted.iter().any(|done| {
                         done.split_whitespace()
                             .next()
@@ -331,7 +306,9 @@ impl<'a> Completer<'a> {
             .map(|column| self.column_suggestion(None, column))
             .collect();
         let rank = self.target_column_rank(target);
-        suggestions.sort_by_key(|suggestion| rank(&suggestion.label.to_lowercase()));
+        suggestions.sort_by_key(|suggestion| {
+            rank(&suggestion.column().unwrap_or_default().to_lowercase())
+        });
         suggestions
     }
 
@@ -480,14 +457,16 @@ impl<'a> Completer<'a> {
             Clause::Select => {
                 let selected = &self.scope.output_names;
                 suggestions.sort_by_key(|suggestion| {
+                    let name = suggestion.column().unwrap_or_default();
                     selected
                         .iter()
-                        .any(|output| output.eq_ignore_ascii_case(&suggestion.label))
+                        .any(|output| output.eq_ignore_ascii_case(name))
                 });
             }
             Clause::OrderBy if before.trim_end().to_ascii_uppercase().ends_with("ORDER BY") => {
-                suggestions
-                    .sort_by_key(|suggestion| sort_key_rank(&suggestion.label, &suggestion.detail));
+                suggestions.sort_by_key(|suggestion| {
+                    sort_key_rank(suggestion.column().unwrap_or_default(), &suggestion.detail)
+                });
             }
             Clause::Where if compared.is_none() => {
                 let with_values: Vec<&str> = relation
@@ -505,10 +484,10 @@ impl<'a> Completer<'a> {
                     .map(|relation| relation.primary_key.iter().map(String::as_str).collect())
                     .unwrap_or_default();
                 suggestions.sort_by_key(|suggestion| {
-                    let label = suggestion.label.as_str();
-                    if key.contains(&label) {
+                    let name = suggestion.column().unwrap_or_default();
+                    if key.contains(&name) {
                         0
-                    } else if with_values.contains(&label) {
+                    } else if with_values.contains(&name) {
                         1
                     } else {
                         2
@@ -541,9 +520,10 @@ impl<'a> Completer<'a> {
                 .map(|key| key.columns[0].as_str())
                 .collect();
             suggestions.sort_by_key(|suggestion| {
-                if suggestion.label.eq_ignore_ascii_case(&compared.name) {
+                let name = suggestion.column().unwrap_or_default();
+                if name.eq_ignore_ascii_case(&compared.name) {
                     2
-                } else if siblings.contains(&suggestion.label.as_str()) {
+                } else if siblings.contains(&name) {
                     0
                 } else {
                     1
@@ -573,7 +553,9 @@ impl<'a> Completer<'a> {
                 .is_some_and(|other| other.eq_ignore_ascii_case(qualifier));
             if !same_row {
                 suggestions.sort_by_key(|suggestion| {
-                    !suggestion.label.eq_ignore_ascii_case(&compared.name)
+                    !suggestion
+                        .column()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&compared.name))
                 });
             }
         }
@@ -605,6 +587,7 @@ impl<'a> Completer<'a> {
                     insert: self.identifier(&column.name),
                     kind: SuggestionKind::Column,
                     detail: relation.name.clone(),
+                    names: Names::Column(column.name.clone()),
                 });
             }
         }
@@ -629,6 +612,7 @@ impl<'a> Completer<'a> {
             insert,
             kind: SuggestionKind::Column,
             detail: column.type_name.to_lowercase(),
+            names: Names::Column(column.name.to_string()),
         }
     }
 
@@ -652,6 +636,7 @@ impl<'a> Completer<'a> {
             insert: row.to_string(),
             kind: SuggestionKind::Alias,
             detail: "row".into(),
+            names: Names::Nothing,
         });
         rows.chain(self.scope.sources.iter().filter_map(|source| {
             let name = source.reference_name()?;
@@ -665,6 +650,7 @@ impl<'a> Completer<'a> {
                     }
                     _ => String::new(),
                 },
+                names: Names::Nothing,
             })
         }))
         .collect()
@@ -699,7 +685,9 @@ impl<'a> Completer<'a> {
             // `SET name = EXCLUDED.|`: an upsert copies like to like.
             if let Some(assigned) = self.compared_with_member() {
                 suggestions.sort_by_key(|suggestion| {
-                    !suggestion.label.eq_ignore_ascii_case(&assigned.name)
+                    !suggestion
+                        .column()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&assigned.name))
                 });
             }
             return suggestions;
@@ -722,6 +710,7 @@ impl<'a> Completer<'a> {
                     insert: self.identifier(column.name),
                     kind: SuggestionKind::Column,
                     detail: column.type_name.to_lowercase(),
+                    names: Names::Column(column.name.to_string()),
                 })
                 .collect();
             if self.dialect == crate::Dialect::Sqlite
@@ -735,12 +724,14 @@ impl<'a> Completer<'a> {
                     insert: "rowid".into(),
                     kind: SuggestionKind::Column,
                     detail: "integer".into(),
+                    names: Names::Column("rowid".into()),
                 });
             }
             suggestions.sort_by_key(|suggestion| {
+                let column = suggestion.column().unwrap_or_default();
                 linking
                     .iter()
-                    .position(|name| name.eq_ignore_ascii_case(&suggestion.label))
+                    .position(|name| name.eq_ignore_ascii_case(column))
                     .unwrap_or(usize::MAX)
             });
             if linking.is_empty() {
@@ -759,11 +750,14 @@ impl<'a> Completer<'a> {
             .schema
             .relations()
             .filter(|(namespace, _)| namespace.eq_ignore_ascii_case(qualifier))
-            .map(|(_, relation)| Suggestion {
+            .map(|(namespace, relation)| Suggestion {
                 label: relation.name.clone(),
                 insert: self.identifier(&relation.name),
                 kind: relation_kind(relation),
                 detail: qualifier.to_string(),
+                names: Names::Table {
+                    namespace: namespace.to_string(),
+                },
             })
             .collect();
         let in_namespace = [
@@ -785,6 +779,7 @@ impl<'a> Completer<'a> {
                         insert: self.identifier(&column.name),
                         kind: SuggestionKind::Column,
                         detail: column.type_name.to_lowercase(),
+                        names: Names::Column(column.name.clone()),
                     })
                     .collect()
             })
@@ -1146,12 +1141,8 @@ impl<'a> Completer<'a> {
 
 /// How likely a column is to be what a query sorts by: an explicit sort key
 /// (0), a timestamp (1), anything else (2).
-fn sort_key_rank(label: &str, type_name: &str) -> u8 {
-    let name = label
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+fn sort_key_rank(column: &str, type_name: &str) -> u8 {
+    let name = column.to_ascii_lowercase();
     let sort_key = [
         "order_index",
         "position",
