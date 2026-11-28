@@ -141,6 +141,20 @@ fn main() {
         screen.settle_for(Duration::from_millis(300));
         screen.save(&output_dir.join(format!("reopened-{theme_name}.png")));
         screen.press("cmd-w");
+        // A .sql file opens in a tab of its own; typing marks it changed, ⌘S saves it.
+        let script = database_dir.path().join(format!("report-{theme_name}.sql"));
+        std::fs::write(&script, "SELECT count(*) FROM orders;\n").unwrap();
+        screen.open_database(&script);
+        screen.press("cmd-down");
+        screen.type_text("SELECT 1;");
+        screen.save(&output_dir.join(format!("sql-file-{theme_name}.png")));
+        screen.press("cmd-s");
+        screen.settle();
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            "SELECT count(*) FROM orders;\nSELECT 1;"
+        );
+        screen.press("cmd-w");
         // Right-clicking a connection offers to remove it.
         screen.right_click(("connection", 0usize));
         screen.save(&output_dir.join(format!("connection-menu-{theme_name}.png")));

@@ -2,15 +2,21 @@
 
 use gpui_kit::{App, Menu, MenuItem};
 
-use crate::actions::{CloseTab, ConnectToPostgres, NewTab, OpenSqliteFile, Quit, ReopenClosedTab};
+use crate::actions::{
+    CloseTab, ConnectToPostgres, NewTab, OpenSqliteFile, Quit, ReopenClosedTab, SaveFile,
+    SaveFileAs,
+};
 
 pub fn install(cx: &mut App) {
     cx.set_menus([
         Menu::new("sqlview").items([MenuItem::action("Quit sqlview", Quit)]),
         Menu::new("File").items([
             MenuItem::action("New Tab", NewTab),
-            MenuItem::action("Open SQLite File…", OpenSqliteFile),
+            MenuItem::action("Open…", OpenSqliteFile),
             MenuItem::action("Connect to Postgres…", ConnectToPostgres),
+            MenuItem::separator(),
+            MenuItem::action("Save", SaveFile),
+            MenuItem::action("Save As…", SaveFileAs),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Reopen Closed Tab", ReopenClosedTab),

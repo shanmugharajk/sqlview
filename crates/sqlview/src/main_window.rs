@@ -20,10 +20,11 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, SqliteConfig};
 use sqlview_store::tabs::{Manifest, Saved, SavedTab, Snapshot, next_untitled_number};
-use sqlview_store::{SavedConnection, Store};
+use sqlview_store::{SavedConnection, Store, write_atomically};
 
 use crate::actions::{
     CloseTab, ConnectToPostgres, NewTab, NextTab, OpenSqliteFile, PreviousTab, ReopenClosedTab,
+    SaveFile, SaveFileAs,
 };
 use crate::connection::{Connection, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
@@ -78,6 +79,32 @@ struct Tab {
     /// A fingerprint of the text as last written to disk. Set only once a
     /// write succeeds, so a save that was cancelled or failed is tried again.
     saved_text: Option<u64>,
+    /// The `.sql` file it's saved to (⌘S), if any.
+    file: Option<TabFile>,
+    /// Whether it changed since it was last saved to its file.
+    dirty: bool,
+}
+
+/// The `.sql` file a tab is saved to.
+#[derive(Clone)]
+struct TabFile {
+    path: PathBuf,
+    /// A fingerprint of the text the file holds.
+    contents: u64,
+}
+
+impl Tab {
+    /// The file's name, or Untitled-N.
+    fn title(&self) -> String {
+        match &self.file {
+            Some(file) => file
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            None => format!("Untitled-{}", self.untitled),
+        }
+    }
 }
 
 /// A closed tab's connection, text and place, enough to bring it back. It
@@ -89,6 +116,7 @@ struct ClosedTab {
     password: Password,
     text: String,
     cursor: usize,
+    file: Option<TabFile>,
 }
 
 impl MainWindow {
@@ -218,11 +246,23 @@ impl MainWindow {
         query.update(cx, |query, cx| {
             query.restore_text(&text, saved.cursor, window, cx)
         });
+        // Unsaved changes come back as they were; the file says what's saved.
+        let file = saved.file.map(|path| TabFile {
+            contents: std::fs::read_to_string(&path)
+                .map(|contents| fingerprint(&contents))
+                .unwrap_or_default(),
+            path,
+        });
+        let dirty = file
+            .as_ref()
+            .is_some_and(|file| file.contents != fingerprint(&text));
         self.tabs.push(Tab {
             id: saved.id,
             untitled: saved.untitled,
             query,
             saved_text: Some(fingerprint(&text)),
+            file,
+            dirty,
         });
     }
 
@@ -299,8 +339,19 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Entity<QueryTab> {
         let query = cx.new(|cx| QueryTab::new(connection, window, cx));
-        cx.subscribe(&query, |this, _, _: &Edited, cx| this.save_soon(cx))
-            .detach();
+        cx.subscribe(&query, |this, query, _: &Edited, cx| {
+            // A tab saved to a file now has changes the file doesn't.
+            let edited = this.tabs.iter_mut().find(|tab| tab.query == query);
+            if let Some(tab) = edited
+                && tab.file.is_some()
+                && !tab.dirty
+            {
+                tab.dirty = true;
+                cx.notify();
+            }
+            this.save_soon(cx);
+        })
+        .detach();
         query
     }
 
@@ -328,6 +379,8 @@ impl MainWindow {
                 query,
                 // A new tab is empty, which is how a tab with no file reads.
                 saved_text: Some(fingerprint("")),
+                file: None,
+                dirty: false,
             },
         );
         self.activate(index, window, cx);
@@ -446,6 +499,7 @@ impl MainWindow {
             password: connection.password_for_a_tab(),
             text: query.text(cx),
             cursor: query.cursor(cx),
+            file: tab.file.clone(),
         });
         if self.tabs.is_empty() {
             self.active = 0;
@@ -488,7 +542,11 @@ impl MainWindow {
         let index = closed.index.min(self.tabs.len());
         let id = self.next_id;
         self.next_id += 1;
-        // Its text isn't on disk any more: the next save writes it.
+        // Its text isn't in the store any more: the next save writes it.
+        let dirty = closed
+            .file
+            .as_ref()
+            .is_some_and(|file| file.contents != fingerprint(&closed.text));
         self.tabs.insert(
             index,
             Tab {
@@ -496,6 +554,8 @@ impl MainWindow {
                 untitled,
                 query,
                 saved_text: None,
+                file: closed.file,
+                dirty,
             },
         );
         self.activate(index, window, cx);
@@ -563,15 +623,118 @@ impl MainWindow {
         }
     }
 
+    /// Opens a `.sql` file in a tab, or else a SQLite database.
     pub fn open_sqlite(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // The full path, so a restored tab and its history find the file
         // whatever folder sqlview starts in next time.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if path.extension().is_some_and(|extension| extension == "sql") {
+            self.open_sql_file(path, window, cx);
+            return;
+        }
         let config = ConnectionConfig::Sqlite(SqliteConfig {
             path,
             read_only: false,
         });
         self.open_database(config, Password::default(), window, cx);
+    }
+
+    /// Opens a `.sql` file in a tab on the connection showing (or the first
+    /// one), or shows its tab if it's open already.
+    fn open_sql_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let open_already = self
+            .tabs
+            .iter()
+            .position(|tab| tab.file.as_ref().is_some_and(|file| file.path == path));
+        if let Some(index) = open_already {
+            self.activate(index, window, cx);
+            return;
+        }
+        let Some(connection) = self.current_connection(cx) else {
+            eprintln!("Add a connection before opening SQL files: their tabs run on one.");
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("sqlview couldn't read {}: {error}", path.display());
+                return;
+            }
+        };
+        self.add_tab(connection, window, cx);
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.file = Some(TabFile {
+            contents: fingerprint(&text),
+            path,
+        });
+        tab.saved_text = None;
+        tab.query
+            .update(cx, |query, cx| query.restore_text(&text, 0, window, cx));
+        self.save_soon(cx);
+    }
+
+    /// ⌘S: saves the tab showing to its file, asking for one the first time.
+    fn save_file(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        match tab.file.as_ref().map(|file| file.path.clone()) {
+            Some(path) => self.write_file(tab.id, path, cx),
+            None => self.save_file_as(&SaveFileAs, window, cx),
+        }
+    }
+
+    /// ⌘⇧S: saves the tab showing to a file the user picks.
+    fn save_file_as(&mut self, _: &SaveFileAs, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let id = tab.id;
+        let folder = match &tab.file {
+            Some(file) => file.path.parent().map(PathBuf::from).unwrap_or_default(),
+            None => std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join("Documents"))
+                .unwrap_or_default(),
+        };
+        let name = format!("{}.sql", tab.title().trim_end_matches(".sql"));
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.write_file(id, path, cx));
+        })
+        .detach();
+    }
+
+    /// Writes tab `id`'s text to `path`, off the UI thread; once written, the
+    /// tab is saved to that file.
+    fn write_file(&mut self, id: u64, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let text = tab.query.read(cx).text(cx);
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let contents = fingerprint(&text);
+            let written = cx
+                .background_spawn(async move { write_atomically(&target, text.as_bytes()) })
+                .await;
+            let _ = this.update(cx, |this, cx| match written {
+                Ok(()) => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) {
+                        tab.file = Some(TabFile { path, contents });
+                        tab.dirty = false;
+                    }
+                    this.save_soon(cx);
+                    cx.notify();
+                }
+                Err(error) => eprintln!("sqlview couldn't save {}: {error}", path.display()),
+            });
+        })
+        .detach();
     }
 
     /// Opens a Postgres URL, or else treats `target` as a SQLite file path.
@@ -744,6 +907,7 @@ impl MainWindow {
                     untitled: tab.untitled,
                     connection: Some(query.connection().read(cx).saved().clone()),
                     cursor: query.cursor(cx),
+                    file: tab.file.as_ref().map(|file| file.path.clone()),
                 };
                 if tab.saved_text != Some(fingerprint(&text)) {
                     texts.push((tab.id, text));
@@ -909,11 +1073,17 @@ impl MainWindow {
                     .hover(|style| style.bg(theme.background.opacity(0.5)))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .child(format!("Untitled-{}", tab.untitled)),
-            )
+            .child(div().flex_none().child(tab.title()))
+            // A dot while it has changes its file doesn't.
+            .when(tab.dirty, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(theme.foreground.opacity(0.6)),
+                )
+            })
             .child(
                 div()
                     .min_w(px(0.))
@@ -1002,6 +1172,8 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_active_tab))
             .on_action(cx.listener(Self::reopen_closed_tab))
+            .on_action(cx.listener(Self::save_file))
+            .on_action(cx.listener(Self::save_file_as))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_drop(cx.listener(Self::open_dropped_paths))

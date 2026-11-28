@@ -5,7 +5,7 @@ use gpui_kit::{App, KeyBinding, actions};
 actions!(
     sqlview,
     [
-        /// Choose a SQLite database file to open.
+        /// Choose a file to open: a `.sql` file in a tab, or a SQLite database.
         OpenSqliteFile,
         /// Open the dialog for a new Postgres connection.
         ConnectToPostgres,
@@ -29,6 +29,10 @@ actions!(
         CloseTab,
         /// Bring back the tab closed last.
         ReopenClosedTab,
+        /// Save the tab showing to its `.sql` file, asking for one the first time.
+        SaveFile,
+        /// Save the tab showing to a `.sql` file of the user's choosing.
+        SaveFileAs,
         /// Show the tab to the right.
         NextTab,
         /// Show the tab to the left.
@@ -46,6 +50,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
+        KeyBinding::new("cmd-s", SaveFile, None),
+        KeyBinding::new("cmd-shift-s", SaveFileAs, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),

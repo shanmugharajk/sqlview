@@ -43,6 +43,10 @@ pub struct SavedTab {
     /// Where the cursor was, as a byte offset into the text.
     #[serde(default)]
     pub cursor: usize,
+    /// The `.sql` file the tab was saved to, if any. Its text in the store
+    /// may be newer than the file: unsaved changes survive quitting too.
+    #[serde(default)]
+    pub file: Option<PathBuf>,
 }
 
 /// What one save writes.
@@ -178,6 +182,7 @@ mod tests {
                 read_only: false,
             }),
             cursor: 3,
+            file: None,
         }
     }
 
