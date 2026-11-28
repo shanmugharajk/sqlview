@@ -16,6 +16,7 @@ mod atomic;
 mod connection;
 mod connections;
 pub mod history;
+pub mod schema_cache;
 pub mod tabs;
 
 use std::fs::{self, File, TryLockError};

@@ -7,4 +7,5 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 sqlformat = "0.5"

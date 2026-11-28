@@ -6948,6 +6948,7 @@ dependencies = [
 name = "sqlview-sql"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sqlformat",
 ]
 

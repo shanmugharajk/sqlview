@@ -1,15 +1,18 @@
 //! A snapshot of a database's structure, as plain data.
 //!
 //! Drivers fill it in from their catalogs; completion and the UI read it.
+//! It's cached on disk too, so it serializes.
+
+use serde::{Deserialize, Serialize};
 
 /// Everything a session could see when it loaded the schema.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schema {
     pub namespaces: Vec<Namespace>,
 }
 
 /// A Postgres schema, or a SQLite database (`main`, `temp` or an attached one).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Namespace {
     pub name: String,
     pub relations: Vec<Relation>,
@@ -18,7 +21,7 @@ pub struct Namespace {
 }
 
 /// A function defined in the database (not one built in).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
     /// The arguments as SQL would declare them: `order_id bigint, with_tax boolean`.
@@ -28,7 +31,7 @@ pub struct Function {
 }
 
 /// A table or view: anything you can select from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
     pub name: String,
     pub kind: RelationKind,
@@ -40,14 +43,14 @@ pub struct Relation {
     pub definition: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RelationKind {
     Table,
     View,
     MaterializedView,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnInfo {
     pub name: String,
     pub type_name: String,
@@ -58,7 +61,7 @@ pub struct ColumnInfo {
 }
 
 /// Columns of one relation that reference columns of another.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForeignKey {
     pub columns: Vec<String>,
     pub referenced_namespace: String,
