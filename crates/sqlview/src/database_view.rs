@@ -35,6 +35,7 @@ const SIDEBAR_WIDTH: Pixels = px(240.);
 const TITLE_BAR_HEIGHT: Pixels = px(40.);
 /// Dense enough for data, roomy enough to read.
 const GRID_ROW_HEIGHT: f32 = 24.;
+const GRID_HEADER_HEIGHT: f32 = 28.;
 
 /// A Postgres password the user typed, and what to do with the Keychain.
 #[derive(Default)]
@@ -181,6 +182,8 @@ impl DatabaseView {
             TableState::new(ResultsTable::default(), window, cx)
                 .cell_selectable(true)
                 .row_selectable(true)
+                // An empty strip of click targets reads as a layout bug.
+                .row_header(false)
         });
 
         let mut view = Self {
@@ -512,16 +515,19 @@ impl DatabaseView {
         let run_or_stop = if running {
             Button::new("stop")
                 .icon(Icon::default().path(icon::STOP).text_color(theme.danger))
-                .ghost()
+                .label("Stop")
+                .outline()
                 .small()
                 .tooltip_with_action("Stop", &CancelQuery, Some("DatabaseView"))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.cancel_query(&CancelQuery, window, cx)),
                 )
         } else {
+            // The app's main action looks like one: a labelled button.
             Button::new("run")
                 .icon(Icon::default().path(icon::PLAY).text_color(theme.success))
-                .ghost()
+                .label("Run")
+                .outline()
                 .small()
                 .tooltip_with_action("Run", &RunQuery, Some("DatabaseView"))
                 .on_click(cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)))
@@ -531,8 +537,8 @@ impl DatabaseView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .px(px(8.))
+            .gap(px(6.))
+            .px(px(10.))
             .border_b_1()
             .border_color(theme.border)
             .window_control_area(WindowControlArea::Drag)
@@ -558,19 +564,21 @@ impl DatabaseView {
     /// "Postgres · shop on localhost", and a read-only tag when it is.
     fn render_connection_badge(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        // A pill: a dot that says the connection is live (amber when read-only), then its name.
+        let dot = if self.read_only { theme.warning } else { theme.success };
         div()
             .flex()
             .items_center()
             .gap(px(6.))
-            .pr(px(4.))
+            .h(px(22.))
+            .px(px(8.))
+            .rounded(theme.radius)
+            .bg(theme.muted)
+            .border_1()
+            .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(
-                Icon::default()
-                    .path(icon::DATABASE)
-                    .xsmall()
-                    .text_color(theme.muted_foreground),
-            )
+            .child(div().size(px(6.)).rounded_full().bg(dot))
             .child(self.description.clone())
             .when(self.read_only, |badge| {
                 badge.child(
@@ -596,7 +604,8 @@ impl DatabaseView {
                 div().flex_1().min_h_0().child(
                     DataTable::new(&self.results)
                         .bordered(false)
-                        .with_size(px(GRID_ROW_HEIGHT)),
+                        .with_size(px(GRID_ROW_HEIGHT))
+                        .header_row_height(px(GRID_HEADER_HEIGHT)),
                 ),
             );
         }

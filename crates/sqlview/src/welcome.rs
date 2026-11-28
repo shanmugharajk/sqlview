@@ -4,6 +4,8 @@
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Sizable};
+use std::sync::{Arc, LazyLock};
+
 use gpui_kit::*;
 
 use crate::actions::{ConnectToPostgres, OpenSqliteFile};
@@ -52,7 +54,6 @@ impl Render for Welcome {
                                     cx,
                                 )),
                         )
-                        .child(recent_section(cx))
                         .child(drop_hint(cx)),
                 ),
             )
@@ -67,21 +68,37 @@ fn title_bar() -> impl IntoElement {
         .window_control_area(WindowControlArea::Drag)
 }
 
+/// The brand mark, decoded once and kept by GPUI's image cache.
+static MARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../assets/brand/mark-128.png").to_vec(),
+    ))
+});
+
 fn heading(cx: &App) -> impl IntoElement {
     div()
         .flex()
-        .flex_col()
-        .gap(px(6.))
+        .items_center()
+        .gap(px(14.))
+        // The mark's tile sits inside transparent padding; nudge it to align.
+        .child(img(MARK.clone()).size(px(64.)).ml(px(-7.)))
         .child(
             div()
-                .text_size(px(26.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("sqlview"),
-        )
-        .child(
-            div()
-                .text_color(cx.theme().muted_foreground)
-                .child("Open a database to get started."),
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("sqlview"),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("A fast SQL client for SQLite and Postgres."),
+                ),
         )
 }
 
@@ -135,41 +152,16 @@ fn action_card(
         )
 }
 
-fn recent_section(cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child("RECENT"),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("Databases and workspaces you open will show up here."),
-        )
-}
-
+/// One quiet line: the whole window takes a dropped file. (Recent databases
+/// join this screen once sqlview remembers them.)
 fn drop_hint(cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .flex()
         .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .py(px(18.))
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_dashed()
-        .border_color(theme.border)
+        .gap(px(6.))
         .text_sm()
-        .text_color(theme.muted_foreground)
-        .child(Icon::new(IconName::File).small())
+        .text_color(theme.muted_foreground.opacity(0.75))
+        .child(Icon::new(IconName::File).xsmall())
         .child("Or drop a SQLite file anywhere on this window")
 }

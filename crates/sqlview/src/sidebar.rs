@@ -263,7 +263,9 @@ impl Sidebar {
                         div()
                             .ml_auto()
                             .flex_none()
-                            .text_color(muted)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.))
+                            .text_color(muted.opacity(0.75))
                             .child(column.type_name.to_lowercase()),
                     )
             }))
@@ -271,16 +273,27 @@ impl Sidebar {
     }
 }
 
-/// A small tag next to a key column.
+/// A small tag next to a key column: teal for a primary key, violet for a
+/// foreign key, the brand's two outer colours.
 fn key_badge(label: &'static str, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
+    let dark = cx.theme().mode.is_dark();
+    let color = match (label, dark) {
+        ("PK", true) => rgb(0x4FE3C1),
+        ("PK", false) => rgb(0x0E9F85),
+        (_, true) => rgb(0xB39DFF),
+        (_, false) => rgb(0x6B46D9),
+    };
+    let color: Hsla = color.into();
     div()
         .flex_none()
+        .h(px(14.))
         .px(px(4.))
+        .flex()
+        .items_center()
         .rounded(px(3.))
-        .bg(theme.accent)
-        .text_color(theme.primary)
-        .text_size(px(9.))
+        .bg(color.opacity(0.13))
+        .text_color(color)
+        .text_size(px(9.5))
         .font_weight(FontWeight::SEMIBOLD)
         .child(label)
 }
@@ -290,9 +303,9 @@ fn section_heading(text: String, cx: &App) -> impl IntoElement {
         .px(px(8.))
         .pt(px(12.))
         .pb(px(4.))
-        .text_xs()
+        .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().muted_foreground)
+        .text_color(cx.theme().muted_foreground.opacity(0.8))
         .child(text.to_uppercase())
 }
 

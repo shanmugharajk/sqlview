@@ -59,6 +59,10 @@ fn build_icon() -> Result<(), String> {
     }
     // A large PNG for the README and docs.
     render_png(&tree, 512, &brand_dir.join("icon-512.png"))?;
+    // The mark on the welcome screen: 64 points, at 2x.
+    let app_assets = workspace_root().join("crates/sqlview/assets/brand");
+    std::fs::create_dir_all(&app_assets).map_err(|e| e.to_string())?;
+    render_png(&tree, 128, &app_assets.join("mark-128.png"))?;
 
     let status = Command::new("iconutil")
         .args(["--convert", "icns", "--output"])
@@ -69,7 +73,7 @@ fn build_icon() -> Result<(), String> {
     if !status.success() {
         return Err("iconutil failed".to_string());
     }
-    println!("wrote assets/brand/AppIcon.icns and icon-512.png");
+    println!("wrote assets/brand/AppIcon.icns, icon-512.png and the app's mark-128.png");
     Ok(())
 }
 

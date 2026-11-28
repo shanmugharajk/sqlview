@@ -11,10 +11,17 @@ use sqlview_driver::{Cell, TypeKind};
 use crate::actions::CopyRow;
 use crate::result_set::{ResultSet, copy_text, display_text};
 
-/// Column width limits, and the rough width of one character in the grid's mono font.
+/// Column width limits, and the rough width of one character in the grid's font.
 const MIN_COLUMN_WIDTH: f32 = 64.;
 const MAX_COLUMN_WIDTH: f32 = 360.;
-const CHAR_WIDTH: f32 = 8.0;
+const CHAR_WIDTH: f32 = 7.0;
+/// Data reads best a little smaller than the interface around it.
+const CELL_TEXT_SIZE: f32 = 12.;
+const NULL_TEXT_SIZE: f32 = 10.5;
+
+/// Digits of equal width, so numbers line up down a column.
+static TABULAR_DIGITS: std::sync::LazyLock<FontFeatures> =
+    std::sync::LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
 const CELL_PADDING: f32 = 24.;
 /// How many rows to sample when sizing columns.
 const ROWS_SAMPLED_FOR_WIDTH: usize = 200;
@@ -200,16 +207,28 @@ impl TableDelegate for ResultsTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let cell = self.result().cell(row, column);
+        let result = self.result();
+        let cell = result.cell(row, column);
+        if cell == Cell::Null {
+            return div()
+                .text_size(px(NULL_TEXT_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground.opacity(0.7))
+                .child("NULL");
+        }
+        // Structured values keep the monospace font; everything else reads as text.
+        let structured = matches!(
+            result.columns[column].kind,
+            TypeKind::Json | TypeKind::Binary | TypeKind::Array
+        );
         let text = div()
-            .font_family(theme.mono_font_family.clone())
-            .text_size(theme.mono_font_size)
+            .text_size(px(CELL_TEXT_SIZE))
             .truncate()
             .child(display_text(cell));
-        if cell == Cell::Null {
-            text.text_color(theme.muted_foreground).italic()
+        if structured {
+            text.font_family(theme.mono_font_family.clone())
         } else {
-            text
+            text.font_features(TABULAR_DIGITS.clone())
         }
     }
 
