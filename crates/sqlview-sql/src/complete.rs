@@ -53,7 +53,7 @@ const MAX_SUGGESTIONS: usize = 200;
 /// Suggestions for the cursor at byte `cursor` of `text`.
 pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let cursor = cursor.min(text.len());
-    if crate::scope::inside_text_or_comment(&crate::tokenize(text, dialect), cursor) {
+    if crate::scope::inside_text_or_comment(text, &crate::tokenize(text, dialect), cursor) {
         return Completions {
             replace: cursor..cursor,
             suggestions: Vec::new(),
@@ -113,6 +113,9 @@ impl<'a> Completer<'a> {
             Context::Statement => self.keywords(STATEMENT_KEYWORDS),
             Context::Table => self.tables(),
             Context::JoinedTable => [self.join_clauses(), self.tables()].concat(),
+            // Right after a table people often type an alias; offer the next
+            // clause only once two letters make the intent clear.
+            Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),
             Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
             Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
             Context::Column => [
@@ -381,13 +384,19 @@ impl<'a> Completer<'a> {
     /// The columns a source provides, expanding `*` in CTEs and subqueries
     /// where the schema can tell what it stands for.
     fn columns_of(&self, source: &'a Source) -> Vec<ColumnOf<'a>> {
+        self.columns_of_within(source, 0)
+    }
+
+    /// `columns_of`, `depth` CTEs or subqueries deep: a recursive CTE could
+    /// otherwise expand itself forever.
+    fn columns_of_within(&self, source: &'a Source, depth: usize) -> Vec<ColumnOf<'a>> {
         match &source.relation {
-            SourceRelation::Derived { columns } => self.named_columns(columns),
+            SourceRelation::Derived { columns, body } => self.named_columns(columns, body, depth),
             SourceRelation::Named { namespace, name } => {
                 if namespace.is_none()
                     && let Some(cte) = self.cte(name)
                 {
-                    return self.named_columns(&cte.columns);
+                    return self.named_columns(&cte.columns, &cte.body, depth);
                 }
                 self.find_relation(namespace.as_deref(), name)
                     .map(|(_, relation)| {
@@ -405,25 +414,52 @@ impl<'a> Completer<'a> {
         }
     }
 
-    /// Columns known only by name, from a CTE or subquery. A `*` or `t.*`
-    /// expands to the columns of tables with that name, when the schema has them.
-    fn named_columns(&self, names: &'a [String]) -> Vec<ColumnOf<'a>> {
+    /// Columns a CTE or subquery's select list names. `*` expands to every
+    /// column of the tables its body reads, and `t.*` to those of `t`.
+    fn named_columns(
+        &self,
+        names: &'a [String],
+        body: &Range<usize>,
+        depth: usize,
+    ) -> Vec<ColumnOf<'a>> {
+        const MAX_DEPTH: usize = 4;
+        let body_sources: Vec<&'a Source> = self
+            .scope
+            .all_sources
+            .iter()
+            .filter(|source| source.group == *body)
+            .collect();
         let mut columns = Vec::new();
         for name in names {
-            match name.strip_suffix(".*") {
-                Some(table) => {
-                    if let Some((_, relation)) = self.find_relation(None, table) {
-                        columns.extend(relation.columns.iter().map(|column| ColumnOf {
-                            name: &column.name,
-                            type_name: &column.type_name,
-                        }));
+            if depth >= MAX_DEPTH && name.ends_with('*') {
+                continue;
+            }
+            if name == "*" {
+                for source in &body_sources {
+                    columns.extend(self.columns_of_within(source, depth + 1));
+                }
+            } else if let Some(qualifier) = name.strip_suffix(".*") {
+                let named = body_sources.iter().find(|source| {
+                    source
+                        .reference_name()
+                        .is_some_and(|reference| reference.eq_ignore_ascii_case(qualifier))
+                });
+                match named {
+                    Some(source) => columns.extend(self.columns_of_within(source, depth + 1)),
+                    None => {
+                        if let Some((_, relation)) = self.find_relation(None, qualifier) {
+                            columns.extend(relation.columns.iter().map(|column| ColumnOf {
+                                name: &column.name,
+                                type_name: &column.type_name,
+                            }));
+                        }
                     }
                 }
-                None if name == "*" => {}
-                None => columns.push(ColumnOf {
+            } else {
+                columns.push(ColumnOf {
                     name,
                     type_name: "",
-                }),
+                });
             }
         }
         columns
@@ -524,9 +560,14 @@ impl<'a> Completer<'a> {
     }
 
     /// Keywords follow the case the user types: `sel` suggests `select`.
+    /// Keywords follow the case being typed, or else the case the statement already uses.
     fn typing_lowercase(&self) -> bool {
         let prefix = &self.scope.prefix;
-        !prefix.is_empty() && !prefix.chars().any(char::is_uppercase)
+        if prefix.is_empty() {
+            self.scope.lowercase_keywords
+        } else {
+            !prefix.chars().any(char::is_uppercase)
+        }
     }
 
     /// `name` as it must be written: bare when SQL reads it back the same,
@@ -692,7 +733,8 @@ fn match_quality(suggestion: &Suggestion, typed: &str) -> Option<u8> {
                 .any(|word| word.starts_with(&typed))
             {
                 Some(2)
-            } else if is_subsequence(&typed, candidate) {
+            } else if typed.chars().count() >= 3 && is_subsequence(&typed, candidate) {
+                // Letters in order, like `ordln` for `order_lines`. Too loose for one or two letters.
                 Some(3)
             } else {
                 None
@@ -833,18 +875,26 @@ const EXPRESSION_KEYWORDS: &[&str] = &[
     "END",
     "AS",
     "DISTINCT",
+    "SELECT",
     "FROM",
     "WHERE",
+    "JOIN",
+    "LEFT JOIN",
+    "INNER JOIN",
     "GROUP BY",
     "ORDER BY",
     "HAVING",
     "LIMIT",
+    "UNION",
     "ASC",
     "DESC",
     "EXISTS",
     "NULL",
     "TRUE",
     "FALSE",
+    "SET",
+    "VALUES",
+    "USING",
 ];
 
 const COMMON_FUNCTIONS: &[&str] = &[
@@ -1095,6 +1145,93 @@ mod tests {
             completions.replace,
             "SELECT ".len().."SELECT cuomer_id".len()
         );
+    }
+
+    #[test]
+    fn star_expands_in_ctes_and_subqueries() {
+        let cte = labels("WITH recent AS (SELECT * FROM sales.orders) SELECT r.| FROM recent r");
+        assert_eq!(cte, ["id", "customer_id", "status", "created_at"]);
+        let qualified =
+            labels("WITH recent AS (SELECT o.* FROM sales.orders o) SELECT r.| FROM recent r");
+        assert_eq!(qualified, ["id", "customer_id", "status", "created_at"]);
+        let derived = labels("SELECT d.| FROM (SELECT * FROM customers) d");
+        assert_eq!(derived, ["id", "name", "created_at"]);
+        let chained =
+            labels("WITH a AS (SELECT * FROM customers), b AS (SELECT * FROM a) SELECT b.| FROM b");
+        assert_eq!(chained, ["id", "name", "created_at"]);
+    }
+
+    #[test]
+    fn inner_queries_dont_see_outer_tables() {
+        let suggestions =
+            labels("WITH b AS (SELECT | FROM sales.orders) SELECT 1 FROM customers c");
+        assert!(suggestions.contains(&"status".to_string()));
+        assert!(
+            !suggestions.contains(&"name".to_string()),
+            "{suggestions:?}"
+        );
+    }
+
+    #[test]
+    fn stays_quiet_where_a_menu_would_get_in_the_way() {
+        assert!(
+            labels("SELECT * FROM customers LIMIT 1|").is_empty(),
+            "after a number"
+        );
+        assert!(
+            labels("SELECT count(*) AS to|").is_empty(),
+            "naming an alias"
+        );
+        assert!(
+            labels("SELECT * FROM customers o|").is_empty(),
+            "typing an alias"
+        );
+        assert!(
+            labels(r#"SELECT * FROM "Us|"#).is_empty(),
+            "inside an open quote"
+        );
+    }
+
+    #[test]
+    fn offers_the_next_clause() {
+        assert!(
+            labels("SELECT * FROM customers c JOIN sales.orders o ON o.customer_id = c.id jo|")
+                .contains(&"join".to_string())
+        );
+        assert_eq!(
+            labels("SELECT * FROM customers WHERE id IN (sel|")[0],
+            "select"
+        );
+        assert!(labels("UPDATE sales.orders o se|").contains(&"set".to_string()));
+    }
+
+    #[test]
+    fn keywords_never_become_tables() {
+        let sql = "SELECT * FROM customers c WHERE c.id IS DISTINCT FROM c.id AND ";
+        let aliases: Vec<String> = complete(sql, sql.len(), &shop(), Dialect::Postgres)
+            .suggestions
+            .into_iter()
+            .filter(|suggestion| suggestion.kind == SuggestionKind::Alias)
+            .map(|suggestion| suggestion.label)
+            .collect();
+        assert_eq!(aliases, ["c"], "only the real alias");
+    }
+
+    #[test]
+    fn delete_using_and_lateral_name_tables() {
+        assert!(
+            labels("DELETE FROM sales.orders o USING customers c WHERE c.|")
+                .contains(&"name".to_string())
+        );
+        assert_eq!(
+            labels("SELECT * FROM customers c, LATERAL (SELECT 1 AS n) l WHERE l.|"),
+            ["n"]
+        );
+    }
+
+    #[test]
+    fn keyword_case_follows_the_statement() {
+        assert!(labels("select * from customers where |").contains(&"and".to_string()));
     }
 
     #[test]

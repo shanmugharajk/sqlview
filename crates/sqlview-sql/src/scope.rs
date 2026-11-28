@@ -18,6 +18,11 @@ pub struct Scope {
     pub sources: Vec<Source>,
     /// CTEs defined by the statement's `WITH` clause, usable as table names.
     pub ctes: Vec<Cte>,
+    /// Every table reference in the statement, visible or not, for expanding
+    /// `*` in CTEs and subqueries.
+    pub all_sources: Vec<Source>,
+    /// Whether the statement writes its keywords in lowercase, so suggestions can match.
+    pub lowercase_keywords: bool,
     pub context: Context,
     /// The parenthesis group the cursor is in (the whole statement at the top level).
     pub cursor_group: Range<usize>,
@@ -47,7 +52,11 @@ pub enum SourceRelation {
         name: String,
     },
     /// A subquery in `FROM`, with the columns its select list produces.
-    Derived { columns: Vec<String> },
+    Derived {
+        columns: Vec<String>,
+        /// The subquery's inside, to expand `*` from the tables it reads.
+        body: Range<usize>,
+    },
 }
 
 impl Source {
@@ -68,6 +77,8 @@ pub struct Cte {
     /// Its columns: the explicit column list, or what its select list produces.
     /// `*` and `alias.*` entries stand for columns that need the schema to expand.
     pub columns: Vec<String>,
+    /// The CTE's body, to expand `*` from the tables it reads.
+    pub body: Range<usize>,
 }
 
 /// What kind of thing the cursor is about to type.
@@ -100,27 +111,64 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
 
     let (prefix, prefix_start) = word_being_typed(statement, &tokens, cursor);
     let ctes = reader.ctes();
+    let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
-    let sources = reader
-        .sources()
-        .into_iter()
-        .filter(|source| {
-            source.group.start <= cursor_group.start && cursor_group.end <= source.group.end
-        })
-        .collect();
-    let context = if inside_text_or_comment(&tokens, cursor) {
-        Context::Nothing
-    } else {
-        reader.context_at(prefix_start)
-    };
+    let sources = visible_sources(&all_sources, &ctes, &cursor_group, statement.len());
+    let context =
+        if inside_text_or_comment(statement, &tokens, cursor) || ends_a_number(&tokens, cursor) {
+            Context::Nothing
+        } else {
+            reader.context_at(prefix_start)
+        };
+    let lowercase_keywords = tokens
+        .iter()
+        .map(|token| &statement[token.range.clone()])
+        .find(|word| crate::is_keyword(word, dialect))
+        .is_some_and(|keyword| !keyword.chars().any(|c| c.is_ascii_uppercase()));
     Scope {
         sources,
         ctes,
+        all_sources,
+        lowercase_keywords,
         context,
         cursor_group,
         prefix,
         prefix_start,
     }
+}
+
+/// The sources the cursor can see: those whose query encloses the cursor.
+/// A CTE body or a subquery in FROM is its own query, so from inside one the
+/// outer query's tables aren't visible.
+fn visible_sources(
+    all_sources: &[Source],
+    ctes: &[Cte],
+    cursor_group: &Range<usize>,
+    statement_len: usize,
+) -> Vec<Source> {
+    let encloses = |outer: &Range<usize>, inner: &Range<usize>| {
+        outer.start <= inner.start && inner.end <= outer.end
+    };
+    let subquery_bodies = all_sources
+        .iter()
+        .filter_map(|source| match &source.relation {
+            SourceRelation::Derived { body, .. } => Some(body.clone()),
+            SourceRelation::Named { .. } => None,
+        });
+    let boundary = ctes
+        .iter()
+        .map(|cte| cte.body.clone())
+        .chain(subquery_bodies)
+        .filter(|body| encloses(body, cursor_group))
+        .min_by_key(|body| body.len())
+        .unwrap_or(0..statement_len);
+    all_sources
+        .iter()
+        .filter(|source| {
+            encloses(&source.group, cursor_group) && encloses(&boundary, &source.group)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Keywords that end a `FROM` list. Joins don't: `FROM a JOIN b ON …, c` is still one list.
@@ -281,10 +329,15 @@ impl<'a> Reader<'a> {
     /// The CTEs of a leading `WITH` clause.
     fn ctes(&self) -> Vec<Cte> {
         let mut ctes = Vec::new();
-        if !self.is_word(0, "WITH") {
+        // `EXPLAIN [ANALYZE] [VERBOSE] WITH …` too.
+        let mut index = 0;
+        while self.is_any_word(index, &["EXPLAIN", "ANALYZE", "VERBOSE"]) {
+            index += 1;
+        }
+        if !self.is_word(index, "WITH") {
             return ctes;
         }
-        let mut index = 1;
+        index += 1;
         if self.is_word(index, "RECURSIVE") {
             index += 1;
         }
@@ -309,7 +362,12 @@ impl<'a> Reader<'a> {
             let close = self.matching_paren(index);
             let columns =
                 explicit_columns.unwrap_or_else(|| self.select_list_names(index + 1, close));
-            ctes.push(Cte { name, columns });
+            let body = self.inside_parens(index, close);
+            ctes.push(Cte {
+                name,
+                columns,
+                body,
+            });
             index = close + 1;
             if self.kind(index) != Some(TokenKind::Comma) {
                 break;
@@ -398,7 +456,7 @@ impl<'a> Reader<'a> {
         let mut from_list_group: Option<Range<usize>> = None;
         for index in 0..self.tokens.len() {
             let group = &self.groups[index];
-            let starts_reference = if self.is_any_word(index, &["FROM", "JOIN", "UPDATE", "INTO"]) {
+            let starts_reference = if self.introduces_table(index) {
                 if self.is_word(index, "FROM") {
                     from_list_group = Some(group.clone());
                 }
@@ -421,14 +479,48 @@ impl<'a> Reader<'a> {
         sources
     }
 
+    /// Whether the keyword at `index` is followed by a table: `FROM`, `JOIN`,
+    /// `UPDATE`, `INTO`, or `USING` in a `DELETE`. Not `IS DISTINCT FROM`,
+    /// `ON CONFLICT DO UPDATE` or `FOR UPDATE`, which only look like it.
+    fn introduces_table(&self, index: usize) -> bool {
+        let previous_is = |keyword| index > 0 && self.is_word(index - 1, keyword);
+        if self.is_word(index, "FROM") {
+            !previous_is("DISTINCT")
+        } else if self.is_word(index, "UPDATE") {
+            !previous_is("DO") && !previous_is("FOR")
+        } else if self.is_word(index, "USING") {
+            self.is_word(0, "DELETE") && self.kind(index + 1) != Some(TokenKind::OpenParen)
+        } else {
+            self.is_any_word(index, &["JOIN", "INTO"])
+        }
+    }
+
+    /// The byte range between the `(` at `open` and the `)` at `close`.
+    fn inside_parens(&self, open: usize, close: usize) -> Range<usize> {
+        let start = self.tokens[open].range.end;
+        let end = match self.tokens.get(close) {
+            Some(token) if token.kind == TokenKind::CloseParen && close > open => token.range.start,
+            _ => self.text.len(),
+        };
+        start..end
+    }
+
     /// The table reference starting at token `index`, if there is one.
-    fn source_at(&self, index: usize) -> Option<Source> {
+    fn source_at(&self, mut index: usize) -> Option<Source> {
+        while self.is_any_word(index, &["LATERAL", "ONLY"]) {
+            index += 1;
+        }
         let position = self.tokens.get(index)?.range.start;
         let (relation, after) = if self.kind(index) == Some(TokenKind::OpenParen) {
             let close = self.matching_paren(index);
             let columns = self.select_list_names(index + 1, close);
-            (SourceRelation::Derived { columns }, close + 1)
+            let body = self.inside_parens(index, close);
+            (SourceRelation::Derived { columns, body }, close + 1)
         } else {
+            // A clause keyword where a table should be means the table isn't written yet.
+            if self.is_clause_keyword(index) {
+                return None;
+            }
             let mut parts = vec![self.name(index)?];
             let mut next = index + 1;
             while self.kind(next) == Some(TokenKind::Dot) {
@@ -440,6 +532,10 @@ impl<'a> Reader<'a> {
             }
             let name = parts.pop()?;
             let namespace = parts.pop();
+            // A table function's arguments: `generate_series(1, 10) g`.
+            if self.kind(next) == Some(TokenKind::OpenParen) {
+                next = self.matching_paren(next) + 1;
+            }
             (SourceRelation::Named { namespace, name }, next)
         };
         let alias_index = if self.is_word(after, "AS") {
@@ -475,13 +571,13 @@ impl<'a> Reader<'a> {
                 None => Context::Nothing,
             };
         }
+        if self.is_word(previous, "AS") {
+            return Context::Nothing; // Naming an alias: nothing to suggest.
+        }
         if self.is_word(previous, "JOIN") {
             return Context::JoinedTable;
         }
-        if ["FROM", "UPDATE", "INTO", "TABLE"]
-            .iter()
-            .any(|keyword| self.is_word(previous, keyword))
-        {
+        if self.introduces_table(previous) || self.is_word(previous, "TABLE") {
             return Context::Table;
         }
         if self.is_word(previous, "ON")
@@ -507,7 +603,9 @@ impl<'a> Reader<'a> {
                 _ if depth > 0 => continue,
                 _ => {}
             }
-            if self.is_word(index, "FROM") || self.is_word(index, "JOIN") {
+            if self.is_any_word(index, &["FROM", "JOIN", "UPDATE", "INTO"])
+                || (self.is_word(index, "USING") && self.introduces_table(index))
+            {
                 // `FROM a, |` wants a table; `FROM orders o |` wants a keyword.
                 return if self.kind(previous) == Some(TokenKind::Comma) {
                     Context::Table
@@ -628,8 +726,16 @@ fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usi
     }
 }
 
-/// Whether the cursor sits inside a string, a quoted name or a comment.
-pub(crate) fn inside_text_or_comment(tokens: &[Token], cursor: usize) -> bool {
+/// Whether the cursor sits right after a number, where nothing should pop up.
+fn ends_a_number(tokens: &[Token], cursor: usize) -> bool {
+    tokens
+        .iter()
+        .any(|token| token.kind == TokenKind::Number && token.range.end == cursor)
+}
+
+/// Whether the cursor sits inside a string, a quoted name or a comment. The
+/// end of a line comment, or of a quote that was never closed, still counts.
+pub(crate) fn inside_text_or_comment(text: &str, tokens: &[Token], cursor: usize) -> bool {
     tokens.iter().any(|token| {
         let quoted = matches!(
             token.kind,
@@ -638,12 +744,31 @@ pub(crate) fn inside_text_or_comment(tokens: &[Token], cursor: usize) -> bool {
                 | TokenKind::LineComment
                 | TokenKind::BlockComment
         );
-        // The end of a line comment is still inside it; just after a closing quote isn't.
-        let ends_open = token.kind == TokenKind::LineComment;
+        let open_at_end =
+            token.kind == TokenKind::LineComment || !is_closed(&text[token.range.clone()]);
         quoted
             && token.range.start < cursor
-            && (cursor < token.range.end || (ends_open && cursor == token.range.end))
+            && (cursor < token.range.end || (open_at_end && cursor == token.range.end))
     })
+}
+
+/// Whether a quoted token (`'…'`, `"…"`, `[…]`, `` `…` ``, `$tag$…$tag$`, `/*…*/`) is closed.
+fn is_closed(token: &str) -> bool {
+    if let Some(rest) = token.strip_prefix("/*") {
+        return rest.ends_with("*/");
+    }
+    if let Some(after_dollar) = token.strip_prefix('$') {
+        // `$tag$` opens it; the same `$tag$` must end it, after the opener.
+        let tag_len = after_dollar.find('$').map_or(token.len(), |end| end + 2);
+        let tag = &token[..tag_len.min(token.len())];
+        return token.len() >= tag_len * 2 && token.ends_with(tag);
+    }
+    let closing = match token.chars().next() {
+        Some('[') => ']',
+        Some(quote) => quote,
+        None => return true,
+    };
+    token.chars().count() >= 2 && token.ends_with(closing)
 }
 
 /// `"Weird ""name"""` → `Weird "name"`, and likewise for `` ` `` and `[ ]`.
@@ -684,7 +809,7 @@ mod tests {
                         None => qualified,
                     }
                 }
-                (SourceRelation::Derived { columns }, alias) => {
+                (SourceRelation::Derived { columns, .. }, alias) => {
                     format!(
                         "({}) {}",
                         columns.join(","),
