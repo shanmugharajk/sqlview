@@ -20,7 +20,12 @@ pub mod theme;
 pub mod trace;
 pub mod welcome;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use gpui_kit::App;
+use sqlview_store::Store;
+use sqlview_store::tabs::Manifest;
 
 /// Starts sqlview and runs until the user quits.
 ///
@@ -29,6 +34,8 @@ use gpui_kit::App;
 pub fn run() {
     trace::start();
     let to_open = std::env::args().nth(1);
+    let store = open_store();
+    trace::mark("store open");
     let app = gpui_kit::application().with_assets(assets::Assets);
     trace::mark("platform ready");
 
@@ -39,9 +46,29 @@ pub fn run() {
         menus::quit_when_the_window_closes(cx);
         trace::mark("components ready");
 
-        main_window::open(to_open, cx);
+        main_window::open(to_open, store, cx);
         cx.activate(true);
     });
+}
+
+/// The store and the tabs saved in it, from `$SQLVIEW_HOME` if set (tests and
+/// measurements use a folder of their own) or else Application Support.
+/// `None` when there's nowhere to save, or another copy of sqlview has the
+/// store: tabs then aren't kept this time.
+fn open_store() -> Option<(Arc<Store>, Manifest)> {
+    let folder = std::env::var_os("SQLVIEW_HOME")
+        .map(PathBuf::from)
+        .or_else(Store::default_folder)?;
+    match Store::open(&folder) {
+        Ok(store) => {
+            let manifest = store.load_tabs();
+            Some((Arc::new(store), manifest))
+        }
+        Err(error) => {
+            eprintln!("sqlview won't keep its tabs this time: {error}");
+            None
+        }
+    }
 }
 
 /// Sets up themes, components and key bindings. Call it once, before opening

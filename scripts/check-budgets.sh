@@ -24,6 +24,12 @@ FLOOR_APP=target/startup-floor.app
 FLOOR="$FLOOR_APP/Contents/MacOS/startup-floor"
 failures=0
 
+# Every launch starts from an empty store of its own: never your saved tabs,
+# and never tabs an earlier measurement left behind.
+STORES="$(mktemp -d)"
+trap 'rm -rf "$STORES"' EXIT
+fresh_store() { mktemp -d "$STORES/run.XXXXXX"; }
+
 report() { # name, measured, budget, unit, passed
     local verdict="ok"
     if [[ "$5" != "1" ]]; then verdict="OVER"; failures=$((failures + 1)); fi
@@ -67,12 +73,12 @@ PLIST
 # Startup: run sqlview and the empty AppKit window alternately, so both see
 # the same machine conditions. One warm-up run each fills the caches.
 echo "Measuring startup ($RUNS runs each)…"
-SQLVIEW_TRACE=startup "$BINARY" 2>/dev/null || true
+SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>/dev/null || true
 "$FLOOR" >/dev/null
 app_times=()
 floor_times=()
 for _ in $(seq "$RUNS"); do
-    app_times+=("$(SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
+    app_times+=("$(SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
     floor_times+=("$("$FLOOR")")
 done
 read -r app_median app_p10 app_p90 <<<"$(printf '%s\n' "${app_times[@]}" | stats)"
@@ -93,9 +99,9 @@ report "app size" "$size_mb" "$SIZE_BUDGET_MB" MB "$ok"
 
 # Idle: open the welcome screen, let it settle, then read memory and watch
 # CPU time for ten seconds.
-"$BINARY" &
+SQLVIEW_HOME="$(fresh_store)" "$BINARY" &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; rm -rf "$STORES"' EXIT
 disown "$pid"
 sleep 3
 memory_mb=$(footprint -p "$pid" | awk '/phys_footprint:/ { print $2; exit }')
@@ -115,7 +121,7 @@ report "idle CPU (10 s)" "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" s "$ok"
 # Postgres when it's running. The app connects once its window has settled.
 connect_median() {
     for _ in $(seq 10); do
-        SQLVIEW_TRACE=connect "$BINARY" "$1" 2>&1 | awk '/usable/ { print $2 }'
+        SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=connect "$BINARY" "$1" 2>&1 | awk '/usable/ { print $2 }'
     done | stats | awk '{ print $1 }'
 }
 sqlite_connect_ms=$(connect_median target/bench/bench.db)

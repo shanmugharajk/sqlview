@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::input::{EditorState, InputHighlighter};
+use gpui_kit::base::input::{EditorState, InputEvent, InputHighlighter};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
@@ -56,6 +56,11 @@ pub enum KeychainChoice {
     #[default]
     Untouched,
 }
+
+/// The editor's text changed: the tab has something to save.
+pub struct Edited;
+
+impl EventEmitter<Edited> for DatabaseView {}
 
 pub struct DatabaseView {
     /// What it connected to, and with which typed password, to open it again.
@@ -190,6 +195,12 @@ impl DatabaseView {
                 .set_completion_highlighter(Rc::new(crate::sql_completion::matched_ranges));
             editor
         });
+        cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.emit(Edited);
+            }
+        })
+        .detach();
         // The cursor waits in the editor, ready to type.
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         let results = cx.new(|cx| {
@@ -234,6 +245,35 @@ impl DatabaseView {
     /// The database's short name, for its tab: "shop.db".
     pub fn name(&self) -> String {
         self.config.display_name()
+    }
+
+    pub fn config(&self) -> &ConnectionConfig {
+        &self.config
+    }
+
+    /// The editor's text.
+    pub fn text(&self, cx: &App) -> String {
+        self.editor.read(cx).text().to_string()
+    }
+
+    /// The cursor, as a byte offset into the text.
+    pub fn cursor(&self, cx: &App) -> usize {
+        self.editor.read(cx).cursor()
+    }
+
+    /// Puts back text and a cursor saved in an earlier session.
+    pub fn restore_text(
+        &mut self,
+        text: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, cx| {
+            editor.set_value(text.to_string(), window, cx);
+            let cursor = text.floor_char_boundary(cursor.min(text.len()));
+            editor.set_selected_range(cursor..cursor, cx);
+        });
     }
 
     pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {

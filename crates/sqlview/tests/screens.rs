@@ -17,6 +17,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
 use sqlview::main_window::MainWindow;
 use sqlview_driver::{Flow, Session, SqliteConfig};
+use sqlview_store::Store;
 
 const WINDOW_SIZE: Size<Pixels> = size(px(1080.), px(720.));
 
@@ -124,6 +125,26 @@ fn main() {
         screen.save(&output_dir.join(format!("tabs-{theme_name}.png")));
         screen.press("cmd-w");
 
+        // Hot exit: what was typed comes back in a new window, on its database.
+        let store_dir = database_dir.path().join(format!("store-{theme_name}"));
+        let store = Arc::new(Store::open(&store_dir).expect("open the store"));
+        let mut screen = Screen::open_with_store(mode, Some(store.clone()));
+        screen.open_database(&database);
+        screen.type_text("SELECT name FROM customers;");
+        screen.settle_for(Duration::from_millis(800));
+        let saved = store.load_tabs();
+        assert_eq!(saved.tabs.len(), 1);
+        assert!(
+            saved.tabs[0].connection.is_some(),
+            "the tab's database is saved"
+        );
+        assert_eq!(
+            store.load_tab_text(saved.tabs[0].id),
+            "SELECT name FROM customers;"
+        );
+        let mut screen = Screen::open_with_store(mode, Some(store));
+        screen.save(&output_dir.join(format!("restored-{theme_name}.png")));
+
         let mut screen = Screen::open(mode);
         screen.press("cmd-n");
         screen.save(&output_dir.join(format!("connect-{theme_name}.png")));
@@ -181,6 +202,11 @@ struct Screen {
 
 impl Screen {
     fn open(mode: ThemeMode) -> Self {
+        Self::open_with_store(mode, None)
+    }
+
+    /// A window that keeps its tabs in `store`, starting with those saved there.
+    fn open_with_store(mode: ThemeMode, store: Option<Arc<Store>>) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(sqlview::assets::Assets),
@@ -204,7 +230,13 @@ impl Screen {
                     ..Default::default()
                 };
                 gpui_kit::open_window(options, cx, |window, cx| {
-                    cx.new(|cx| MainWindow::new(window, cx))
+                    cx.new(|cx| {
+                        let manifest = store
+                            .as_ref()
+                            .map(|store| store.load_tabs())
+                            .unwrap_or_default();
+                        MainWindow::restore(store, manifest, window, cx)
+                    })
                 })
             })
             .expect("open an offscreen window");
@@ -254,6 +286,8 @@ impl Screen {
     fn settle_for(&mut self, duration: Duration) {
         let rounds = duration.as_millis() / 5;
         for _ in 0..rounds {
+            // Timers run on the test's own clock: move it along with real time.
+            self.cx.advance_clock(Duration::from_millis(5));
             self.cx.run_until_parked();
             self.cx
                 .update_window(self.window, |_, window, cx| window.render_frame(cx))
