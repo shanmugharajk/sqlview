@@ -166,14 +166,23 @@ fn statement_and_trigger(
 /// The statement the cursor is in, extended to the cursor if it's typing past
 /// the statement's last token. Empty, at the cursor, when a `;` lies between.
 fn statement_around(text: &str, cursor: usize, dialect: Dialect) -> Range<usize> {
+    let tokens = crate::tokenize(text, dialect);
+    // A real `;`, not one inside a comment or a string.
+    let semicolon_between = |range: Range<usize>| {
+        tokens.iter().any(|token| {
+            token.kind == crate::TokenKind::Semicolon
+                && range.start <= token.range.start
+                && token.range.end <= range.end
+        })
+    };
     let statement = match statement_at(text, cursor, dialect) {
         // The cursor is above the first statement (in a leading comment, say).
         Some(statement) if statement.start > cursor => cursor..cursor,
         Some(statement) if statement.end >= cursor => statement,
-        Some(statement) if !text[statement.end..cursor].contains(';') => statement.start..cursor,
+        Some(statement) if !semicolon_between(statement.end..cursor) => statement.start..cursor,
         _ => cursor..cursor,
     };
-    within_paragraph(text, statement, cursor)
+    within_paragraph(text, &tokens, statement, cursor)
 }
 
 /// Statements that can't continue an earlier one, so starting a paragraph
@@ -185,31 +194,33 @@ const STARTS_ON_ITS_OWN: &[&str] = &[
 /// Scripts often leave out the `;` between statements and separate them by
 /// a blank line instead. For completion, a blank line followed by a
 /// statement that can't continue the one before (`UPDATE`, `DELETE`, …) ends it.
-fn within_paragraph(text: &str, statement: Range<usize>, cursor: usize) -> Range<usize> {
+/// Only real blank lines count, not one inside a string or a comment.
+fn within_paragraph(
+    text: &str,
+    tokens: &[crate::Token],
+    statement: Range<usize>,
+    cursor: usize,
+) -> Range<usize> {
     let mut start = statement.start;
     let mut end = statement.end;
-    let body = &text[statement.clone()];
-    let mut offset = 0;
-    while let Some(found) = body[offset..].find("\n") {
-        let line_start = offset + found + 1;
-        offset = line_start;
-        let rest = &body[line_start..];
-        let blank_before = body[..line_start - 1]
-            .rsplit('\n')
-            .next()
-            .is_some_and(|line| line.trim().is_empty());
-        let first_word: String = rest
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_ascii_alphabetic())
-            .collect();
-        let starts_statement = STARTS_ON_ITS_OWN
-            .iter()
-            .any(|keyword| keyword.eq_ignore_ascii_case(&first_word));
-        if !blank_before || !starts_statement {
+    let in_statement = tokens
+        .iter()
+        .filter(|token| statement.start <= token.range.start && token.range.end <= statement.end);
+    let mut previous: Option<&crate::Token> = None;
+    for token in in_statement {
+        let after_blank_line = previous.is_some_and(|previous| {
+            previous.kind == crate::TokenKind::Whitespace
+                && text[previous.range.clone()].matches('\n').count() >= 2
+        });
+        let starts_statement = token.kind == crate::TokenKind::Word
+            && STARTS_ON_ITS_OWN
+                .iter()
+                .any(|keyword| keyword.eq_ignore_ascii_case(&text[token.range.clone()]));
+        previous = Some(token);
+        if !after_blank_line || !starts_statement {
             continue;
         }
-        let boundary = statement.start + line_start;
+        let boundary = token.range.start;
         if boundary <= cursor {
             start = boundary;
         } else {

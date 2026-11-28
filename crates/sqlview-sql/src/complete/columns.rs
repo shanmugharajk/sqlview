@@ -292,7 +292,7 @@ impl<'a> Completer<'a> {
     fn listed_in_clause(&self, keyword: &str) -> Vec<String> {
         let before = &self.statement[..self.scope.prefix_start];
         let upper = before.to_ascii_uppercase();
-        let Some(at) = upper.rfind(keyword) else {
+        let Some(at) = rfind_word(&upper, keyword) else {
             return Vec::new();
         };
         before[at + keyword.len()..]
@@ -440,7 +440,7 @@ impl<'a> Completer<'a> {
         outer
             .iter()
             .filter_map(|source| source.reference_name())
-            .any(|name| inside.contains(&format!("{}.", name.to_lowercase())))
+            .any(|name| mentions_qualifier(&inside, &name.to_lowercase()))
     }
 
     /// In a trigger, the columns of the row `NEW` or `OLD` (as `qualifier`)
@@ -1207,4 +1207,27 @@ fn parenthesized_after(statement: &str, upper: &str, keyword: &str) -> Vec<Strin
         .map(|name| name.trim().trim_matches('"').to_lowercase())
         .filter(|name| !name.is_empty())
         .collect()
+}
+
+/// Whether `text` uses `name` as a qualifier (`s.id`), as a whole word: not
+/// the `s.` at the end of `sales.`.
+fn mentions_qualifier(text: &str, name: &str) -> bool {
+    let qualified = format!("{name}.");
+    text.match_indices(&qualified).any(|(at, _)| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_alphanumeric() && before != '_' && before != '.')
+    })
+}
+
+/// Where the last whole-word `word` starts in `text`: the `BY` of
+/// `GROUP BY`, not the one ending `created_by`.
+fn rfind_word(text: &str, word: &str) -> Option<usize> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    text.rmatch_indices(word).map(|(at, _)| at).find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(is_name) && !after.is_some_and(is_name)
+    })
 }

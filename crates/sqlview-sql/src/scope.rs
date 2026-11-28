@@ -236,6 +236,17 @@ const ENDS_FROM_LIST: &[&str] = &[
 
 /// Keywords that start the next clause after a table, so they're never its alias.
 const CLAUSE_KEYWORDS: &[&str] = &[
+    // Words that follow a table in other statements, never its alias:
+    // `DEFAULT VALUES`, `INDEXED BY`, `TRUNCATE t CASCADE`, `COPY t TO`.
+    "DEFAULT",
+    "INDEXED",
+    "NOT",
+    "CASCADE",
+    "RESTRICT",
+    "TO",
+    "ADD",
+    "RENAME",
+    "DROP",
     "WHERE",
     "GROUP",
     "ORDER",
@@ -1028,12 +1039,38 @@ pub(crate) fn is_closed(token: &str) -> bool {
         let tag = &token[..tag_len.min(token.len())];
         return token.len() >= tag_len * 2 && token.ends_with(tag);
     }
-    let closing = match token.chars().next() {
-        Some('[') => ']',
-        Some(quote) => quote,
+    // Postgres's `E'…'` escapes with backslashes; otherwise a quote is
+    // escaped by doubling it (`'it''s'`).
+    let (body, backslash_escapes) = match token.strip_prefix(['E', 'e']) {
+        Some(rest) if rest.starts_with('\'') => (rest, true),
+        _ => (token, false),
+    };
+    let mut chars = body.chars();
+    let (opening, closing) = match chars.next() {
+        Some('[') => ('[', ']'),
+        Some(quote) => (quote, quote),
         None => return true,
     };
-    token.chars().count() >= 2 && token.ends_with(closing)
+    let mut closed = false;
+    let mut escaped = false;
+    for c in chars {
+        if closed {
+            // A doubled quote reopened what looked closed: `'it''`.
+            if c == closing && closing == opening {
+                closed = false;
+                continue;
+            }
+            return false;
+        }
+        if escaped {
+            escaped = false;
+        } else if backslash_escapes && c == '\\' {
+            escaped = true;
+        } else if c == closing {
+            closed = true;
+        }
+    }
+    closed
 }
 
 /// `"Weird ""name"""` → `Weird "name"`, and likewise for `` ` `` and `[ ]`.
@@ -1064,6 +1101,22 @@ pub(crate) fn string_value(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_when_a_quote_is_closed() {
+        assert!(is_closed("'abc'"));
+        assert!(is_closed("'it''s'"));
+        assert!(!is_closed("'it''"), "a doubled quote doesn't close");
+        assert!(!is_closed("'abc"));
+        assert!(
+            is_closed("E'a\\'b'"),
+            "a backslash-escaped quote doesn't close it early"
+        );
+        assert!(!is_closed("E'a\\'"));
+        assert!(is_closed("[name]"));
+        assert!(!is_closed("[name"));
+        assert!(is_closed("\"a\"\"b\""));
+    }
 
     /// Analyzes `sql` at the `|` marker.
     fn at(sql: &str) -> Scope {

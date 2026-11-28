@@ -23,12 +23,7 @@ use crate::{Dialect, TokenKind, tokenize};
 pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(String, Vec<String>)> {
     let tokens: Vec<crate::Token> = tokenize(sql, dialect)
         .into_iter()
-        .filter(|token| {
-            !matches!(
-                token.kind,
-                TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
-            )
-        })
+        .filter(|token| !token.is_trivia())
         .collect();
     let mut found = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -38,6 +33,9 @@ pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(Str
             continue;
         }
         let condition = group_after(&tokens, index + 1);
+        if !lists_allowed_values(sql, &tokens[condition.clone()]) {
+            continue;
+        }
         let mut named: Vec<&str> = Vec::new();
         let mut values = Vec::new();
         for token in &tokens[condition] {
@@ -68,6 +66,35 @@ pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(Str
         }
     }
     found
+}
+
+/// Whether a condition can only mean "one of these values": built from
+/// `IN (…)`, `= ANY (ARRAY[…])`, `=` and `OR`. `NOT IN`, `<>`, `LIKE`, a
+/// range or a function call means something else.
+fn lists_allowed_values(sql: &str, condition: &[crate::Token]) -> bool {
+    const ALLOWED_WORDS: &[&str] = &["IN", "OR", "ANY", "ARRAY"];
+    condition.iter().enumerate().all(|(index, token)| {
+        let text = &sql[token.range.clone()];
+        match token.kind {
+            TokenKind::Operator => matches!(text, "=" | "::"),
+            TokenKind::Word if crate::is_keyword(text, crate::Dialect::Postgres) => {
+                ALLOWED_WORDS
+                    .iter()
+                    .any(|word| word.eq_ignore_ascii_case(text))
+                    || is_type_after_cast(sql, condition, index)
+            }
+            // A name followed by `(` is a function call.
+            TokenKind::Word => {
+                condition.get(index + 1).map(|next| next.kind) != Some(TokenKind::OpenParen)
+            }
+            _ => true,
+        }
+    })
+}
+
+/// Whether the word at `index` is the type in `'x'::text`.
+fn is_type_after_cast(sql: &str, condition: &[crate::Token], index: usize) -> bool {
+    index > 0 && &sql[condition[index - 1].range.clone()] == "::"
 }
 
 /// Records on `columns` the values each `CHECK` in `sql` allows, leaving
@@ -126,6 +153,29 @@ mod tests {
         assert_eq!(
             allowed_values(sql, COLUMNS, Dialect::Postgres),
             [("status".to_string(), vec!["pending".into(), "paid".into()])]
+        );
+    }
+
+    #[test]
+    fn ignores_checks_that_forbid_values_or_match_patterns() {
+        for sql in [
+            "CHECK (status NOT IN ('deleted', 'banned'))",
+            "CHECK (status <> 'a' AND status <> 'b')",
+            "CHECK (code LIKE 'A%' OR code LIKE 'B%')",
+            "CHECK (strftime('%Y', created) >= '2000')",
+        ] {
+            assert!(
+                allowed_values(sql, &["status", "code", "created"], Dialect::Sqlite).is_empty(),
+                "{sql}"
+            );
+        }
+        assert_eq!(
+            allowed_values(
+                "CHECK (status = 'a' OR status = 'b')",
+                &["status"],
+                Dialect::Sqlite
+            ),
+            [("status".to_string(), vec!["a".into(), "b".into()])]
         );
     }
 
