@@ -2,6 +2,7 @@
 
 use super::{Completer, Suggestion, SuggestionKind};
 use crate::Dialect;
+use crate::schema::Function;
 
 impl Completer<'_> {
     pub(super) fn keywords(&self, keywords: &[&str]) -> Vec<Suggestion> {
@@ -99,23 +100,75 @@ impl Completer<'_> {
             Dialect::Postgres => POSTGRES_FUNCTIONS,
         };
         let lowercase = !self.scope.prefix.chars().any(char::is_uppercase);
-        COMMON_FUNCTIONS
-            .iter()
-            .chain(dialect_only)
-            .map(|function| {
-                let name = if lowercase {
-                    function.to_string()
+        let built_in = COMMON_FUNCTIONS.iter().chain(dialect_only).map(|function| {
+            let name = if lowercase {
+                function.to_string()
+            } else {
+                function.to_uppercase()
+            };
+            Suggestion {
+                label: format!("{name}()"),
+                insert: format!("{name}("),
+                kind: SuggestionKind::Function,
+                detail: String::new(),
+            }
+        });
+        let default = self.dialect.default_namespace();
+        let own = self.schema.namespaces.iter().flat_map(|namespace| {
+            namespace.functions.iter().map(move |function| {
+                let qualified = if namespace.name == default {
+                    self.identifier(&function.name)
                 } else {
-                    function.to_uppercase()
+                    format!(
+                        "{}.{}",
+                        self.identifier(&namespace.name),
+                        self.identifier(&function.name)
+                    )
                 };
-                Suggestion {
-                    label: format!("{name}()"),
-                    insert: format!("{name}("),
-                    kind: SuggestionKind::Function,
-                    detail: String::new(),
-                }
+                self.function_suggestion(function, &qualified)
             })
+        });
+        own.chain(built_in).collect()
+    }
+
+    /// The database's own functions in `namespace`, for after `namespace.`.
+    /// Where a table goes, only those that return rows.
+    pub(super) fn functions_in(&self, namespace: &str, table_position: bool) -> Vec<Suggestion> {
+        self.schema
+            .namespaces
+            .iter()
+            .filter(|candidate| candidate.name.eq_ignore_ascii_case(namespace))
+            .flat_map(|namespace| &namespace.functions)
+            .filter(|function| !table_position || returns_rows(function))
+            .map(|function| self.function_suggestion(function, &self.identifier(&function.name)))
             .collect()
+    }
+
+    /// Whether the word before `qualifier.` puts a table here: `FROM`, `JOIN`, …
+    pub(super) fn typing_a_table(&self) -> bool {
+        let before = self.statement[..self.scope.prefix_start]
+            .trim_end_matches('.')
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"')
+            .trim_end();
+        let word = before
+            .rsplit(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        ["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "USING"]
+            .iter()
+            .any(|keyword| keyword.eq_ignore_ascii_case(word))
+            || before.ends_with(',')
+    }
+
+    /// A function of the database, written `written`, showing its signature.
+    fn function_suggestion(&self, function: &Function, written: &str) -> Suggestion {
+        Suggestion {
+            label: format!("{}()", function.name),
+            // Overloads differ only in their detail; the menu keeps the first.
+            insert: format!("{written}("),
+            kind: SuggestionKind::Function,
+            detail: format!("({}) → {}", function.arguments, function.result),
+        }
     }
 
     /// Keywords follow the case the user types: `sel` suggests `select`.
@@ -337,6 +390,12 @@ pub(super) const POSTGRES_FUNCTIONS: &[&str] = &[
     "split_part",
     "age",
 ];
+
+/// Whether a function returns rows, so it can stand where a table does.
+fn returns_rows(function: &Function) -> bool {
+    let result = function.result.trim_start().to_ascii_uppercase();
+    result.starts_with("SETOF") || result.starts_with("TABLE")
+}
 
 /// Keywords only Postgres has.
 const POSTGRES_ONLY: &[&str] = &["ILIKE", "NOT ILIKE", "RETURNING", "ON CONFLICT"];

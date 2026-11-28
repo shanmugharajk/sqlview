@@ -274,6 +274,11 @@ impl<'a> Completer<'a> {
                 detail: qualifier.to_string(),
             })
             .collect();
+        let in_namespace = [
+            in_namespace,
+            self.functions_in(qualifier, self.typing_a_table()),
+        ]
+        .concat();
         if !in_namespace.is_empty() {
             return [schema_joins, in_namespace].concat();
         }

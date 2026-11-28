@@ -10,6 +10,9 @@ table sales.refunds: id int pk, order_id int -> sales.orders(id), amount numeric
 table public.UserAccounts: userId int pk, displayName text
 table public.sessions: id int pk, userId int -> public.UserAccounts(userId), order int
 view public.recent_orders: id int, customer_id int, total numeric
+function sales.order_total(order_id bigint) -> numeric
+function sales.order_total(order_id bigint, with_tax boolean) -> numeric
+function public.slugify(text text) -> text
 
 == Starting a statement
 |
@@ -245,3 +248,12 @@ SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id WHERE c.na
 none
 SELECT * FROM sales.orders o WHERE o.total = |
 not: pending
+
+== The database's own functions
+SELECT slu|
+first: slugify()
+SELECT sales.|
+has: order_total()
+has: orders
+SELECT * FROM sales.orders o WHERE sales.order_total(o.id) > 0 AND order_t|
+first: order_total()

@@ -11,7 +11,8 @@
 //! first: customers c ON c.id = o.customer_id
 //! ```
 //!
-//! A view can carry its definition: `view ns.name: columns := SELECT …`.
+//! A view can carry its definition: `view ns.name: columns := SELECT …`, and
+//! `function ns.name(arguments) -> result` adds a function.
 //!
 //! `|` marks the cursor and `\n` a line break. A case holds one or more checks:
 //!
@@ -32,7 +33,9 @@ use std::path::Path;
 
 use sqlview_sql::Dialect;
 use sqlview_sql::complete::complete;
-use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
+use sqlview_sql::schema::{
+    ColumnInfo, ForeignKey, Function, Namespace, Relation, RelationKind, Schema,
+};
 
 #[test]
 fn completion_corpus() {
@@ -153,6 +156,8 @@ impl Corpus {
                 };
             } else if let Some(table) = line.strip_prefix("table ") {
                 add_relation(&mut corpus.schema, table, RelationKind::Table);
+            } else if let Some(function) = line.strip_prefix("function ") {
+                add_function(&mut corpus.schema, function);
             } else if let Some(view) = line.strip_prefix("view ") {
                 // `view ns.name: columns := SELECT …` gives it a definition.
                 let (spec, definition) = match view.split_once(" := ") {
@@ -204,6 +209,30 @@ impl Corpus {
             }
         }
         corpus
+    }
+}
+
+/// `schema.name(arguments) -> result`
+fn add_function(schema: &mut Schema, spec: &str) {
+    let (qualified, rest) = spec.split_once('(').expect("`name(arguments) -> result`");
+    let (arguments, result) = rest.split_once(") -> ").expect("`) -> result`");
+    let (namespace, name) = qualified.trim().split_once('.').expect("schema.name");
+    let function = Function {
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+        result: result.trim().to_string(),
+    };
+    match schema
+        .namespaces
+        .iter_mut()
+        .find(|existing| existing.name == namespace)
+    {
+        Some(existing) => existing.functions.push(function),
+        None => schema.namespaces.push(Namespace {
+            name: namespace.to_string(),
+            relations: Vec::new(),
+            functions: vec![function],
+        }),
     }
 }
 
