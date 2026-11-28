@@ -290,13 +290,14 @@ impl Lexer<'_> {
     }
 
     fn operator(&mut self) -> TokenKind {
-        // `--` and `/*` inside a run of operator characters start a comment.
+        let start = self.position;
         while self.position < self.bytes.len()
             && OPERATOR_CHARS.contains(&self.bytes[self.position])
         {
+            // A comment or a SQLite parameter can follow an operator with no space: `a=?1`, `a--x`.
             let rest = &self.bytes[self.position..];
             let starts_comment = rest.starts_with(b"--") || rest.starts_with(b"/*");
-            if starts_comment && !self.at_token_start() {
+            if self.position > start && (starts_comment || self.starts_sqlite_parameter()) {
                 break;
             }
             self.position += 1;
@@ -304,8 +305,16 @@ impl Lexer<'_> {
         TokenKind::Operator
     }
 
-    fn at_token_start(&self) -> bool {
-        self.position == 0 || !OPERATOR_CHARS.contains(&self.bytes[self.position - 1])
+    /// Whether a SQLite parameter (`?`, `?1`, `:name`, `@name`) starts here.
+    fn starts_sqlite_parameter(&self) -> bool {
+        if self.dialect != Dialect::Sqlite {
+            return false;
+        }
+        match self.bytes[self.position] {
+            b'?' => true,
+            b':' | b'@' => self.peek(1).is_some_and(is_word_start),
+            _ => false,
+        }
     }
 }
 
@@ -396,6 +405,31 @@ mod tests {
                 (TokenKind::Parameter, ":name"),
                 (TokenKind::Parameter, "?2"),
             ]
+        );
+    }
+
+    #[test]
+    fn sqlite_parameters_right_after_operators() {
+        assert_eq!(
+            kinds("a=?1 AND b>=:name", Dialect::Sqlite),
+            vec![
+                (TokenKind::Word, "a"),
+                (TokenKind::Operator, "="),
+                (TokenKind::Parameter, "?1"),
+                (TokenKind::Word, "AND"),
+                (TokenKind::Word, "b"),
+                (TokenKind::Operator, ">="),
+                (TokenKind::Parameter, ":name"),
+            ]
+        );
+        // Postgres `::` casts and `?|` JSON operators stay operators.
+        assert_eq!(
+            kinds("x::int", Dialect::Postgres)[1],
+            (TokenKind::Operator, "::")
+        );
+        assert_eq!(
+            kinds("j ?| k", Dialect::Postgres)[1],
+            (TokenKind::Operator, "?|")
         );
     }
 
