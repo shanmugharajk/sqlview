@@ -273,3 +273,27 @@ fn a_wrong_password_says_so() {
     }
     assert!(error.message.contains("password"), "{}", error.message);
 }
+
+#[test]
+fn queries_still_run_after_loading_the_schema() {
+    let Some(mut session) = connect() else { return };
+    session.load_schema().unwrap();
+    let (_, batches) = query(&mut session, "SELECT * FROM sales.orders");
+    let rows: usize = batches.iter().map(RowBatch::row_count).sum();
+    assert_eq!(rows, 200);
+}
+
+#[test]
+fn large_results_of_custom_types_never_stall() {
+    // A fresh session hasn't looked up the enum yet, and the lookup queues
+    // behind these 5,000 rows.
+    let Some(mut session) = connect() else { return };
+    let (columns, batches) = query(
+        &mut session,
+        "SELECT 'paid'::sales.order_status AS status FROM generate_series(1, 5000)",
+    );
+    let rows: usize = batches.iter().map(RowBatch::row_count).sum();
+    assert_eq!(rows, 5000);
+    assert_eq!(columns[0].name, "status");
+    assert_eq!(batches[0].cell(0, 0), Cell::Other("paid"));
+}

@@ -5,8 +5,18 @@
 //! *simple query* protocol, which runs it and returns every value in Postgres's
 //! own text form. The types decide how values are shown; the text guarantees
 //! every type, including extension types, shows exactly as Postgres prints it.
+//!
+//! One subtlety: for a type Postgres doesn't build in (an enum, a domain),
+//! preparing needs extra lookups, and those queue behind the running query.
+//! So while we wait for the types we keep reading the query's messages, or
+//! the connection would stall with both sides waiting. If the types take
+//! longer than a batch of rows, the result is shown untyped instead.
 
-use futures_util::{StreamExt, pin_mut};
+use std::collections::VecDeque;
+use std::pin::Pin;
+
+use futures_util::future::Either;
+use futures_util::{Stream, StreamExt, pin_mut};
 use sqlview_driver::{
     Column, Dialect, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementKind,
     StatementSummary, TypeKind,
@@ -33,20 +43,33 @@ pub async fn run_statement(
 ) -> Result<(), ExecutionError> {
     let range = offset..offset + statement.len();
     let kind = StatementKind::of(statement, Dialect::Postgres);
-    let (prepared, running) = futures_util::join!(
-        client.prepare(statement),
-        client.simple_query_raw(statement)
-    );
-    // Some statements can't be prepared but still run; their columns just stay untyped.
-    let prepared = prepared.ok();
-    let messages = running.map_err(|error| execution_error(&error, statement, offset))?;
+    // Poll the prepare once so its request goes out first, then send the query.
+    let mut prepare = Box::pin(client.prepare(statement));
+    let _ = futures_util::poll!(prepare.as_mut());
+    let messages = client
+        .simple_query_raw(statement)
+        .await
+        .map_err(|error| execution_error(&error, statement, offset))?;
     pin_mut!(messages);
 
+    let mut prepare = Some(prepare);
+    let mut prepared: Option<Statement> = None;
+    let mut buffered = VecDeque::new();
+    // A finished stream must not be polled again; tokio-postgres would report "connection closed".
+    let mut stream_ended = false;
     let mut result: Option<ResultInProgress> = None;
     let mut stopped_early = false;
     let mut rows_affected = None;
 
-    while let Some(message) = messages.next().await {
+    loop {
+        let message = match buffered.pop_front() {
+            Some(message) => message,
+            None if stream_ended => break,
+            None => match messages.next().await {
+                Some(message) => message,
+                None => break,
+            },
+        };
         let message = match message {
             Ok(message) => message,
             Err(error) if stopped_early && is_cancelled(&error) => break,
@@ -54,6 +77,10 @@ pub async fn run_statement(
         };
         match message {
             SimpleQueryMessage::RowDescription(names) => {
+                if let Some(pending) = prepare.take() {
+                    (prepared, stream_ended) =
+                        wait_for_types(pending, messages.as_mut(), &mut buffered).await;
+                }
                 let columns = describe_columns(&names, prepared.as_ref());
                 result = Some(ResultInProgress::new(&columns));
                 on_event(ExecutionEvent::ResultStarted {
@@ -97,6 +124,30 @@ pub async fn run_statement(
         Flow::Continue => Ok(()),
         Flow::Stop => Err(ExecutionError::Cancelled),
     }
+}
+
+/// Waits for the prepared statement's column types while still reading the
+/// query's messages into `buffered`, so the connection never stalls. Gives up
+/// on the types after a batch's worth of messages; some statements can't be
+/// prepared at all, and either way their columns are shown untyped.
+///
+/// Returns the prepared statement, if any, and whether the query's stream ended.
+async fn wait_for_types<F>(
+    mut prepare: Pin<Box<F>>,
+    mut messages: Pin<&mut impl Stream<Item = Result<SimpleQueryMessage, tokio_postgres::Error>>>,
+    buffered: &mut VecDeque<Result<SimpleQueryMessage, tokio_postgres::Error>>,
+) -> (Option<Statement>, bool)
+where
+    F: Future<Output = Result<Statement, tokio_postgres::Error>>,
+{
+    while buffered.len() < MAX_ROWS_PER_BATCH {
+        match futures_util::future::select(prepare.as_mut(), messages.next()).await {
+            Either::Left((prepared, _)) => return (prepared.ok(), false),
+            Either::Right((Some(message), _)) => buffered.push_back(message),
+            Either::Right((None, _)) => return (prepare.await.ok(), true),
+        }
+    }
+    (None, false)
 }
 
 /// A result's rows being collected into batches.
