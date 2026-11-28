@@ -20,122 +20,121 @@ impl<'a> Completer<'a> {
             .iter()
             .filter_map(|source| source.reference_name().map(str::to_lowercase))
             .collect();
-        let mut recursive = Vec::new();
-        let mut fresh = Vec::new();
-        let mut reused = Vec::new();
+        let mut tiers = Tiers::default();
         for source in joined.iter().rev() {
-            let (Some(reference), Some((namespace, relation))) =
-                (source.reference_name(), self.resolve_named(source))
-            else {
+            let Some(table) = self.joined_table(source) else {
                 continue;
             };
-            // CTEs join like the tables they stand for. Inside a recursive
-            // CTE's own body, joining to itself is the point: those lead.
-            for cte in self.visible_ctes() {
-                let (cte_namespace, cte_relation) = self.cte_relation(cte);
-                let inside_it = cte.body.start <= self.scope.prefix_start
-                    && self.scope.prefix_start <= cte.body.end;
-                let mut links = Vec::new();
-                for key in &relation.foreign_keys {
-                    if key
-                        .referenced_namespace
-                        .eq_ignore_ascii_case(&cte_namespace)
-                        && key
-                            .referenced_relation
-                            .eq_ignore_ascii_case(&cte_relation.name)
-                    {
-                        let pairs = referenced_columns(key, &cte_relation)
-                            .into_iter()
-                            .zip(key.columns.iter().cloned())
-                            .collect();
-                        links.push(Link { pairs });
-                    }
-                }
-                for key in &cte_relation.foreign_keys {
-                    if key.referenced_namespace.eq_ignore_ascii_case(namespace)
-                        && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
-                    {
-                        let pairs = key
-                            .columns
-                            .iter()
-                            .cloned()
-                            .zip(referenced_columns(key, relation))
-                            .collect();
-                        links.push(Link { pairs });
-                    }
-                }
-                for link in links {
-                    let alias = unique_alias(&cte.name, &taken, self.dialect);
-                    let condition = link.condition(&alias, reference, |name| self.identifier(name));
-                    let clause = format!(
-                        "{} {alias} {} {condition}",
-                        self.identifier(&cte.name),
-                        self.keyword_case("ON"),
-                    );
-                    let suggestion = Suggestion {
-                        label: clause.clone(),
-                        insert: clause,
-                        kind: SuggestionKind::Join,
-                        detail: "FK".into(),
-                        names: Names::Nothing,
-                    };
-                    if inside_it && self.scope.recursive {
-                        recursive.push(suggestion);
-                    } else {
-                        reused.push(suggestion);
-                    }
-                }
-            }
-            for (candidate_namespace, candidate, link) in self.links_from(namespace, relation) {
-                let already_joined = joined.iter().any(|other| {
-                    other.reference_name().is_some_and(|other_name| {
-                        self.resolve_named(other).is_some_and(
-                            |(other_namespace, other_relation)| {
-                                other_namespace == candidate_namespace
-                                    && other_relation.name == candidate.name
-                            },
-                        ) && already_written(
-                            &self.written,
-                            &link.condition(other_name, reference, |name| self.identifier(name)),
-                        )
-                    })
-                });
-                if already_joined {
-                    continue;
-                }
-                let alias = unique_alias(&candidate.name, &taken, self.dialect);
-                let condition = link.condition(&alias, reference, |name| self.identifier(name));
-                let clause = format!(
-                    "{} {alias} {} {condition}",
-                    self.table_name(candidate_namespace, &candidate.name),
-                    self.keyword_case("ON"),
-                );
-                let suggestion = Suggestion {
-                    label: clause.clone(),
-                    insert: clause,
-                    kind: SuggestionKind::Join,
-                    detail: "FK".into(),
-                    names: Names::Nothing,
-                };
-                if self.mentions_all(reference, link.second_columns()) {
-                    reused.push(suggestion);
+            self.cte_join_clauses(&table, &taken, &mut tiers);
+            self.table_join_clauses(&table, &taken, &joined, &mut tiers);
+        }
+        let mut clauses = tiers.in_order();
+        self.awaited_aliases_first(&mut clauses);
+        clauses
+    }
+
+    /// A source as a table to join to: its name in the query and its relation.
+    fn joined_table<'s>(&'s self, source: &'s Source) -> Option<JoinedTable<'s>> {
+        let (namespace, relation) = self.resolve_named(source)?;
+        Some(JoinedTable {
+            reference: source.reference_name()?,
+            namespace,
+            relation,
+        })
+    }
+
+    /// The clauses joining a visible CTE to `table`: CTEs join like the
+    /// tables they stand for. Inside a recursive CTE's own body, joining to
+    /// itself is the point: those lead.
+    fn cte_join_clauses(&self, table: &JoinedTable, taken: &[String], tiers: &mut Tiers) {
+        for cte in self.visible_ctes() {
+            let (cte_namespace, cte_relation) = self.cte_relation(cte);
+            let inside_it = cte.body.start <= self.scope.prefix_start
+                && self.scope.prefix_start <= cte.body.end;
+            let links = links_between(
+                table.namespace,
+                table.relation,
+                &cte_namespace,
+                &cte_relation,
+            );
+            for link in links.into_iter().map(Link::reversed) {
+                let written = self.identifier(&cte.name);
+                let clause = self.join_clause(&written, &cte.name, &link, table, taken);
+                if inside_it && self.scope.recursive {
+                    tiers.first.push(clause);
                 } else {
-                    fresh.push(suggestion);
+                    tiers.reused.push(clause);
                 }
             }
         }
-        recursive.extend(fresh);
-        recursive.extend(reused);
-        // An alias the query already uses but hasn't defined says which table
-        // is coming: `SELECT c.body FROM issues i JOIN |` → `comments c`.
+    }
+
+    /// The clauses joining a schema table to `table`, but for those already
+    /// written between the query's `joined` tables.
+    fn table_join_clauses(
+        &self,
+        table: &JoinedTable,
+        taken: &[String],
+        joined: &[&Source],
+        tiers: &mut Tiers,
+    ) {
+        for (candidate_namespace, candidate, link) in
+            self.links_from(table.namespace, table.relation)
+        {
+            let already_joined = joined.iter().any(|other| {
+                other.reference_name().is_some_and(|other_name| {
+                    self.resolve_named(other)
+                        .is_some_and(|(other_namespace, other_relation)| {
+                            other_namespace == candidate_namespace
+                                && other_relation.name == candidate.name
+                        })
+                        && already_written(
+                            &self.written,
+                            &link.condition(other_name, table.reference, |name| {
+                                self.identifier(name)
+                            }),
+                        )
+                })
+            });
+            if already_joined {
+                continue;
+            }
+            let written = self.table_name(candidate_namespace, &candidate.name);
+            let clause = self.join_clause(&written, &candidate.name, &link, table, taken);
+            if self.mentions_all(table.reference, link.second_columns()) {
+                tiers.reused.push(clause);
+            } else {
+                tiers.fresh.push(clause);
+            }
+        }
+    }
+
+    /// `written alias ON alias.x = table.y`, with an alias made from `name`
+    /// that none of the `taken` ones is.
+    fn join_clause(
+        &self,
+        written: &str,
+        name: &str,
+        link: &Link,
+        table: &JoinedTable,
+        taken: &[String],
+    ) -> Suggestion {
+        let alias = unique_alias(name, taken, self.dialect);
+        let condition = link.condition(&alias, table.reference, |name| self.identifier(name));
+        let clause = format!("{written} {alias} {} {condition}", self.keyword_case("ON"));
+        join_suggestion(clause)
+    }
+
+    /// An alias the query already uses but hasn't defined says which table
+    /// is coming: `SELECT c.body FROM issues i JOIN |` → `comments c`.
+    fn awaited_aliases_first(&self, clauses: &mut [Suggestion]) {
         let awaited = self.awaited_aliases();
-        recursive.sort_by_key(|suggestion| {
-            let alias = suggestion.label.split(' ').nth(1).unwrap_or_default();
+        clauses.sort_by_key(|clause| {
+            let alias = clause.label.split(' ').nth(1).unwrap_or_default();
             !awaited
                 .iter()
                 .any(|awaited| awaited.eq_ignore_ascii_case(alias))
         });
-        recursive
     }
 
     /// Qualifiers the statement uses (`c.body`) that no table in it defines.
@@ -205,10 +204,11 @@ impl<'a> Completer<'a> {
             links.push((target_namespace, target, Link { pairs }));
         }
         for (candidate_namespace, candidate) in self.schema.relations() {
-            for key in candidate.foreign_keys.iter().filter(|key| {
-                key.referenced_namespace.eq_ignore_ascii_case(namespace)
-                    && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
-            }) {
+            for key in candidate
+                .foreign_keys
+                .iter()
+                .filter(|key| points_at(key, namespace, relation))
+            {
                 let pairs = key
                     .columns
                     .iter()
@@ -230,104 +230,77 @@ impl<'a> Completer<'a> {
         let Some((newest, earlier)) = joined.split_last() else {
             return Vec::new();
         };
-        let (Some(newest_name), Some((newest_namespace, newest_relation))) =
-            (newest.reference_name(), self.resolve_named(newest))
-        else {
+        let Some(newest) = self.joined_table(newest) else {
             return Vec::new();
         };
-        // A table with several keys to the newest one, one of them used
-        // already (`t.assignee_id`), most likely joins along another
-        // (`t.reporter_id`): those come first.
-        let mut siblings = Vec::new();
-        let mut fresh = Vec::new();
-        let mut reused = Vec::new();
+        let mut tiers = Tiers::default();
         for source in earlier.iter().rev() {
-            let (Some(name), Some((namespace, relation))) =
-                (source.reference_name(), self.resolve_named(source))
+            if let Some(other) = self.joined_table(source) {
+                self.conditions_between(&newest, &other, &mut tiers);
+            }
+        }
+        let mut conditions = tiers.in_order();
+        alias_named_keys_first(&mut conditions, newest.reference);
+        conditions
+    }
+
+    /// The conditions joining the `newest` table to an `other` one before it:
+    /// the other's keys to it first, then its own keys to the other.
+    ///
+    /// A table with several keys to the newest one, one of them used already
+    /// (`t.assignee_id`), most likely joins along another (`t.reporter_id`):
+    /// those lead.
+    fn conditions_between(&self, newest: &JoinedTable, other: &JoinedTable, tiers: &mut Tiers) {
+        let keys_to_newest: Vec<&ForeignKey> = other
+            .relation
+            .foreign_keys
+            .iter()
+            .filter(|key| points_at(key, newest.namespace, newest.relation))
+            .collect();
+        let a_key_is_used = keys_to_newest
+            .iter()
+            .any(|key| self.mentions_all(other.reference, key.columns.iter().map(String::as_str)));
+        let links = links_between(
+            other.namespace,
+            other.relation,
+            newest.namespace,
+            newest.relation,
+        );
+        for link in links.into_iter().map(Link::reversed) {
+            let Some(condition) = self.unwritten_part(&link, newest.reference, other.reference)
             else {
                 continue;
             };
-            let keys_to_newest: Vec<&ForeignKey> = relation
-                .foreign_keys
-                .iter()
-                .filter(|key| {
-                    key.referenced_namespace
-                        .eq_ignore_ascii_case(newest_namespace)
-                        && key
-                            .referenced_relation
-                            .eq_ignore_ascii_case(&newest_relation.name)
-                })
-                .collect();
-            let a_key_is_used = keys_to_newest
-                .iter()
-                .any(|key| self.mentions_all(name, key.columns.iter().map(String::as_str)));
-            // `links_between` lists the newest table's own keys first; the
-            // other way round reads better, so take them in reverse groups.
-            let (mine, theirs): (Vec<Link>, Vec<Link>) = {
-                let all = links_between(newest_namespace, newest_relation, namespace, relation);
-                let own_keys = newest_relation
-                    .foreign_keys
-                    .iter()
-                    .filter(|key| {
-                        key.referenced_namespace.eq_ignore_ascii_case(namespace)
-                            && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
-                    })
-                    .count();
-                let mut all = all.into_iter();
-                (all.by_ref().take(own_keys).collect(), all.collect())
-            };
-            for link in theirs.into_iter().chain(mine) {
-                let condition = link.condition(newest_name, name, |name| self.identifier(name));
-                // Of a composite key, only the pairs not written yet.
-                let remaining: Vec<&str> = condition
-                    .split(" AND ")
-                    .filter(|pair| !already_written(&self.written, pair))
-                    .collect();
-                if remaining.is_empty() {
-                    continue;
-                }
-                let condition = remaining.join(" AND ");
-                let suggestion = Suggestion {
-                    label: condition.clone(),
-                    insert: condition,
-                    kind: SuggestionKind::Join,
-                    detail: "FK".into(),
-                    names: Names::Nothing,
-                };
-                let other_side_used = self.mentions_all(name, link.second_columns())
-                    || self.mentions_all(newest_name, link.first_columns());
-                let sibling_key = a_key_is_used
-                    && keys_to_newest.len() > 1
-                    && keys_to_newest.iter().any(|key| {
-                        key.columns
-                            .iter()
-                            .map(String::as_str)
-                            .eq(link.second_columns())
-                    });
-                if other_side_used {
-                    reused.push(suggestion);
-                } else if sibling_key {
-                    siblings.push(suggestion);
-                } else {
-                    fresh.push(suggestion);
-                }
+            let other_side_used = self.mentions_all(other.reference, link.second_columns())
+                || self.mentions_all(newest.reference, link.first_columns());
+            let sibling_key = a_key_is_used
+                && keys_to_newest.len() > 1
+                && keys_to_newest.iter().any(|key| {
+                    key.columns
+                        .iter()
+                        .map(String::as_str)
+                        .eq(link.second_columns())
+                });
+            let suggestion = join_suggestion(condition);
+            if other_side_used {
+                tiers.reused.push(suggestion);
+            } else if sibling_key {
+                tiers.first.push(suggestion);
+            } else {
+                tiers.fresh.push(suggestion);
             }
         }
-        siblings.extend(fresh);
-        siblings.extend(reused);
-        // The alias can name the key: `JOIN users assignee ON |` → `assignee_id`,
-        // `JOIN users a ON |` → `assignee_id` too, `inviter` → `invited_by`.
-        let alias = newest_name.to_ascii_lowercase();
-        siblings.sort_by_key(|suggestion| {
-            !suggestion
-                .label
-                .split([' ', '=', '.'])
-                .filter(|part| {
-                    !part.is_empty() && *part != "id" && !part.eq_ignore_ascii_case(&alias)
-                })
-                .any(|column| names_a_key(&alias, &column.to_ascii_lowercase()))
-        });
-        siblings
+    }
+
+    /// `link`'s condition between `first` and `second`, but for the pairs of
+    /// a composite key already written. `None` when all of them are.
+    fn unwritten_part(&self, link: &Link, first: &str, second: &str) -> Option<String> {
+        let condition = link.condition(first, second, |name| self.identifier(name));
+        let remaining: Vec<&str> = condition
+            .split(" AND ")
+            .filter(|pair| !already_written(&self.written, pair))
+            .collect();
+        (!remaining.is_empty()).then(|| remaining.join(" AND "))
     }
 
     /// Right after `t.fk_column =`: the column the key points at, in the
@@ -542,6 +515,62 @@ impl<'a> Completer<'a> {
     }
 }
 
+/// A table already in the query, as joins see it.
+struct JoinedTable<'s> {
+    /// Its name in the query: its alias, or else its own name.
+    reference: &'s str,
+    namespace: &'s str,
+    relation: &'s Relation,
+}
+
+/// Join suggestions in three tiers, each kept in the order found.
+#[derive(Default)]
+struct Tiers {
+    /// What leads: a recursive CTE joining itself, or another key to a
+    /// table that one key already joins.
+    first: Vec<Suggestion>,
+    fresh: Vec<Suggestion>,
+    /// Along a key the query already uses.
+    reused: Vec<Suggestion>,
+}
+
+impl Tiers {
+    fn in_order(self) -> Vec<Suggestion> {
+        [self.first, self.fresh, self.reused].concat()
+    }
+}
+
+/// A whole join clause or condition, from a foreign key.
+fn join_suggestion(text: String) -> Suggestion {
+    Suggestion {
+        label: text.clone(),
+        insert: text,
+        kind: SuggestionKind::Join,
+        detail: "FK".into(),
+        names: Names::Nothing,
+    }
+}
+
+/// The alias can name the key: `JOIN users assignee ON |` → `assignee_id`,
+/// `JOIN users a ON |` → `assignee_id` too, `inviter` → `invited_by`. Those
+/// conditions come first.
+fn alias_named_keys_first(conditions: &mut [Suggestion], alias: &str) {
+    let alias = alias.to_ascii_lowercase();
+    conditions.sort_by_key(|condition| {
+        !condition
+            .label
+            .split([' ', '=', '.'])
+            .filter(|part| !part.is_empty() && *part != "id" && !part.eq_ignore_ascii_case(&alias))
+            .any(|column| names_a_key(&alias, &column.to_ascii_lowercase()))
+    });
+}
+
+/// Whether foreign `key` points at `relation` in `namespace`.
+fn points_at(key: &ForeignKey, namespace: &str, relation: &Relation) -> bool {
+    key.referenced_namespace.eq_ignore_ascii_case(namespace)
+        && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
+}
+
 /// Whether an alias points at a key column: the column starts with the whole
 /// alias (`a`, `assignee`), or they share a stem of four letters or more
 /// (`inviter`, `invited_by`).
@@ -561,6 +590,17 @@ pub(super) struct Link {
 }
 
 impl Link {
+    /// The same link, from the second table's side.
+    fn reversed(self) -> Link {
+        Link {
+            pairs: self
+                .pairs
+                .into_iter()
+                .map(|(first, second)| (second, first))
+                .collect(),
+        }
+    }
+
     fn first_columns(&self) -> impl Iterator<Item = &str> {
         self.pairs.iter().map(|(first, _)| first.as_str())
     }
@@ -595,10 +635,6 @@ pub(super) fn links_between(
     second: &Relation,
 ) -> Vec<Link> {
     let mut links = Vec::new();
-    let points_at = |key: &ForeignKey, namespace: &str, relation: &Relation| {
-        key.referenced_namespace.eq_ignore_ascii_case(namespace)
-            && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
-    };
     // `first` references `second`.
     for key in first
         .foreign_keys
