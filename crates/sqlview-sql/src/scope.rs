@@ -124,7 +124,7 @@ pub enum Context {
 pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let tokens = tokenize(statement, dialect);
     let cursor = cursor.min(statement.len());
-    let reader = Reader::new(statement, &tokens);
+    let reader = Reader::new(statement, &tokens, dialect);
 
     let (prefix, prefix_start, word_end) = word_being_typed(statement, &tokens, cursor);
     let ctes = reader.ctes();
@@ -257,10 +257,11 @@ struct Reader<'a> {
     tokens: Vec<&'a Token>,
     /// For each token, the byte range of the innermost parenthesis group around it.
     groups: Vec<Range<usize>>,
+    dialect: Dialect,
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &'a str, all_tokens: &'a [Token]) -> Self {
+    fn new(text: &'a str, all_tokens: &'a [Token], dialect: Dialect) -> Self {
         let tokens: Vec<&Token> = all_tokens
             .iter()
             .filter(|token| !token.is_trivia())
@@ -270,6 +271,7 @@ impl<'a> Reader<'a> {
             text,
             tokens,
             groups,
+            dialect,
         }
     }
 
@@ -539,7 +541,12 @@ impl<'a> Reader<'a> {
             });
         }
         if self.kind(last) == Some(TokenKind::CloseParen) && rest.len() >= 2 {
-            // An unaliased call is named after its function: `count(*)` → `count`.
+            // An unaliased call is named after its function in Postgres
+            // (`count(*)` → `count`); SQLite names it as written.
+            if self.dialect == Dialect::Sqlite {
+                let first = self.tokens[*rest.first()?].range.start;
+                return Some(self.text[first..self.tokens[last].range.end].to_string());
+            }
             let open = (0..rest.len()).rev().find(|&position| {
                 self.kind(rest[position]) == Some(TokenKind::OpenParen)
                     && self.matching_paren(rest[position]) == last
@@ -610,7 +617,14 @@ impl<'a> Reader<'a> {
                 && self.is_any_word(index - 2, &["IS", "NOT"]);
             !is_distinct_from
         } else if self.is_word(index, "UPDATE") {
-            !previous_is("DO") && !previous_is("FOR")
+            // Not `DO UPDATE`, `FOR UPDATE`, or a trigger's event (`AFTER UPDATE OF …`).
+            !previous_is("DO")
+                && !previous_is("FOR")
+                && !previous_is("BEFORE")
+                && !previous_is("AFTER")
+                && !previous_is("OF")
+                && !self.is_word(index + 1, "OF")
+                && !self.is_word(index + 1, "ON")
         } else if self.is_word(index, "USING") {
             self.is_word(0, "DELETE") && self.kind(index + 1) != Some(TokenKind::OpenParen)
         } else if self.is_word(index, "ON") {
@@ -655,6 +669,15 @@ impl<'a> Reader<'a> {
         while self.is_any_word(index, &["LATERAL", "ONLY", "TABLE"]) {
             lateral |= self.is_word(index, "LATERAL");
             index += 1;
+        }
+        // SQLite's `UPDATE OR IGNORE t`.
+        if self.is_word(index, "OR")
+            && self.is_any_word(
+                index + 1,
+                &["REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK"],
+            )
+        {
+            index += 2;
         }
         let position = self.tokens.get(index)?.range.start;
         let (relation, after) = if self.kind(index) == Some(TokenKind::OpenParen) {

@@ -46,15 +46,27 @@ pub(super) fn match_quality(suggestion: &Suggestion, typed: &str) -> Option<u8> 
             {
                 Some(2)
             } else if typed.chars().count() >= 3 && is_subsequence(&typed, candidate) {
-                // Letters in order, like `ordln` for `order_lines`. Too loose for one or two letters.
-                Some(3)
+                // Letters in order, like `ordln` for `order_lines`. Too loose for one
+                // or two letters. Better when they hit the starts of its words.
+                if hits_word_starts(&typed, first_word) {
+                    Some(3)
+                } else {
+                    Some(4)
+                }
             } else if typed.chars().count() >= 5 && one_slip_from(&typed, candidate) {
-                Some(4)
+                Some(5)
             } else {
                 None
             }
         })
         .min()
+}
+
+/// Whether the letters typed, in order, take in the first letter of each of
+/// the name's words but the first: `plt` → `PlaylistTrack` (`T`), not `Playlist`.
+fn hits_word_starts(typed: &str, name: &str) -> bool {
+    let starts = initials(name);
+    starts.len() > 1 && is_subsequence(&starts[1..], typed)
 }
 
 pub(super) fn is_subsequence(needle: &str, haystack: &str) -> bool {

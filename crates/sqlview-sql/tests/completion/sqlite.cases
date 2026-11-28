@@ -124,7 +124,6 @@ has: Listener
 UPDATE OR IGNORE Track SET |
 first: TrackId
 has: UnitPrice
-gap: open, from the second independent review
 INSERT INTO Genre DEF|
 first: DEFAULT VALUES
 
@@ -165,13 +164,11 @@ PRAGMA foreign_key_list(Vo|
 first: Vote
 PRAGMA index_list(plt|
 first: PlaylistTrack
-gap: open, from the second independent review
 # A pragma can be scoped to one database.
 PRAGMA archive.|
 has: table_info
 has: journal_mode
 not: Play
-gap: open, from the second independent review
 
 == Tables and attached databases
 SELECT * FROM |
@@ -199,7 +196,6 @@ top: Playlist
 has: PlaylistTrack
 SELECT * FROM plt|
 first: PlaylistTrack
-gap: open, from the second independent review
 SELECT * FROM playlisttrack|
 first: PlaylistTrack
 SELECT * FROM lsitener|
@@ -272,7 +268,6 @@ SELECT * FROM Vote v JOIN PlaylistTrack pt USING (|
 exactly: PlaylistId, TrackId
 SELECT * FROM Vote v JOIN PlaylistTrack pt USING (PlaylistId, |
 exactly: TrackId
-gap: open, from the second independent review
 SELECT * FROM Genre g JOIN |
 has: Genre g2 ON g2.GenreId = g.ParentGenreId
 has: Track t ON t.GenreId = g.GenreId
@@ -320,7 +315,6 @@ SELECT * FROM Track JOIN |
 first: Album a ON a.AlbumId = Track.AlbumId
 SELECT * FROM main.Track t JOIN main.|
 first: Album a ON a.AlbumId = t.AlbumId
-gap: open, from the second independent review
 SELECT * FROM Track t JOIN gnre|
 first: Genre g ON g.GenreId = t.GenreId
 SELECT * FROM Track t JOIN pt|
@@ -367,13 +361,10 @@ first: TrackId
 # rowid is hidden until asked for.
 SELECT t.row| FROM Track t
 first: rowid
-gap: open, from the second independent review
 SELECT * FROM Track WHERE rowi|
 first: rowid
-gap: open, from the second independent review
 SELECT row| FROM Track
 top: rowid
-gap: open, from the second independent review
 SELECT rowid, | FROM Track
 first: TrackId
 has: Title
@@ -552,7 +543,6 @@ INSERT INTO Play (ListenerId, TrackId, Device) VALUES (1, 2, 'web'), (1, 3, '|
 exactly: phone, desktop, web, speaker
 SELECT CASE Plan WHEN '| FROM Listener
 exactly: free, premium, family
-gap: open, from the second independent review
 SELECT CASE WHEN Device = 'phone' THEN 1 WHEN Device = '|' THEN 2 END FROM Play
 has: desktop
 has: speaker
@@ -590,7 +580,6 @@ first: UPDATE SET
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET |
 first: Position
 has: AddedAt
-gap: open, from the second independent review
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.|
 exactly: PlaylistId, TrackId, Position, AddedAt
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = exc|
@@ -614,7 +603,6 @@ not: Email
 INSERT INTO archive.Play SELECT | FROM main.Play
 first: PlayId
 has: Seconds
-gap: open, from the second independent review
 INSERT INTO archive.Play (PlayId, ListenerId) SELECT p.| FROM Play p WHERE p.PlayedAt < '2020'
 exactly: PlayId, ListenerId, TrackId, PlayedAt, Device, Seconds
 UPDATE Track AS t SET UnitPrice = a.Price FROM Album a WHERE a.AlbumId = t.|
@@ -626,7 +614,6 @@ not: Price
 # The subquery has to return what the left side is compared with.
 DELETE FROM Track WHERE TrackId NOT IN (SELECT | FROM PlaylistTrack)
 first: TrackId
-gap: open, from the second independent review
 
 == Triggers
 CREATE TRIGGER trg_play |
@@ -647,7 +634,6 @@ not: PlayId
 CREATE TRIGGER trg_price AFTER UPDATE OF | ON Track
 first: TrackId
 has: UnitPrice
-gap: open, from the second independent review
 CREATE TRIGGER trg_price AFTER UPDATE OF UnitPrice ON Track |
 has: BEGIN
 has: FOR EACH ROW
@@ -661,7 +647,6 @@ CREATE TRIGGER trg_play AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = Byte
 first: TrackId
 has: Seconds
 not: Bytes
-gap: open, from the second independent review
 create trigger trg_price after update on Track begin update Album set Price = new.|
 exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
 CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN INSERT INTO archive.DeletedTrack (TrackId, Title) VALUES (OLD.|
@@ -817,7 +802,6 @@ first: Plays
 # SQLite names an unaliased expression after its text.
 WITH x AS (SELECT count(*) FROM Play) SELECT x.| FROM x
 exactly: count(*)
-gap: open, from the second independent review
 WITH old AS (SELECT * FROM archive.Play) SELECT o.| FROM old o
 exactly: PlayId, ListenerId, TrackId, PlayedAt, Device
 # A CTE shadows the table of the same name, unless the database is spelled out.

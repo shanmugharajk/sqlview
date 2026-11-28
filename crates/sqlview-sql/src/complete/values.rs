@@ -49,6 +49,19 @@ pub(super) fn inside_string(
             && (cursor < token.range.end
                 || (cursor == token.range.end && !is_closed(&text[token.range.clone()])))
     })?;
+    // A string still being typed has no closing quote yet and swallows the
+    // rest of the query: read it as if the quote closed where the word ends.
+    if !is_closed(&text[string.range.clone()]) {
+        let end = cursor + word_length(&text[cursor..]);
+        let closed = format!("{}'{}", &text[..end], &text[end..]);
+        let tokens = tokenize(&closed, dialect);
+        let mut completions = inside_string(&closed, &tokens, cursor, schema, dialect)?;
+        completions.replace.end = completions.replace.end.min(end);
+        for suggestion in &mut completions.suggestions {
+            suggestion.insert.push('\'');
+        }
+        return Some(completions);
+    }
     let (statement, trigger) = statement_and_trigger(text, string.range.start, dialect);
     let statement_text = &text[statement.clone()];
     let string_start = string.range.start - statement.start;
@@ -58,20 +71,13 @@ pub(super) fn inside_string(
     let target = target_at(statement_text, string_start, dialect)?;
     let (values, type_name) = completer.values_for(&target)?;
 
-    let closed = is_closed(&text[string.range.clone()]);
     let content_start = string.range.start + 1;
-    let replace_end = if closed {
-        string.range.end - 1
-    } else {
-        cursor + word_length(&text[cursor..])
-    };
-    // An open string gets its closing quote along with the value.
-    let closing = if closed { "" } else { "'" };
+    let replace_end = string.range.end - 1;
     let mut suggestions: Vec<Suggestion> = values
         .iter()
         .map(|value| Suggestion {
             label: value.clone(),
-            insert: format!("{}{closing}", value.replace('\'', "''")),
+            insert: value.replace('\'', "''"),
             kind: SuggestionKind::Value,
             detail: type_name.to_lowercase(),
         })

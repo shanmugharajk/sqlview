@@ -341,6 +341,17 @@ impl<'a> Completer<'a> {
     /// Join clauses for the tables of `namespace`, written without it, for
     /// after `JOIN namespace.`.
     pub(super) fn join_clauses_in(&self, namespace: &str) -> Vec<Suggestion> {
+        // Tables in the default namespace are written bare already.
+        if namespace.eq_ignore_ascii_case(self.dialect.default_namespace()) {
+            return self
+                .join_clauses()
+                .into_iter()
+                .filter(|suggestion| {
+                    let table = suggestion.label.split(' ').next().unwrap_or_default();
+                    !table.contains('.')
+                })
+                .collect();
+        }
         let prefix = format!("{}.", self.identifier(namespace));
         self.join_clauses()
             .into_iter()
@@ -400,9 +411,20 @@ impl<'a> Completer<'a> {
             .flat_map(|source| self.columns_of(source))
             .map(|column| column.name.to_lowercase())
             .collect();
+        // Those already in the list aren't offered again.
+        let list = self.statement[..self.scope.prefix_start]
+            .rsplit('(')
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        let listed: Vec<&str> = list
+            .split(',')
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
         self.columns_of(newest)
             .into_iter()
             .filter(|column| earlier_names.contains(&column.name.to_lowercase()))
+            .filter(|column| !listed.contains(&column.name.to_lowercase().as_str()))
             .map(|column| Suggestion {
                 label: column.name.to_string(),
                 insert: self.identifier(column.name),

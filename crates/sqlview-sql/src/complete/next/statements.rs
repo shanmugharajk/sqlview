@@ -51,7 +51,7 @@ const TRIGGER_EVENTS: &[&str] = &["INSERT", "UPDATE", "DELETE", "UPDATE OF"];
 const ALTER_TABLE_ACTIONS: &[&str] = &["ADD COLUMN", "RENAME TO", "RENAME COLUMN", "DROP COLUMN"];
 
 /// The pragmas worth offering, and the values the common ones take.
-const PRAGMAS: &[&str] = &[
+pub(in crate::complete) const PRAGMAS: &[&str] = &[
     "foreign_keys",
     "journal_mode",
     "synchronous",

@@ -13,6 +13,8 @@
 
 mod statements;
 
+pub(super) use statements::PRAGMAS;
+
 use crate::{Dialect, Token, TokenKind, is_keyword, tokenize};
 
 /// What the grammar expects at the cursor, when it knows better than the

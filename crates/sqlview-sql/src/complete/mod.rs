@@ -250,6 +250,15 @@ struct ColumnOf<'a> {
 
 impl<'a> Completer<'a> {
     fn candidates(&self) -> Vec<Suggestion> {
+        // `PRAGMA schema.|`: the pragmas, not the schema's tables.
+        let in_pragma = self
+            .statement
+            .trim_start()
+            .get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("PRAGMA"));
+        if in_pragma && matches!(self.scope.context, Context::Member { .. }) {
+            return self.literal_words(next::PRAGMAS);
+        }
         // Inside a string or comment, or after `alias.`, the scope knows best.
         if matches!(
             self.scope.context,

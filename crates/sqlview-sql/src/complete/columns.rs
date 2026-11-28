@@ -21,21 +21,36 @@ impl<'a> Completer<'a> {
             .iter()
             .map(|source| source.group.clone())
             .max_by_key(|group| group.start);
+        // An `INSERT`'s target is written to, not read: `INSERT INTO t SELECT |`.
+        let feeding_an_insert = self.statement_starts_with(&["INSERT", "REPLACE"])
+            && next::clause(self.statement, self.scope.prefix_start, self.dialect)
+                == Clause::Select;
+        let target = feeding_an_insert.then(|| {
+            self.scope
+                .sources
+                .iter()
+                .min_by_key(|source| source.position)
+        });
         let (own, outer): (Vec<&Source>, Vec<&Source>) = self
             .scope
             .sources
             .iter()
+            .filter(|source| {
+                target
+                    .flatten()
+                    .is_none_or(|target| !std::ptr::eq(*source, target))
+            })
             .partition(|source| Some(&source.group) == own_group.as_ref());
+        let correlated = own_group
+            .as_ref()
+            .is_some_and(|group| self.is_correlated(group, &outer));
         let own_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = own
             .iter()
             .map(|source| (source.reference_name(), self.columns_of(source)))
             .collect();
         // A correlated subquery uses the outer tables, so a name they share
         // with it is ambiguous to the reader: qualify it.
-        let outer_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = if own_group
-            .as_ref()
-            .is_some_and(|group| self.is_correlated(group, &outer))
-        {
+        let outer_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = if correlated {
             outer
                 .iter()
                 .map(|source| (source.reference_name(), self.columns_of(source)))
@@ -59,12 +74,39 @@ impl<'a> Completer<'a> {
                 suggestions.push(self.column_suggestion(reference.filter(|_| ambiguous), column));
             }
         }
-        for source in outer {
-            if let Some(reference) = source.reference_name() {
-                for column in self.columns_of(source) {
-                    suggestions.push(self.column_suggestion(Some(reference), &column));
+        // SQLite tables have a `rowid` too: offered once its name is being typed.
+        if self.dialect == crate::Dialect::Sqlite && !self.scope.prefix.is_empty() {
+            for source in &own {
+                if self.resolve_in_schema(source).is_some_and(|(_, relation)| {
+                    relation.kind == crate::schema::RelationKind::Table
+                }) {
+                    let reference = source.reference_name().filter(|_| own.len() > 1);
+                    let rowid = ColumnOf {
+                        name: "rowid",
+                        type_name: "integer",
+                        values: &[],
+                    };
+                    suggestions.push(self.column_suggestion(reference, &rowid));
                 }
             }
+        }
+        // A correlated subquery can use the outer query's columns, qualified.
+        if correlated {
+            for source in outer {
+                if let Some(reference) = source.reference_name() {
+                    for column in self.columns_of(source) {
+                        suggestions.push(self.column_suggestion(Some(reference), &column));
+                    }
+                }
+            }
+        }
+        // `x IN (SELECT |`: the column matching `x` comes first.
+        if let Some(compared) = own_group.as_ref().and_then(|group| {
+            super::values::compared_column(self.statement, group.start, self.dialect)
+        }) {
+            suggestions.sort_by_key(|suggestion| {
+                suggestion.label.rsplit('.').next() != Some(compared.name.as_str())
+            });
         }
         self.order_for_clause(suggestions)
     }
@@ -116,7 +158,8 @@ impl<'a> Completer<'a> {
         else {
             return Vec::new();
         };
-        self.columns_of(target)
+        let mut suggestions: Vec<Suggestion> = self
+            .columns_of(target)
             .iter()
             .filter(|column| {
                 !listed
@@ -124,7 +167,32 @@ impl<'a> Completer<'a> {
                     .any(|name| name.eq_ignore_ascii_case(column.name))
             })
             .map(|column| self.column_suggestion(None, column))
-            .collect()
+            .collect();
+        // `ON CONFLICT (key) DO UPDATE SET |`: the key's columns rarely change, so they go last.
+        if let Some(after) = self.statement.to_uppercase().find("CONFLICT")
+            && self.statement_mentions("DO")
+        {
+            let key = self.statement[after..]
+                .split_once('(')
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .map(|(key, _)| key.to_lowercase())
+                .unwrap_or_default();
+            let key: Vec<&str> = key.split(',').map(str::trim).collect();
+            suggestions
+                .sort_by_key(|suggestion| key.contains(&suggestion.label.to_lowercase().as_str()));
+        }
+        suggestions
+    }
+
+    /// Whether the statement's first word is one of `words`.
+    fn statement_starts_with(&self, words: &[&str]) -> bool {
+        let first = self
+            .statement
+            .trim_start()
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        words.iter().any(|word| word.eq_ignore_ascii_case(first))
     }
 
     /// Whether the statement uses `word` as a word anywhere.
@@ -179,6 +247,29 @@ impl<'a> Completer<'a> {
                 })
                 .collect(),
         )
+    }
+
+    /// After `TrackId = NEW.|`: the column named like the one compared comes first.
+    fn compared_name_first(&self, suggestions: &mut [Suggestion]) {
+        let before_member = self.statement[..self.scope.prefix_start]
+            .trim_end_matches('.')
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
+        // In `SET a = NEW.|` it's an assignment, not a comparison: no reordering.
+        let nearest_clause = before_member
+            .to_uppercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .rev()
+            .find(|word| ["SET", "WHERE", "ON", "WHEN", "AND", "OR"].contains(word))
+            .map(str::to_string);
+        if nearest_clause.as_deref() == Some("SET") {
+            return;
+        }
+        if let Some(compared) =
+            super::values::compared_column(self.statement, before_member.len(), self.dialect)
+        {
+            suggestions
+                .sort_by_key(|suggestion| !suggestion.label.eq_ignore_ascii_case(&compared.name));
+        }
     }
 
     /// With no table in the query yet (`SELECT full_n|`): every column in the
@@ -267,14 +358,28 @@ impl<'a> Completer<'a> {
     pub(super) fn members(&self, qualifier: &str) -> Vec<Suggestion> {
         // `NEW.` and `OLD.` in a trigger: the row of its table.
         if let Some(columns) = self.trigger_row(qualifier) {
-            return columns
+            let mut suggestions: Vec<Suggestion> = columns
                 .iter()
                 .map(|column| self.column_suggestion(None, column))
                 .collect();
+            self.compared_name_first(&mut suggestions);
+            return suggestions;
         }
         // `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the row that wasn't inserted.
         if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.statement_mentions("CONFLICT") {
-            return self.target_columns(&[]);
+            let target = self
+                .scope
+                .all_sources
+                .iter()
+                .min_by_key(|source| source.position);
+            return target
+                .map(|target| {
+                    self.columns_of(target)
+                        .iter()
+                        .map(|column| self.column_suggestion(None, column))
+                        .collect()
+                })
+                .unwrap_or_default();
         }
         let source = self.scope.sources.iter().find(|source| {
             source
@@ -296,12 +401,28 @@ impl<'a> Completer<'a> {
                     detail: column.type_name.to_lowercase(),
                 })
                 .collect();
+            if self.dialect == crate::Dialect::Sqlite
+                && !self.scope.prefix.is_empty()
+                && self.resolve_in_schema(source).is_some_and(|(_, relation)| {
+                    relation.kind == crate::schema::RelationKind::Table
+                })
+            {
+                suggestions.push(Suggestion {
+                    label: "rowid".into(),
+                    insert: "rowid".into(),
+                    kind: SuggestionKind::Column,
+                    detail: "integer".into(),
+                });
+            }
             suggestions.sort_by_key(|suggestion| {
                 linking
                     .iter()
                     .position(|name| name.eq_ignore_ascii_case(&suggestion.label))
                     .unwrap_or(usize::MAX)
             });
+            if linking.is_empty() {
+                self.compared_name_first(&mut suggestions);
+            }
             return suggestions;
         }
         // `JOIN billing.|`: whole join clauses for that schema's tables first.
