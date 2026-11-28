@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod assets;
+pub mod commit;
 pub mod connection;
 pub mod drivers;
 pub mod export;

@@ -45,6 +45,18 @@ enum Request {
     LoadSchema {
         reply: flume::Sender<Result<Schema, DriverError>>,
     },
+    /// Edits from a table's grid, committed together or not at all.
+    Commit {
+        statements: Vec<String>,
+        reply: flume::Sender<Commit>,
+    },
+}
+
+/// How a commit of grid edits went, and whether a transaction is open after it.
+#[derive(Debug)]
+pub struct Commit {
+    pub outcome: Result<(), String>,
+    pub in_transaction: bool,
 }
 
 /// The UI's side of a session running on a worker thread.
@@ -105,6 +117,14 @@ impl SessionHandle {
     pub fn load_schema(&self) -> flume::Receiver<Result<Schema, DriverError>> {
         let (reply, receiver) = flume::bounded(1);
         self.send(Request::LoadSchema { reply });
+        receiver
+    }
+
+    /// Commits edits from a table's grid: every statement must change exactly
+    /// one row, or none of them is kept.
+    pub fn commit(&self, statements: Vec<String>) -> flume::Receiver<Commit> {
+        let (reply, receiver) = flume::bounded(1);
+        self.send(Request::Commit { statements, reply });
         receiver
     }
 
@@ -262,6 +282,18 @@ fn run_worker(
                 }
                 let _ = reply.send(schema);
             }
+            Request::Commit { statements, reply } => {
+                let outcome = if std::mem::take(&mut lost_transaction) {
+                    Err(connection_lost(true).message)
+                } else {
+                    crate::commit::commit(session.as_mut(), &statements)
+                };
+                let in_transaction = session.in_transaction();
+                let _ = reply.send(Commit {
+                    outcome,
+                    in_transaction,
+                });
+            }
         }
     }
 }
@@ -298,6 +330,12 @@ fn answer_with_error(request: Request, error: DriverError) {
         }
         Request::LoadSchema { reply } => {
             let _ = reply.send(Err(error));
+        }
+        Request::Commit { reply, .. } => {
+            let _ = reply.send(Commit {
+                outcome: Err(error.message),
+                in_transaction: false,
+            });
         }
     }
 }
