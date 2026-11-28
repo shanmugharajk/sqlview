@@ -2,6 +2,8 @@
 
 use crate::Dialect;
 
+// Each list is sorted, so lookups are a binary search.
+
 /// Keywords both dialects share.
 const COMMON: &[&str] = &[
     "ABORT",
@@ -137,8 +139,8 @@ const COMMON: &[&str] = &[
 ];
 
 const SQLITE_ONLY: &[&str] = &[
-    "AUTOINCREMENT",
     "ATTACH",
+    "AUTOINCREMENT",
     "DATABASE",
     "DETACH",
     "EXCLUSIVE",
@@ -180,8 +182,8 @@ const POSTGRES_ONLY: &[&str] = &[
     "FUNCTION",
     "GRANT",
     "ILIKE",
-    "LATERAL",
     "LANGUAGE",
+    "LATERAL",
     "LEADING",
     "LISTEN",
     "LOCALTIME",
@@ -211,22 +213,42 @@ const POSTGRES_ONLY: &[&str] = &[
     "VERBOSE",
 ];
 
+/// The longest keyword is shorter than this, so longer words are never keywords.
+const MAX_KEYWORD_LEN: usize = 24;
+
 /// Whether `word` is a keyword in `dialect`, ignoring case.
 pub fn is_keyword(word: &str, dialect: Dialect) -> bool {
+    if word.len() > MAX_KEYWORD_LEN {
+        return false;
+    }
+    let mut buffer = [0u8; MAX_KEYWORD_LEN];
+    let upper = &mut buffer[..word.len()];
+    upper.copy_from_slice(word.as_bytes());
+    upper.make_ascii_uppercase();
+    let Ok(upper) = std::str::from_utf8(upper) else {
+        return false;
+    };
     let dialect_only = match dialect {
         Dialect::Sqlite => SQLITE_ONLY,
         Dialect::Postgres => POSTGRES_ONLY,
     };
-    let matches = |list: &[&str]| {
-        list.iter()
-            .any(|keyword| keyword.eq_ignore_ascii_case(word))
-    };
-    matches(COMMON) || matches(dialect_only)
+    COMMON.binary_search(&upper).is_ok() || dialect_only.binary_search(&upper).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_are_sorted_and_short_enough() {
+        for list in [COMMON, SQLITE_ONLY, POSTGRES_ONLY] {
+            assert!(
+                list.is_sorted(),
+                "keyword lists must stay sorted for binary search"
+            );
+            assert!(list.iter().all(|word| word.len() <= MAX_KEYWORD_LEN));
+        }
+    }
 
     #[test]
     fn keywords_ignore_case_and_respect_the_dialect() {
