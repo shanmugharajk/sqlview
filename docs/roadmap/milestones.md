@@ -112,12 +112,13 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 - ✅ Save a tab as a `.sql` file (⌘S, ⌘⇧S), with a dot while it has unsaved changes, which still survive quitting; ⌘O or a drop opens `.sql` files in tabs
 - ✅ Open a folder as the workspace (⌘⇧O, or `sqlview <folder>`): its `.sql` files in the sidebar, remembered across restarts, Save As defaults into it
 - ✅ The welcome screen's job (getting back to recent work) is done by the sidebar, which always lists the saved connections, and by the restored workspace and tabs
+- ✅ Independent review, and its fixes ([m6-code-review](../discussions/m6-code-review.md))
 
-## M7 · Row editing ⬜
+## M7 · Row editing 🚧
 
 - Edit cells, add and delete rows in the table data view, with clear pending-change state
 - ⌘S in the grid commits, after the generated SQL can be reviewed; Discard throws the changes away
-- Commit rules from the [architecture](../design/architecture.md#row-editing): primary key or `rowid`, original values in the `WHERE`, one row per statement, savepoints inside the user's transaction
+- ✅ Commit rules from the [architecture](../design/architecture.md#row-editing): primary key or `rowid`, original values in the `WHERE`, one row per statement, savepoints inside the user's transaction (the SQL and the commit, tested against a real database; the grid comes next)
 
 ## M8 · Optimization and polish ⬜
 
