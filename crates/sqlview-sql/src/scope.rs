@@ -66,6 +66,8 @@ pub enum SourceRelation {
         body: Range<usize>,
         /// `LATERAL (…)`: it can see the tables before it.
         lateral: bool,
+        /// For each column, the column of the body's tables it plainly reads, if any.
+        origins: Vec<Option<String>>,
     },
 }
 
@@ -89,6 +91,9 @@ pub struct Cte {
     pub columns: Vec<String>,
     /// The CTE's body, to expand `*` from the tables it reads.
     pub body: Range<usize>,
+    /// For each column, the column of the body's tables it plainly reads, if
+    /// any (`Device AS d` → `Device`), so it keeps that column's allowed values.
+    pub origins: Vec<Option<String>>,
 }
 
 /// What kind of thing the cursor is about to type.
@@ -412,13 +417,16 @@ impl<'a> Reader<'a> {
                 break;
             }
             let close = self.matching_paren(index);
-            let columns =
-                explicit_columns.unwrap_or_else(|| self.select_list_names(index + 1, close));
+            let items = self.select_list_items(index + 1, close);
+            let origins = items.iter().map(|(_, origin)| origin.clone()).collect();
+            let columns = explicit_columns
+                .unwrap_or_else(|| items.into_iter().map(|(name, _)| name).collect());
             let body = self.inside_parens(index, close);
             ctes.push(Cte {
                 name,
                 columns,
                 body,
+                origins,
             });
             index = close + 1;
             if self.kind(index) != Some(TokenKind::Comma) {
@@ -440,6 +448,14 @@ impl<'a> Reader<'a> {
     /// last part of a column reference (`t.id` → `id`). `*` and `t.*` are kept
     /// as written, for the caller to expand.
     fn select_list_names(&self, start: usize, end: usize) -> Vec<String> {
+        self.select_list_items(start, end)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Each select-list item's name, with the column it plainly reads, if any.
+    fn select_list_items(&self, start: usize, end: usize) -> Vec<(String, Option<String>)> {
         // The query's own select list, or what a data change returns.
         let group = self.groups.get(start).cloned();
         let at_top = |index: usize| self.groups.get(index).cloned() == group;
@@ -460,7 +476,9 @@ impl<'a> Reader<'a> {
             let ends_item = at_end
                 || (depth == 0 && (kind == Some(TokenKind::Comma) || self.is_word(index, "FROM")));
             if ends_item {
-                names.extend(self.item_name(&item));
+                if let Some(name) = self.item_name(&item) {
+                    names.push((name, self.item_origin(&item)));
+                }
                 item.clear();
                 if at_end || self.is_word(index, "FROM") {
                     break;
@@ -475,6 +493,36 @@ impl<'a> Reader<'a> {
             item.push(index);
         }
         names
+    }
+
+    /// The column a select-list item reads, when it's just a column reference,
+    /// aliased or not: `t.Device AS d` → `Device`.
+    fn item_origin(&self, item: &[usize]) -> Option<String> {
+        let names = |index: &usize| {
+            matches!(
+                self.kind(*index),
+                Some(TokenKind::Word | TokenKind::QuotedIdentifier)
+            )
+        };
+        let expression = match item.iter().position(|&index| self.is_word(index, "AS")) {
+            Some(as_at) => &item[..as_at],
+            None if item.len() >= 2
+                && names(&item[item.len() - 1])
+                && names(&item[item.len() - 2]) =>
+            {
+                &item[..item.len() - 1]
+            }
+            None => item,
+        };
+        match expression {
+            [name] if names(name) => self.name(*name),
+            [qualifier, dot, name]
+                if names(qualifier) && self.kind(*dot) == Some(TokenKind::Dot) && names(name) =>
+            {
+                self.name(*name)
+            }
+            _ => None,
+        }
     }
 
     /// The output name of one select-list item, given its token indexes.
@@ -611,13 +659,14 @@ impl<'a> Reader<'a> {
         let position = self.tokens.get(index)?.range.start;
         let (relation, after) = if self.kind(index) == Some(TokenKind::OpenParen) {
             let close = self.matching_paren(index);
-            let columns = self.select_list_names(index + 1, close);
+            let (columns, origins) = self.select_list_items(index + 1, close).into_iter().unzip();
             let body = self.inside_parens(index, close);
             (
                 SourceRelation::Derived {
                     columns,
                     body,
                     lateral,
+                    origins,
                 },
                 close + 1,
             )
@@ -658,14 +707,20 @@ impl<'a> Reader<'a> {
         if alias.is_some() && self.kind(alias_index + 1) == Some(TokenKind::OpenParen) {
             let close = self.matching_paren(alias_index + 1);
             let columns = self.names_between(alias_index + 2, close);
-            let (body, lateral) = match relation {
-                SourceRelation::Derived { body, lateral, .. } => (body, lateral),
-                SourceRelation::Named { .. } => (0..0, false),
+            let (body, lateral, origins) = match relation {
+                SourceRelation::Derived {
+                    body,
+                    lateral,
+                    origins,
+                    ..
+                } => (body, lateral, origins),
+                SourceRelation::Named { .. } => (0..0, false, Vec::new()),
             };
             relation = SourceRelation::Derived {
                 columns,
                 body,
                 lateral,
+                origins,
             };
         }
         Some(Source {

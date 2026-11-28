@@ -356,14 +356,17 @@ impl<'a> Completer<'a> {
     /// otherwise expand itself forever.
     pub(super) fn columns_of_within(&self, source: &'a Source, depth: usize) -> Vec<ColumnOf<'a>> {
         match &source.relation {
-            SourceRelation::Derived { columns, body, .. } => {
-                self.named_columns(columns, body, depth)
-            }
+            SourceRelation::Derived {
+                columns,
+                body,
+                origins,
+                ..
+            } => self.named_columns(columns, origins, body, depth),
             SourceRelation::Named { namespace, name } => {
                 if namespace.is_none()
                     && let Some(cte) = self.cte(name)
                 {
-                    return self.named_columns(&cte.columns, &cte.body, depth);
+                    return self.named_columns(&cte.columns, &cte.origins, &cte.body, depth);
                 }
                 self.find_relation(namespace.as_deref(), name)
                     .map(|(_, relation)| {
@@ -387,6 +390,7 @@ impl<'a> Completer<'a> {
     pub(super) fn named_columns(
         &self,
         names: &'a [String],
+        origins: &[Option<String>],
         body: &Range<usize>,
         depth: usize,
     ) -> Vec<ColumnOf<'a>> {
@@ -398,7 +402,7 @@ impl<'a> Completer<'a> {
             .filter(|source| source.group == *body)
             .collect();
         let mut columns = Vec::new();
-        for name in names {
+        for (position, name) in names.iter().enumerate() {
             if depth >= MAX_DEPTH && name.ends_with('*') {
                 continue;
             }
@@ -425,10 +429,22 @@ impl<'a> Completer<'a> {
                     }
                 }
             } else {
+                // A plain column reference keeps that column's type and values.
+                let origin = origins
+                    .get(position)
+                    .cloned()
+                    .flatten()
+                    .filter(|_| depth < MAX_DEPTH);
+                let read = origin.and_then(|origin| {
+                    body_sources
+                        .iter()
+                        .flat_map(|source| self.columns_of_within(source, depth + 1))
+                        .find(|column| column.name.eq_ignore_ascii_case(&origin))
+                });
                 columns.push(ColumnOf {
                     name,
-                    type_name: "",
-                    values: &[],
+                    type_name: read.as_ref().map_or("", |column| column.type_name),
+                    values: read.as_ref().map_or(&[], |column| column.values),
                 });
             }
         }

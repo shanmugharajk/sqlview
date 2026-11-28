@@ -284,6 +284,7 @@ impl<'a> Completer<'a> {
                 .collect(),
             Some(Next::Databases) => self.databases(),
             Some(Next::Values) => [
+                self.quoted_values(),
                 self.expected_keywords(&["DEFAULT", "NULL"]),
                 self.functions(),
             ]

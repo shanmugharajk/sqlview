@@ -507,26 +507,20 @@ first: vinyl
 # SQLite's other spellings of equality.
 SELECT * FROM Album WHERE Format == '|
 exactly: vinyl, cd, digital, cassette
-gap: open, from the second independent review
 SELECT * FROM Album WHERE Format IS '|
 exactly: vinyl, cd, digital, cassette
-gap: open, from the second independent review
 SELECT * FROM Album WHERE Format IS NOT '|
 exactly: vinyl, cd, digital, cassette
-gap: open, from the second independent review
 SELECT * FROM Album WHERE Format != '|
 exactly: vinyl, cd, digital, cassette
 # A value already in the list isn't offered again.
 SELECT * FROM Album WHERE Format IN ('vinyl', '|
 exactly: cd, digital, cassette
-gap: open, from the second independent review
 SELECT * FROM Album WHERE Format IN ('cd', '|', 'vinyl')
 exactly: digital, cassette
-gap: open, from the second independent review
 SELECT * FROM Album WHERE Format NOT IN (|
 first: vinyl
 has: cassette
-gap: open, from the second independent review
 SELECT * FROM Album a JOIN Track t ON t.AlbumId = a.AlbumId WHERE a.Format = 'd|
 exactly: digital
 SELECT * FROM Listener WHERE Plan = 'pre|' AND JoinedAt > '2024'
@@ -550,15 +544,12 @@ exactly: open, paid, void
 # The value's position in VALUES matches the column list.
 INSERT INTO Listener (Email, Plan) VALUES ('a@b.c', '|
 exactly: free, premium, family
-gap: open, from the second independent review
 INSERT INTO Listener (Email, Plan) VALUES ('|
 none
 INSERT INTO Play (ListenerId, TrackId, Device) VALUES (1, 2, |
 first: phone
-gap: open, from the second independent review
 INSERT INTO Play (ListenerId, TrackId, Device) VALUES (1, 2, 'web'), (1, 3, '|
 exactly: phone, desktop, web, speaker
-gap: open, from the second independent review
 SELECT CASE Plan WHEN '| FROM Listener
 exactly: free, premium, family
 gap: open, from the second independent review
@@ -570,7 +561,6 @@ WITH paying AS (SELECT * FROM Listener WHERE Plan <> 'free') SELECT * FROM payin
 exactly: free, premium, family
 SELECT * FROM (SELECT Device AS d FROM Play) x WHERE x.d = '|
 exactly: phone, desktop, web, speaker
-gap: open, from the second independent review
 INSERT INTO Listener (Email, Plan) VALUES ('a@b.c', 'free') ON CONFLICT (Email) DO UPDATE SET Plan = '|
 exactly: free, premium, family
 CREATE INDEX idx_album_vinyl ON Album (ArtistId) WHERE Format = '|

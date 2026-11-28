@@ -1,9 +1,12 @@
 //! The values a column allows: `status = '|` offers `pending`, `paid`, …
 //!
 //! The schema knows them for enum columns and for columns a `CHECK (… IN …)`
-//! restricts. They're offered after `column =` (also `<>`, `!=`) and inside
-//! `column IN (…)`: as bare text inside a string the user has opened, and
-//! already quoted where no string has been started yet.
+//! restricts. They're offered wherever the column is compared with a value:
+//! after `column =` (also `==`, `<>`, `!=`, `IS`, `IS NOT`), inside
+//! `column [NOT] IN (…)` (leaving out the values already listed), after
+//! `CASE column WHEN`, and at the column's place in an `INSERT`'s `VALUES`
+//! row. As bare text inside a string the user has opened, and already
+//! quoted where no string has been started yet.
 
 use super::rank::rank;
 use super::{Completer, Completions, Suggestion, SuggestionKind, statement_and_trigger};
@@ -15,10 +18,23 @@ use crate::{Dialect, Token, TokenKind, tokenize};
 pub(super) struct ColumnRef {
     pub(super) qualifier: Option<String>,
     pub(super) name: String,
+    /// Values already written in its `IN (…)` list, not worth offering again.
+    pub(super) listed: Vec<String>,
 }
 
-/// Completions when the cursor is inside a string being compared with a
-/// column that lists its values. `None` anywhere else.
+/// Where a value is going: compared with a column, or into one by position.
+enum Target {
+    Compared(ColumnRef),
+    /// The `position`th value of an `INSERT`'s `VALUES` row, into the column
+    /// the column list names there, or else the table's column at that place.
+    Inserted {
+        position: usize,
+        column: Option<String>,
+    },
+}
+
+/// Completions when the cursor is inside a string going into a column that
+/// lists its values. `None` anywhere else.
 pub(super) fn inside_string(
     text: &str,
     tokens: &[Token],
@@ -39,8 +55,8 @@ pub(super) fn inside_string(
     let scope = analyze(statement_text, string_start, dialect);
     let mut completer = Completer::new(schema, dialect, &scope, statement_text);
     completer.trigger = trigger;
-    let column = compared_column(statement_text, string_start, dialect)?;
-    let (values, type_name) = completer.allowed_values(&column)?;
+    let target = target_at(statement_text, string_start, dialect)?;
+    let (values, type_name) = completer.values_for(&target)?;
 
     let closed = is_closed(&text[string.range.clone()]);
     let content_start = string.range.start + 1;
@@ -68,14 +84,13 @@ pub(super) fn inside_string(
 }
 
 impl<'a> Completer<'a> {
-    /// Right after `column =` or inside `column IN (`, with no string opened
-    /// yet: the column's values, each quoted.
+    /// Where a value goes and no string has been started yet: the column's
+    /// values, each quoted.
     pub(super) fn quoted_values(&self) -> Vec<Suggestion> {
-        let Some(column) = compared_column(self.statement, self.scope.prefix_start, self.dialect)
-        else {
+        let Some(target) = target_at(self.statement, self.scope.prefix_start, self.dialect) else {
             return Vec::new();
         };
-        let Some((values, type_name)) = self.allowed_values(&column) else {
+        let Some((values, type_name)) = self.values_for(&target) else {
             return Vec::new();
         };
         values
@@ -87,6 +102,37 @@ impl<'a> Completer<'a> {
                 detail: type_name.to_lowercase(),
             })
             .collect()
+    }
+
+    /// The values the target column allows, less those already listed, and its type.
+    fn values_for(&self, target: &Target) -> Option<(Vec<String>, &'a str)> {
+        let (values, type_name, listed): (&'a [String], &'a str, &[String]) = match target {
+            Target::Compared(column) => {
+                let (values, type_name) = self.allowed_values(column)?;
+                (values, type_name, &column.listed)
+            }
+            Target::Inserted { position, column } => {
+                let target = self
+                    .scope
+                    .all_sources
+                    .iter()
+                    .min_by_key(|source| source.position)?;
+                let columns = self.columns_of(target);
+                let column = match column {
+                    Some(name) => columns
+                        .into_iter()
+                        .find(|candidate| candidate.name.eq_ignore_ascii_case(name)),
+                    None => columns.into_iter().nth(*position),
+                }?;
+                (column.values, column.type_name, &[])
+            }
+        };
+        let remaining: Vec<String> = values
+            .iter()
+            .filter(|value| !listed.contains(value))
+            .cloned()
+            .collect();
+        (!remaining.is_empty()).then_some((remaining, type_name))
     }
 
     /// The values `column` allows and its type, if the schema lists them.
@@ -120,23 +166,47 @@ impl<'a> Completer<'a> {
     }
 }
 
-/// The column compared with whatever starts at byte `at`: the `status` of
-/// `o.status = |`, `status <> |` or `status IN ('paid', |`.
-pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> Option<ColumnRef> {
-    let tokens: Vec<Token> = tokenize(statement, dialect)
+/// Where a value starting at byte `at` goes.
+fn target_at(statement: &str, at: usize, dialect: Dialect) -> Option<Target> {
+    compared_column(statement, at, dialect)
+        .map(Target::Compared)
+        .or_else(|| inserted_column(statement, at, dialect))
+}
+
+/// The statement's meaningful tokens: those before `at`, and all of them.
+fn tokens_around(statement: &str, at: usize, dialect: Dialect) -> (Vec<Token>, usize) {
+    let all: Vec<Token> = tokenize(statement, dialect)
         .into_iter()
-        .filter(|token| {
-            token.range.end <= at
-                && !matches!(
-                    token.kind,
-                    TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
-                )
-        })
+        .filter(|token| !token.is_trivia())
         .collect();
+    let before = all.partition_point(|token| token.range.end <= at);
+    (all, before)
+}
+
+/// The column compared with whatever starts at byte `at`: the `status` of
+/// `o.status = |`, `status IS |`, `status NOT IN ('paid', |` or
+/// `CASE status WHEN |`.
+pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> Option<ColumnRef> {
+    let (all, before) = tokens_around(statement, at, dialect);
+    let tokens = &all[..before];
     let text = |token: &Token| &statement[token.range.clone()];
-    let last = tokens.last()?;
+    let is_word = |index: usize, word: &str| {
+        tokens.get(index).is_some_and(|token| {
+            token.kind == TokenKind::Word && text(token).eq_ignore_ascii_case(word)
+        })
+    };
+    let last_index = tokens.len().checked_sub(1)?;
+    let last = &tokens[last_index];
+    let mut listed = Vec::new();
     let column_end = match last.kind {
-        TokenKind::Operator if matches!(text(last), "=" | "<>" | "!=") => tokens.len() - 1,
+        TokenKind::Operator if matches!(text(last), "=" | "==" | "<>" | "!=") => last_index,
+        TokenKind::Word if is_word(last_index, "IS") => last_index,
+        TokenKind::Word
+            if is_word(last_index, "NOT") && last_index > 0 && is_word(last_index - 1, "IS") =>
+        {
+            last_index - 1
+        }
+        TokenKind::Word if is_word(last_index, "WHEN") => return case_subject(statement, tokens),
         TokenKind::OpenParen | TokenKind::Comma => {
             // Inside `IN (…)`: step back over the values already listed.
             let mut index = tokens.len();
@@ -147,23 +217,151 @@ pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> O
             }
             let opens_list = index >= 2
                 && tokens[index - 1].kind == TokenKind::OpenParen
-                && text(&tokens[index - 2]).eq_ignore_ascii_case("IN");
+                && is_word(index - 2, "IN");
             if !opens_list {
                 return None;
             }
-            index - 2
+            listed = listed_strings(statement, &all, index - 1, at);
+            let in_at = index - 2;
+            if in_at > 0 && is_word(in_at - 1, "NOT") {
+                in_at - 1
+            } else {
+                in_at
+            }
         }
         _ => return None,
     };
-    let name_token = tokens.get(column_end.checked_sub(1)?)?;
+    let mut column = column_ref(statement, tokens, column_end)?;
+    column.listed = listed;
+    Some(column)
+}
+
+/// The column reference ending just before token `end`.
+fn column_ref(statement: &str, tokens: &[Token], end: usize) -> Option<ColumnRef> {
+    let text = |token: &Token| &statement[token.range.clone()];
+    let name_token = tokens.get(end.checked_sub(1)?)?;
     let name = name_of(text(name_token), name_token.kind)?;
-    let qualifier = match column_end.checked_sub(3) {
+    let qualifier = match end.checked_sub(3) {
         Some(index) if tokens[index + 1].kind == TokenKind::Dot => {
             name_of(text(&tokens[index]), tokens[index].kind)
         }
         _ => None,
     };
-    Some(ColumnRef { qualifier, name })
+    Some(ColumnRef {
+        qualifier,
+        name,
+        listed: Vec::new(),
+    })
+}
+
+/// `CASE column WHEN |`: the column after the innermost open `CASE`.
+fn case_subject(statement: &str, tokens: &[Token]) -> Option<ColumnRef> {
+    let is_word = |token: &Token, word: &str| {
+        token.kind == TokenKind::Word && statement[token.range.clone()].eq_ignore_ascii_case(word)
+    };
+    let mut ends = 0usize;
+    for (index, token) in tokens.iter().enumerate().rev() {
+        if is_word(token, "END") {
+            ends += 1;
+        } else if is_word(token, "CASE") {
+            if ends > 0 {
+                ends -= 1;
+                continue;
+            }
+            // The subject runs from after `CASE` to its first `WHEN`.
+            let when = (index + 1..tokens.len()).find(|&at| is_word(&tokens[at], "WHEN"))?;
+            return column_ref(statement, tokens, when);
+        }
+    }
+    None
+}
+
+/// The strings written in the list whose `(` is token `open`, but for the
+/// one starting at `at` (the one being typed).
+fn listed_strings(statement: &str, all: &[Token], open: usize, at: usize) -> Vec<String> {
+    let mut depth = 0usize;
+    let mut strings = Vec::new();
+    for token in &all[open..] {
+        match token.kind {
+            TokenKind::OpenParen => depth += 1,
+            TokenKind::CloseParen => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+            TokenKind::String if token.range.start != at => {
+                let text = &statement[token.range.clone()];
+                if text.len() >= 2 && text.starts_with('\'') && text.ends_with('\'') {
+                    strings.push(text[1..text.len() - 1].replace("''", "'"));
+                }
+            }
+            _ => {}
+        }
+    }
+    strings
+}
+
+/// At a value's place in an `INSERT`'s `VALUES` row: which one it is, and the
+/// column the column list names there.
+fn inserted_column(statement: &str, at: usize, dialect: Dialect) -> Option<Target> {
+    let (all, before) = tokens_around(statement, at, dialect);
+    let tokens = &all[..before];
+    let text = |token: &Token| statement[token.range.clone()].to_ascii_uppercase();
+    if tokens.first().map(text).as_deref() != Some("INSERT")
+        && tokens.first().map(text).as_deref() != Some("REPLACE")
+    {
+        return None;
+    }
+    // The row's `(`, and how many values precede this one in it.
+    let mut depth = 0usize;
+    let mut position = 0;
+    let mut open = None;
+    for index in (0..tokens.len()).rev() {
+        match tokens[index].kind {
+            TokenKind::CloseParen => depth += 1,
+            TokenKind::OpenParen if depth == 0 => {
+                open = Some(index);
+                break;
+            }
+            TokenKind::OpenParen => depth = depth.saturating_sub(1),
+            TokenKind::Comma if depth == 0 => position += 1,
+            _ => {}
+        }
+    }
+    let open = open?;
+    let mut row = open;
+    while row >= 2
+        && tokens[row - 1].kind == TokenKind::Comma
+        && tokens[row - 2].kind == TokenKind::CloseParen
+    {
+        let mut depth = 0usize;
+        row = (0..row - 1).rev().find(|&index| match tokens[index].kind {
+            TokenKind::CloseParen => {
+                depth += 1;
+                false
+            }
+            TokenKind::OpenParen => {
+                depth = depth.saturating_sub(1);
+                depth == 0
+            }
+            _ => false,
+        })?;
+    }
+    if row == 0 || text(&tokens[row - 1]) != "VALUES" {
+        return None;
+    }
+    // The column list: `INTO table (a, b, c)`.
+    let into = tokens.iter().position(|token| text(token) == "INTO")?;
+    let list_open = (into + 1..row).find(|&index| tokens[index].kind == TokenKind::OpenParen);
+    let column = list_open.and_then(|list_open| {
+        tokens[list_open + 1..row]
+            .iter()
+            .filter(|token| matches!(token.kind, TokenKind::Word | TokenKind::QuotedIdentifier))
+            .nth(position)
+            .and_then(|token| name_of(&statement[token.range.clone()], token.kind))
+    });
+    Some(Target::Inserted { position, column })
 }
 
 /// A name as written, without its quotes: `status`, `"Status"`.
