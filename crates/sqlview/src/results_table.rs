@@ -8,7 +8,7 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
 
-use crate::actions::{CopyRow, CopySelection};
+use crate::actions::CopyRow;
 use crate::result_set::{ResultSet, copy_text, display_text};
 
 /// Column width limits, and the rough width of one character in the grid's mono font.
@@ -111,18 +111,23 @@ impl ResultsTable {
             TableSelection::None => None,
             TableSelection::Cell(row, column) => Some(copy_text(result.cell(row, column))),
             TableSelection::Row(row) => Some(self.row_text(row)),
-            TableSelection::Column(column) => Some(
-                (0..result.row_count())
-                    .map(|row| copy_text(result.cell(row, column)))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
+            TableSelection::Column(column) => {
+                let mut text = String::new();
+                for row in 0..result.row_count() {
+                    if row > 0 {
+                        text.push('\n');
+                    }
+                    text.push_str(&copy_text(result.cell(row, column)));
+                }
+                Some(text)
+            }
         }
     }
 
-    /// The context menu's row, or else the selection's row, tab-separated.
-    pub fn copy_row(&self, selection: TableSelection) -> Option<String> {
-        let row = self.context_menu_row.or(match selection {
+    /// The row the context menu was opened on, or else the selection's row,
+    /// tab-separated. Using the context menu's row clears it.
+    pub fn take_row_to_copy(&mut self, selection: TableSelection) -> Option<String> {
+        let row = self.context_menu_row.take().or(match selection {
             TableSelection::Row(row) | TableSelection::Cell(row, _) => Some(row),
             _ => None,
         })?;
@@ -131,10 +136,14 @@ impl ResultsTable {
 
     fn row_text(&self, row: usize) -> String {
         let result = self.result();
-        (0..result.columns.len())
-            .map(|column| copy_text(result.cell(row, column)))
-            .collect::<Vec<_>>()
-            .join("\t")
+        let mut text = String::new();
+        for column in 0..result.columns.len() {
+            if column > 0 {
+                text.push('\t');
+            }
+            text.push_str(&copy_text(result.cell(row, column)));
+        }
+        text
     }
 }
 
@@ -212,8 +221,7 @@ impl TableDelegate for ResultsTable {
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         self.context_menu_row = Some(row);
-        menu.menu("Copy", Box::new(CopySelection))
-            .menu("Copy Row", Box::new(CopyRow))
+        menu.menu("Copy Row", Box::new(CopyRow))
     }
 
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {
@@ -256,16 +264,26 @@ mod tests {
     }
 
     #[test]
-    fn copy_row_prefers_the_context_menu_row() {
+    fn copy_row_prefers_the_context_menu_row_once() {
         let mut table = table();
         assert_eq!(
-            table.copy_row(TableSelection::Cell(0, 0)).as_deref(),
+            table
+                .take_row_to_copy(TableSelection::Cell(0, 0))
+                .as_deref(),
             Some("1\tfirst")
         );
         table.context_menu_row = Some(1);
         assert_eq!(
-            table.copy_row(TableSelection::Cell(0, 0)).as_deref(),
+            table
+                .take_row_to_copy(TableSelection::Cell(0, 0))
+                .as_deref(),
             Some("2\t")
+        );
+        assert_eq!(
+            table
+                .take_row_to_copy(TableSelection::Cell(0, 0))
+                .as_deref(),
+            Some("1\tfirst")
         );
     }
 }

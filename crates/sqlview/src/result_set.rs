@@ -36,8 +36,12 @@ impl ResultSet {
         self.byte_size
     }
 
-    /// The cell at a global row index.
+    /// The cell at a global row index. A row or column that doesn't exist
+    /// reads as NULL, so a stale index from the UI can never crash the app.
     pub fn cell(&self, row: usize, column: usize) -> Cell<'_> {
+        if row >= self.row_count || column >= self.columns.len() {
+            return Cell::Null;
+        }
         let batch_index = self.batch_starts.partition_point(|&start| start <= row) - 1;
         let row_in_batch = row - self.batch_starts[batch_index];
         self.batches[batch_index].cell(row_in_batch, column)
@@ -53,8 +57,18 @@ pub fn copy_text(cell: Cell<'_>) -> String {
         Cell::Int(value) => value.to_string(),
         Cell::Float(value) => display_float(value),
         Cell::Decimal(text) | Cell::Text(text) | Cell::Other(text) => text.to_string(),
-        Cell::Bytes(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        Cell::Bytes(bytes) => hex(bytes),
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push(DIGITS[usize::from(byte >> 4)] as char);
+        text.push(DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    text
 }
 
 /// How long a cell's text may be in the grid before it's cut off.
@@ -97,11 +111,7 @@ fn one_line_prefix(text: &str) -> String {
 }
 
 fn display_bytes(bytes: &[u8]) -> String {
-    let hex: String = bytes
-        .iter()
-        .take(MAX_DISPLAY_BYTES)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hex = hex(&bytes[..bytes.len().min(MAX_DISPLAY_BYTES)]);
     let ellipsis = if bytes.len() > MAX_DISPLAY_BYTES {
         "…"
     } else {
@@ -134,6 +144,8 @@ mod tests {
         assert_eq!(result.cell(2, 0), Cell::Int(2));
         assert_eq!(result.cell(3, 0), Cell::Int(3));
         assert_eq!(result.cell(5, 0), Cell::Int(5));
+        assert_eq!(result.cell(6, 0), Cell::Null, "past the last row");
+        assert_eq!(ResultSet::default().cell(0, 0), Cell::Null);
     }
 
     #[test]
