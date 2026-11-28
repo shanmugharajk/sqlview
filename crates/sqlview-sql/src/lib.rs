@@ -4,11 +4,13 @@
 //! holds most of the time. Nothing panics on malformed input; an unterminated
 //! string simply runs to the end of the text.
 
+mod classify;
 mod dialect;
 mod keywords;
 mod lexer;
 mod statements;
 
+pub use classify::StatementKind;
 pub use dialect::Dialect;
 pub use keywords::is_keyword;
 pub use lexer::{Token, TokenKind, tokenize};
