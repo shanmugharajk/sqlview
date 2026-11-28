@@ -128,6 +128,35 @@ impl Completer<'_> {
                 detail: namespace.to_string(),
             }
         }));
+        // Tables the script created, and (once typing shows it) the database's built-in ones.
+        let typed = self.scope.prefix.to_ascii_lowercase();
+        suggestions.extend(self.extra.iter().filter_map(|(namespace, relation)| {
+            let built_in = super::catalog::built_in(self.dialect)
+                .iter()
+                .any(|(_, candidate)| candidate.name == relation.name);
+            if built_in && (typed.len() < 2 || !relation.name.starts_with(&typed)) {
+                return None;
+            }
+            let function = super::catalog::is_table_function(&relation.name);
+            Some(Suggestion {
+                label: if function {
+                    format!("{}()", relation.name)
+                } else {
+                    relation.name.clone()
+                },
+                insert: if function {
+                    format!("{}(", relation.name)
+                } else {
+                    self.identifier(&relation.name)
+                },
+                kind: if function {
+                    SuggestionKind::Function
+                } else {
+                    relation_kind(relation)
+                },
+                detail: namespace.clone(),
+            })
+        }));
         suggestions.extend(
             self.schema
                 .namespaces

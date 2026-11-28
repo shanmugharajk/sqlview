@@ -6,6 +6,7 @@
 //! - after `JOIN`, whole `table alias ON …` clauses built from foreign keys;
 //! - after `ON`, the foreign-key conditions between the newest table and the others.
 
+mod catalog;
 mod columns;
 mod joins;
 mod next;
@@ -113,9 +114,12 @@ fn open_quote_ends(text: &str, tokens: &[crate::Token], cursor: usize) -> Option
 
 fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let (statement, trigger) = statement_and_trigger(text, cursor, dialect);
+    let mut extra = catalog::created_by(&text[..statement.start], dialect);
+    extra.extend(catalog::built_in(dialect).iter().cloned());
     let scope = analyze(&text[statement.clone()], cursor - statement.start, dialect);
     let mut completer = Completer::new(schema, dialect, &scope, &text[statement.clone()]);
     completer.trigger = trigger;
+    completer.extra = &extra;
     let mut suggestions = completer.candidates();
     // Typing a quoted name (`"or|`): a name, never a keyword or function.
     if text[statement.start + scope.prefix_start..].starts_with('"') {
@@ -221,6 +225,9 @@ struct Completer<'a> {
     /// the foreign keys those columns carry from the tables they come from.
     /// Keyed by where the source is named.
     derived: Vec<(usize, Relation)>,
+    /// Tables the schema doesn't have: created earlier in the script, or
+    /// built into the database. By namespace.
+    extra: &'a [(String, Relation)],
     /// The trigger being written, when the statement is a `CREATE TRIGGER`.
     trigger: Option<trigger::Trigger>,
 }
@@ -234,6 +241,7 @@ impl<'a> Completer<'a> {
             statement,
             derived: Vec::new(),
             trigger: None,
+            extra: &[],
         };
         completer.derived = completer.derived_relations();
         completer

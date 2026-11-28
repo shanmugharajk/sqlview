@@ -66,8 +66,11 @@ pub(super) fn inside_string(
     let statement_text = &text[statement.clone()];
     let string_start = string.range.start - statement.start;
     let scope = analyze(statement_text, string_start, dialect);
+    let mut extra = super::catalog::created_by(&text[..statement.start], dialect);
+    extra.extend(super::catalog::built_in(dialect).iter().cloned());
     let mut completer = Completer::new(schema, dialect, &scope, statement_text);
     completer.trigger = trigger;
+    completer.extra = &extra;
     let target = target_at(statement_text, string_start, dialect)?;
     let (values, type_name) = completer.values_for(&target)?;
 

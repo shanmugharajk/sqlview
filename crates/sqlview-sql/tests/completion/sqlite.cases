@@ -208,22 +208,18 @@ exactly: Play
 SELECT * FROM sqlite_|
 has: sqlite_master
 has: sqlite_schema
-gap: open, from the second independent review
 SELECT * FROM sqlite_master WHERE |
 has: type
 has: name
 has: tbl_name
 has: sql
-gap: open, from the second independent review
 SELECT * FROM sqlite_master WHERE type = '|
 has: table
 has: index
 has: view
 has: trigger
-gap: open, from the second independent review
 SELECT * FROM pragma_ta|
 first: pragma_table_info()
-gap: open, from the second independent review
 SELECT * FROM Track t, json_each(t.|
 first: TrackId
 has: Meta
@@ -231,7 +227,6 @@ SELECT j.| FROM Track t, json_each(t.Meta) j
 has: key
 has: value
 not: TrackId
-gap: open, from the second independent review
 SELECT * FROM Track IND|
 first: INDEXED BY
 # No LATERAL in SQLite.
@@ -911,13 +906,10 @@ not: Title
 # A table created earlier in the script is as real as one in the database.
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT);\nSELECT m.| FROM Mood m
 exactly: MoodId, Label
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT);\nINSERT INTO Mo|
 first: Mood
-gap: open, from the second independent review
 CREATE TEMP TABLE Recent AS SELECT TrackId, PlayedAt FROM Play;\nSELECT r.| FROM Recent r
 exactly: TrackId, PlayedAt
-gap: open, from the second independent review
 # A database attached by the script: its tables aren't known, so nothing is made up.
 ATTACH DATABASE 'old.db' AS old;\nSELECT * FROM old.|
 none

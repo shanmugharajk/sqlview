@@ -719,6 +719,19 @@ impl<'a> Completer<'a> {
                 None => anywhere.push((relation_namespace, relation)),
             }
         }
-        in_default.or_else(|| (anywhere.len() == 1).then(|| anywhere[0]))
+        in_default
+            .or_else(|| (anywhere.len() == 1).then(|| anywhere[0]))
+            .or_else(|| {
+                let extra: &'a [(String, Relation)] = self.extra;
+                extra
+                    .iter()
+                    .find(|(relation_namespace, relation)| {
+                        relation.name.eq_ignore_ascii_case(name)
+                            && namespace.is_none_or(|wanted| {
+                                relation_namespace.eq_ignore_ascii_case(wanted)
+                            })
+                    })
+                    .map(|(relation_namespace, relation)| (relation_namespace.as_str(), relation))
+            })
     }
 }
