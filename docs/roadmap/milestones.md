@@ -18,15 +18,16 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 
 ## M1 · SQLite end to end 🚧
 
-- `sqlview-driver`: the traits, execution events, values and schema types
-- SQLite driver: open a file, run SQL, stream results, load schema, cancel
-- Session worker thread and `SessionHandle`; a "Connecting…" state that never blocks a frame
-- Query tab: editor with lexer highlighting; ⌘↩ runs the statement under the cursor or the selection
-- Results: virtualized grid, byte-capped, with row count and timings; several result sets; errors shown at their position
-- Copy a cell, a row or a selection
-- Sidebar: tables and views with their columns; opening a table shows its rows (the table data view)
-- Open with ⌘O or by dropping a file on the window
-- Set the memory budget for a 1M-row result
+- ✅ `sqlview-driver`: the traits, execution events, values and schema types
+- ✅ SQLite driver: open a file, run SQL, stream results, load schema, cancel
+- ✅ Session worker thread and `SessionHandle`; a "Connecting…" state that never blocks a frame
+- ✅ Query editor with lexer highlighting; ⌘↩ runs the statement under the cursor or the selection
+- ✅ Results: virtualized grid, byte-capped, with row count and timings; several result sets; errors shown with their line and column
+- ✅ Copy a cell, a row or a column
+- ✅ Sidebar: tables and views with their columns and keys; clicking one shows its rows
+- ✅ Open with ⌘O, by dropping a file on the window, or `sqlview file.db`
+- ✅ Memory budget for a 1M-row result ([experiment](../experiments/what-a-million-rows-cost.md))
+- ⬜ Independent code review of M1, and fixes
 
 ## M2 · Postgres ⬜
 
