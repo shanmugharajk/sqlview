@@ -33,6 +33,9 @@ mod tests {
     #[test]
     fn quotes_identifiers_safely() {
         assert_eq!(Dialect::Sqlite.quote_identifier("users"), "\"users\"");
-        assert_eq!(Dialect::Postgres.quote_identifier("we\"ird"), "\"we\"\"ird\"");
+        assert_eq!(
+            Dialect::Postgres.quote_identifier("we\"ird"),
+            "\"we\"\"ird\""
+        );
     }
 }
