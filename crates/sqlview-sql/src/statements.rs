@@ -12,16 +12,20 @@ use crate::{Dialect, Token, TokenKind, tokenize};
 /// bodies don't end a statement.
 pub fn split_statements(text: &str, dialect: Dialect) -> Vec<Range<usize>> {
     let tokens = tokenize(text, dialect);
+    let meaningful: Vec<&Token> = tokens.iter().filter(|token| !token.is_trivia()).collect();
     let mut statements = Vec::new();
     let mut current = StatementScanner::default();
 
-    for token in tokens.iter().filter(|token| !token.is_trivia()) {
+    for (index, token) in meaningful.iter().enumerate() {
         if token.kind == TokenKind::Semicolon && !current.inside_body() {
             statements.extend(current.finish());
             current = StatementScanner::default();
-        } else {
-            current.push(token, text);
+            continue;
         }
+        let ends_statement = meaningful
+            .get(index + 1)
+            .is_none_or(|next| next.kind == TokenKind::Semicolon);
+        current.push(token, text, ends_statement);
     }
     statements.extend(current.finish());
     statements
@@ -48,62 +52,75 @@ struct StatementScanner {
     range: Option<Range<usize>>,
     /// The first few words, uppercased, to recognise `CREATE … TRIGGER` and friends.
     leading_words: Vec<String>,
-    /// How many `BEGIN`/`CASE` blocks are open inside a trigger or function body.
-    open_blocks: usize,
-    /// Whether this statement can have a body (`CREATE TRIGGER`, `CREATE FUNCTION`).
-    has_body: bool,
-    /// The previous word, uppercased, to spot `BEGIN ATOMIC`.
-    previous_word: Option<String>,
+    body: Body,
+}
+
+/// Where we are relative to a trigger or function body.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// This statement has no body (most statements).
+    #[default]
+    None,
+    /// A `CREATE TRIGGER`/`FUNCTION`/`PROCEDURE` whose `BEGIN` hasn't come yet.
+    Expected,
+    /// Inside `BEGIN … END`, with this many `CASE … END` blocks open.
+    Open { open_cases: usize },
+    /// After the body's final `END`.
+    Closed,
 }
 
 const LEADING_WORDS_TO_KEEP: usize = 4;
 
 impl StatementScanner {
-    fn push(&mut self, token: &Token, text: &str) {
+    /// Adds a token. `ends_statement` says whether a `;` or the end of the text follows it.
+    fn push(&mut self, token: &Token, text: &str, ends_statement: bool) {
         let range = self.range.get_or_insert(token.range.clone());
         range.end = token.range.end;
-
         if token.kind != TokenKind::Word {
-            self.previous_word = None;
             return;
         }
-        let word = text[token.range.clone()].to_ascii_uppercase();
+        let word = &text[token.range.clone()];
         if self.leading_words.len() < LEADING_WORDS_TO_KEEP {
-            self.leading_words.push(word.clone());
-            self.has_body = self.starts_with_body_statement();
+            self.leading_words.push(word.to_ascii_uppercase());
+            if self.body == Body::None && self.starts_with_body_statement() {
+                self.body = Body::Expected;
+            }
         }
-        if self.has_body {
-            self.track_blocks(&word);
-        }
-        self.previous_word = Some(word);
+        self.track_body(word, ends_statement);
     }
 
     /// `CREATE [TEMP] TRIGGER` (SQLite), or `CREATE [OR REPLACE] FUNCTION|PROCEDURE`
     /// (Postgres, whose SQL-standard bodies use `BEGIN ATOMIC … END`).
     fn starts_with_body_statement(&self) -> bool {
-        let words: Vec<&str> = self.leading_words.iter().map(String::as_str).collect();
-        let Some(("CREATE", rest)) = words.split_first().map(|(first, rest)| (*first, rest)) else {
-            return false;
-        };
-        let rest: Vec<&str> = rest
+        let mut words = self
+            .leading_words
             .iter()
-            .copied()
-            .filter(|word| !matches!(*word, "TEMP" | "TEMPORARY" | "OR" | "REPLACE"))
-            .collect();
-        matches!(rest.first(), Some(&("TRIGGER" | "FUNCTION" | "PROCEDURE")))
+            .map(String::as_str)
+            .filter(|word| !matches!(*word, "TEMP" | "TEMPORARY" | "OR" | "REPLACE"));
+        words.next() == Some("CREATE")
+            && matches!(words.next(), Some("TRIGGER" | "FUNCTION" | "PROCEDURE"))
     }
 
-    fn track_blocks(&mut self, word: &str) {
-        match word {
-            "BEGIN" | "CASE" => self.open_blocks += 1,
-            "ATOMIC" if self.previous_word.as_deref() == Some("BEGIN") => {}
-            "END" => self.open_blocks = self.open_blocks.saturating_sub(1),
-            _ => {}
-        }
+    /// The body opens at its first `BEGIN`. Inside it, `CASE … END` pairs nest,
+    /// and the body closes at an `END` that ends the statement. A column that
+    /// happens to be called `begin` or `end` doesn't fool it.
+    fn track_body(&mut self, word: &str, ends_statement: bool) {
+        let is = |keyword: &str| word.eq_ignore_ascii_case(keyword);
+        self.body = match self.body {
+            Body::Expected if is("BEGIN") => Body::Open { open_cases: 0 },
+            Body::Open { open_cases } if is("CASE") => Body::Open {
+                open_cases: open_cases + 1,
+            },
+            Body::Open { open_cases } if is("END") && open_cases > 0 => Body::Open {
+                open_cases: open_cases - 1,
+            },
+            Body::Open { open_cases: 0 } if is("END") && ends_statement => Body::Closed,
+            unchanged => unchanged,
+        };
     }
 
     fn inside_body(&self) -> bool {
-        self.has_body && self.open_blocks > 0
+        matches!(self.body, Body::Open { .. })
     }
 
     fn finish(self) -> Option<Range<usize>> {
@@ -149,6 +166,17 @@ mod tests {
         let found = statements(sql, Dialect::Sqlite);
         assert_eq!(found.len(), 2);
         assert!(found[0].ends_with("END"));
+        assert_eq!(found[1], "SELECT 1");
+    }
+
+    #[test]
+    fn columns_named_begin_or_end_inside_a_trigger_dont_confuse_it() {
+        let sql = "CREATE TRIGGER t AFTER INSERT ON a BEGIN \
+                   INSERT INTO log (begin, \"end\") VALUES (1, 2); \
+                   UPDATE log SET end = 3; \
+                   END; SELECT 1; SELECT 2";
+        let found = statements(sql, Dialect::Sqlite);
+        assert_eq!(found.len(), 3, "{found:?}");
         assert_eq!(found[1], "SELECT 1");
     }
 
