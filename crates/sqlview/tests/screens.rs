@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::assets::Assets;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
@@ -140,7 +139,7 @@ impl Screen {
     fn open(mode: ThemeMode) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(Assets),
+            Arc::new(sqlview::assets::Assets),
             gpui_kit::platform::current_headless_renderer,
         );
         // Sessions run on real worker threads; let the executor wait for them.

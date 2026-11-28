@@ -1,6 +1,7 @@
 //! sqlview: a fast, native macOS client for SQLite and Postgres.
 
 pub mod actions;
+pub mod assets;
 pub mod database_view;
 pub mod drivers;
 pub mod format;
@@ -27,8 +28,7 @@ use gpui_kit::App;
 pub fn run() {
     trace::start();
     let to_open = std::env::args().nth(1);
-    // The icons gpui-component draws (chevrons, play, folders) come from here.
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(assets::Assets);
     trace::mark("platform ready");
 
     app.run(|cx| {
