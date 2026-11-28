@@ -132,9 +132,9 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 
 ## M9 · Release 🚧
 
-- Developer ID signing and notarization, which also stops repeated Keychain prompts
+- 🚧 Developer ID signing and notarization, which also stops repeated Keychain prompts: `cargo xtask release` signs, builds the DMG and notarizes ([releasing](../design/releasing.md)); waiting on a Developer ID certificate
 - ✅ CI: formatting, clippy and tests on every push (`.github/workflows/ci.yml`); the screenshot test and the budget checks stay local, needing a GPU and a quiet machine
-- Release builds published on GitHub
+- Release builds published on GitHub: attach the notarized DMG to a release, once the repository is pushed
 
 ## Later
 

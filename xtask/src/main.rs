@@ -8,6 +8,11 @@
 //!   it as a real Mac app, with its icon in the Dock.
 //! - `cargo xtask bench-db` writes `target/bench/bench.db`, a SQLite database
 //!   with 100k users and 1M orders, for measuring large results.
+//! - `cargo xtask release` builds the bundle, signs it, and packs it into
+//!   `target/dist/sqlview-<version>.dmg`. It signs ad hoc unless
+//!   `SQLVIEW_SIGNING_IDENTITY` names a Developer ID certificate, and
+//!   notarizes only when `SQLVIEW_NOTARY_PROFILE` names a `notarytool`
+//!   keychain profile. See `docs/design/releasing.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -35,7 +40,8 @@ fn main() -> ExitCode {
         Some("bundle") => build_bundle(),
         Some("run") => build_bundle().and_then(|()| open_bundle(std::env::args().nth(2))),
         Some("bench-db") => build_bench_database(),
-        _ => Err("usage: cargo xtask <icon|bundle|run|bench-db>".to_string()),
+        Some("release") => build_bundle().and_then(|()| build_release()),
+        _ => Err("usage: cargo xtask <icon|bundle|run|bench-db|release>".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -108,6 +114,93 @@ fn build_bundle() -> Result<(), String> {
 
     println!("wrote target/dist/sqlview.app");
     Ok(())
+}
+
+/// Signs the bundle, packs it into a disk image and, given a notary profile,
+/// notarizes and staples it.
+fn build_release() -> Result<(), String> {
+    let root = workspace_root();
+    let app = root.join("target/dist/sqlview.app");
+    let dmg = root.join(format!(
+        "target/dist/sqlview-{}.dmg",
+        env!("CARGO_PKG_VERSION")
+    ));
+
+    // A Developer ID signature (with a timestamp, as notarization needs), or
+    // an ad hoc one that only this Mac trusts.
+    let identity = std::env::var("SQLVIEW_SIGNING_IDENTITY").unwrap_or_else(|_| "-".to_string());
+    let timestamp = if identity == "-" {
+        "--timestamp=none"
+    } else {
+        "--timestamp"
+    };
+    run(Command::new("codesign")
+        .args([
+            "--force",
+            "--options",
+            "runtime",
+            timestamp,
+            "--sign",
+            &identity,
+        ])
+        .arg(&app))?;
+    run(Command::new("codesign")
+        .args(["--verify", "--strict", "--verbose=2"])
+        .arg(&app))?;
+
+    // The disk image holds the app and a shortcut to Applications to drag it onto.
+    let staging = root.join("target/dist/dmg");
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)
+            .map_err(|e| format!("clearing {}: {e}", staging.display()))?;
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    run(Command::new("cp").arg("-R").arg(&app).arg(&staging))?;
+    std::os::unix::fs::symlink("/Applications", staging.join("Applications"))
+        .map_err(|e| format!("linking Applications: {e}"))?;
+    run(Command::new("hdiutil")
+        .args([
+            "create",
+            "-quiet",
+            "-volname",
+            "sqlview",
+            "-format",
+            "UDZO",
+            "-ov",
+            "-srcfolder",
+        ])
+        .arg(&staging)
+        .arg(&dmg))?;
+    std::fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+
+    if let Ok(profile) = std::env::var("SQLVIEW_NOTARY_PROFILE") {
+        run(Command::new("xcrun")
+            .args([
+                "notarytool",
+                "submit",
+                "--wait",
+                "--keychain-profile",
+                &profile,
+            ])
+            .arg(&dmg))?;
+        run(Command::new("xcrun").args(["stapler", "staple"]).arg(&dmg))?;
+    } else {
+        println!("not notarized: set SQLVIEW_NOTARY_PROFILE to notarize");
+    }
+    println!("wrote {}", dmg.display());
+    Ok(())
+}
+
+/// Runs a command, failing with what it was if it fails.
+fn run(command: &mut Command) -> Result<(), String> {
+    let status = command
+        .status()
+        .map_err(|e| format!("running {command:?}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{command:?} failed"))
+    }
 }
 
 /// Opens the built app through Launch Services, as Finder would, passing on
