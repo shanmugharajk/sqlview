@@ -1,0 +1,663 @@
+# A third blind corpus for Postgres, run by tests/corpus.rs: ranking quality.
+# The earlier rounds asked whether the right thing is offered at all. This one asks whether,
+# among many valid suggestions, the one a skilled user most likely wants comes first.
+# Written without reading the implementation. Tables are listed in the order a catalog
+# returns them (alphabetical), so table order alone never happens to give the right answer.
+
+dialect postgres
+table public.attachments: id bigint pk, comment_id bigint -> public.comments(id), uploader_id bigint -> public.users(id), filename text, content_type text, size_bytes bigint, created_at timestamptz
+table public.audit_log: id bigint pk, organization_id bigint -> public.organizations(id), actor_id bigint -> public.users(id), action text, target_type text, target_id bigint, metadata jsonb, occurred_at timestamptz
+table public.comments: id bigint pk, issue_id bigint -> public.issues(id), author_id bigint -> public.users(id), body text, created_at timestamptz, edited_at timestamptz
+table public.issue_events: id bigint pk, issue_id bigint -> public.issues(id), actor_id bigint -> public.users(id), kind text in(created|assigned|closed|reopened), created_at timestamptz
+table public.issue_labels: issue_id bigint pk -> public.issues(id), label_id bigint pk -> public.labels(id), created_at timestamptz
+table public.issues: id bigint pk, project_id bigint -> public.projects(id), milestone_id bigint -> public.milestones(id), reporter_id bigint -> public.users(id), assignee_id bigint -> public.users(id), parent_id bigint -> public.issues(id), number int, title text, body text, status text in(open|in_progress|closed), priority int, due_date date, created_at timestamptz, updated_at timestamptz, closed_at timestamptz, status_changed_at timestamptz
+table public.labels: id bigint pk, project_id bigint -> public.projects(id), name text, color text
+table public.memberships: id bigint pk, organization_id bigint -> public.organizations(id), user_id bigint -> public.users(id), role text in(owner|admin|member|guest), invited_by bigint -> public.users(id), created_at timestamptz
+table public.milestones: id bigint pk, project_id bigint -> public.projects(id), name text, due_date date, order_index int
+table public.organizations: id bigint pk, name text, slug text, owner_id bigint -> public.users(id), created_at timestamptz, deleted_at timestamptz
+table public.projects: id bigint pk, organization_id bigint -> public.organizations(id), lead_id bigint -> public.users(id), key text, name text, status text in(active|paused|archived), order_index int, created_at timestamptz, archived_at timestamptz
+table public.sessions: id bigint pk, user_id bigint -> public.users(id), token text, user_agent text, expires_at timestamptz, created_at timestamptz
+table public.teams: id bigint pk, organization_id bigint -> public.organizations(id), name text, created_at timestamptz
+table public.users: id bigint pk, email text, name text, is_active boolean, last_login_at timestamptz, created_at timestamptz
+table billing.invoice_items: id bigint pk, invoice_id bigint -> billing.invoices(id), description text, quantity int, unit_price_cents bigint, amount_cents bigint
+table billing.invoices: id bigint pk, subscription_id bigint -> billing.subscriptions(id), organization_id bigint -> public.organizations(id), number text, status text in(draft|open|paid|void), total_cents bigint, issued_at timestamptz, due_at timestamptz, paid_at timestamptz
+table billing.payments: id bigint pk, invoice_id bigint -> billing.invoices(id), amount_cents bigint, method text in(card|bank_transfer|credit), received_at timestamptz
+table billing.plans: id bigint pk, code text, name text, price_cents bigint, interval text in(month|year), max_users int
+table billing.subscriptions: id bigint pk, organization_id bigint -> public.organizations(id), plan_id bigint -> billing.plans(id), status text in(trialing|active|past_due|canceled), current_period_end timestamptz, canceled_at timestamptz, created_at timestamptz
+table billing.usage_records: id bigint pk, subscription_id bigint -> billing.subscriptions(id), metric text, count int, recorded_at timestamptz
+view public.open_issues: id bigint, project_id bigint, assignee_id bigint, title text, priority int, created_at timestamptz := SELECT id, project_id, assignee_id, title, priority, created_at FROM issues WHERE status = 'open'
+view billing.active_subscriptions: id bigint, organization_id bigint, plan_id bigint, current_period_end timestamptz := SELECT id, organization_id, plan_id, current_period_end FROM billing.subscriptions WHERE status = 'active'
+function public.issue_count(project_id bigint) -> bigint
+function public.is_member(user_id bigint, organization_id bigint) -> boolean
+function billing.current_plan(organization_id bigint) -> text
+
+== Table names: the shortest prefix match leads
+# issue_events and issue_labels sort before issues, but issues is the table meant.
+SELECT * FROM iss|
+first: issues
+gap: open, from the ranking review
+SELECT * FROM issue|
+first: issues
+gap: open, from the ranking review
+# The whole name is typed: nothing longer may outrank it.
+SELECT * FROM issues|
+first: issues
+SELECT * FROM issue_|
+top: issue_events
+top: issue_labels
+UPDATE issue|
+first: issues
+gap: open, from the ranking review
+INSERT INTO iss|
+first: issues
+gap: open, from the ranking review
+# invoice_items sorts before invoices.
+SELECT * FROM inv|
+first: invoices
+gap: open, from the ranking review
+SELECT * FROM billing.inv|
+first: invoices
+gap: open, from the ranking review
+# A prefix match beats a word-start match inside issue_labels.
+SELECT * FROM lab|
+first: labels
+SELECT * FROM label|
+first: labels
+SELECT * FROM com|
+first: comments
+# A prefix match beats a scattered one (m…i in memberships).
+SELECT * FROM mi|
+first: milestones
+SELECT * FROM mem|
+first: memberships
+SELECT * FROM sub|
+first: subscriptions
+SELECT * FROM org|
+first: organizations
+
+== Table names: the search path breaks ties
+# users and billing.usage_records both start with us; the unqualified one is nearer.
+SELECT * FROM us|
+first: users
+SELECT * FROM user|
+first: users
+# projects is on the search path; billing.payments, billing.plans and the schema public are not what p means first.
+SELECT * FROM p|
+first: projects
+SELECT * FROM s|
+first: sessions
+
+== Table names: initials, word starts and fuzzy matches
+SELECT * FROM isl|
+first: issue_labels
+SELECT * FROM ie|
+first: issue_events
+# Initials beat the same letters found in the middle of milestones.
+SELECT * FROM il|
+first: issue_labels
+SELECT * FROM ii|
+first: invoice_items
+# Initials of usage_records beat u…r scattered through users: nobody types ur for users.
+SELECT * FROM ur|
+first: usage_records
+# A scattered match, though, goes to the shorter, denser, unqualified name.
+SELECT * FROM usr|
+first: users
+gap: open, from the ranking review
+SELECT * FROM orgs|
+first: organizations
+SELECT * FROM events|
+first: issue_events
+SELECT * FROM items|
+first: invoice_items
+SELECT * FROM log|
+first: audit_log
+SELECT * FROM open|
+first: open_issues
+# A real prefix (a view) beats a-c-t scattered through attachments.
+SELECT * FROM act|
+first: active_subscriptions
+
+== Table names: typos
+SELECT * FROM isues|
+first: issues
+gap: open, from the ranking review
+SELECT * FROM commnets|
+first: comments
+SELECT * FROM memberhsips|
+first: memberships
+SELECT * FROM ogranizations|
+first: organizations
+SELECT * FROM issue_lables|
+first: issue_labels
+
+== Tables chosen by the columns already written
+# The select list was written first; only one table has both columns.
+SELECT title, assignee_id FROM |
+first: issues
+gap: open, from the ranking review
+SELECT filename, size_bytes FROM |
+first: attachments
+SELECT email, last_login_at FROM |
+first: users
+gap: open, from the ranking review
+SELECT total_cents, paid_at FROM |
+first: invoices
+gap: open, from the ranking review
+SELECT order_index, due_date FROM |
+first: milestones
+gap: open, from the ranking review
+DELETE FROM | WHERE expires_at < now()
+first: sessions
+gap: open, from the ranking review
+UPDATE | SET archived_at = now()
+first: projects
+gap: open, from the ranking review
+# Both issue tables have the prefix; only issue_events has a kind.
+SELECT kind, count(*) FROM iss|
+first: issue_events
+
+== Joins: the next table
+SELECT * FROM issues i JOIN |
+first: projects p ON p.id = i.project_id
+SELECT * FROM issues i JOIN com|
+first: comments c ON c.issue_id = i.id
+# Two keys reach users; both belong at the top, ahead of plain table names.
+SELECT * FROM issues i JOIN u|
+top: users u ON u.id = i.assignee_id
+top: users u ON u.id = i.reporter_id
+SELECT * FROM comments c JOIN |
+first: issues i ON i.id = c.issue_id
+top: users u ON u.id = c.author_id
+# A link table was just joined: the far side comes next, not the inviter.
+SELECT * FROM users u JOIN memberships m ON m.user_id = u.id JOIN |
+first: organizations o ON o.id = m.organization_id
+SELECT * FROM organizations o JOIN memberships m ON m.organization_id = o.id JOIN |
+first: users u ON u.id = m.user_id
+SELECT * FROM issues i JOIN issue_labels il ON il.issue_id = i.id JOIN |
+first: labels l ON l.id = il.label_id
+SELECT * FROM labels l JOIN issue_labels il ON il.label_id = l.id JOIN |
+first: issues i ON i.id = il.issue_id
+# The chain continues from the table joined last.
+SELECT * FROM comments c JOIN issues i ON i.id = c.issue_id JOIN |
+first: projects p ON p.id = i.project_id
+SELECT * FROM attachments a JOIN comments c ON c.id = a.comment_id JOIN |
+first: issues i ON i.id = c.issue_id
+# The tables a subscription belongs to come before the tables that hang off it.
+SELECT * FROM billing.subscriptions s JOIN |
+top: billing.plans p ON p.id = s.plan_id
+top: organizations o ON o.id = s.organization_id
+SELECT * FROM billing.invoice_items ii JOIN |
+first: billing.invoices i ON i.id = ii.invoice_id
+SELECT * FROM billing.payments p JOIN billing.invoices i ON i.id = p.invoice_id JOIN |
+top: billing.subscriptions s ON s.id = i.subscription_id
+top: organizations o ON o.id = i.organization_id
+
+== Joins: an alias already used says which table is coming
+# u. is written but not yet defined: the join that defines it is the one wanted.
+SELECT i.title, u.name FROM issues i JOIN |
+top: users u ON u.id = i.assignee_id
+top: users u ON u.id = i.reporter_id
+gap: open, from the ranking review
+SELECT i.title, c.body FROM issues i JOIN |
+first: comments c ON c.issue_id = i.id
+gap: open, from the ranking review
+SELECT c.body, u.name FROM comments c JOIN |
+first: users u ON u.id = c.author_id
+gap: open, from the ranking review
+SELECT i.title, m.name FROM issues i JOIN |
+first: milestones m ON m.id = i.milestone_id
+gap: open, from the ranking review
+SELECT o.name, s.status FROM organizations o JOIN |
+first: billing.subscriptions s ON s.organization_id = o.id
+gap: open, from the ranking review
+SELECT o.name, p.name FROM organizations o JOIN |
+first: projects p ON p.organization_id = o.id
+gap: open, from the ranking review
+SELECT p.name, count(i.id) FROM projects p LEFT JOIN |
+first: issues i ON i.project_id = p.id
+gap: open, from the ranking review
+# The alias is used after the cursor.
+SELECT * FROM issues i JOIN | WHERE m.due_date < now()
+first: milestones m ON m.id = i.milestone_id
+gap: open, from the ranking review
+SELECT o.name, count(*) FROM projects p JOIN | GROUP BY o.name
+first: organizations o ON o.id = p.organization_id
+SELECT * FROM issues i JOIN | ORDER BY c.created_at DESC
+first: comments c ON c.issue_id = i.id
+gap: open, from the ranking review
+
+== Join conditions: the alias names the key
+# Two keys reach users; the alias says which one.
+SELECT * FROM issues i JOIN users reporter ON |
+first: reporter.id = i.reporter_id
+SELECT * FROM issues i JOIN users assignee ON |
+first: assignee.id = i.assignee_id
+gap: open, from the ranking review
+SELECT * FROM issues i JOIN users r ON |
+first: r.id = i.reporter_id
+SELECT * FROM issues i JOIN users a ON |
+first: a.id = i.assignee_id
+gap: open, from the ranking review
+SELECT * FROM memberships m JOIN users inviter ON |
+first: inviter.id = m.invited_by
+gap: open, from the ranking review
+SELECT * FROM projects p JOIN users lead ON |
+first: lead.id = p.lead_id
+SELECT * FROM organizations o JOIN users owner ON |
+first: owner.id = o.owner_id
+# No hint in the alias: both keys lead.
+SELECT * FROM issues i JOIN users u ON |
+top: u.id = i.assignee_id
+top: u.id = i.reporter_id
+
+== The other side of a key
+SELECT * FROM issues i JOIN projects p ON p.id = |
+first: i.project_id
+SELECT * FROM issues i JOIN comments c ON i.id = |
+first: c.issue_id
+SELECT * FROM issues i JOIN comments c ON c.|
+first: issue_id
+SELECT * FROM issues i JOIN users u ON i.assignee_id = |
+first: u.id
+# The keys that point at users come before the other columns of issues.
+SELECT * FROM issues i JOIN users u ON u.id = i.|
+top: reporter_id
+top: assignee_id
+SELECT * FROM issues i JOIN milestones m ON m.id = i.|
+first: milestone_id
+# An old-style join in WHERE deserves the same.
+SELECT * FROM issues i, projects p WHERE i.project_id = |
+first: p.id
+SELECT * FROM issues i, projects p WHERE p.id = |
+first: i.project_id
+SELECT * FROM issues i, projects p WHERE p.id = i.|
+first: project_id
+UPDATE issues i SET status = 'closed' FROM projects p WHERE p.id = |
+first: i.project_id
+DELETE FROM comments c USING issues i WHERE i.id = |
+first: c.issue_id
+SELECT * FROM projects p WHERE EXISTS (SELECT 1 FROM issues i WHERE i.project_id = |
+first: p.id
+# The inner table's key to the outer table, not its own id.
+SELECT * FROM users WHERE id IN (SELECT | FROM memberships)
+first: user_id
+gap: open, from the ranking review
+SELECT * FROM projects WHERE id IN (SELECT | FROM issues WHERE status = 'open')
+first: project_id
+gap: open, from the ranking review
+SELECT * FROM issues WHERE id IN (SELECT | FROM comments)
+first: issue_id
+gap: open, from the ranking review
+# Compared with a key to users, the other key to users is the likely partner.
+SELECT * FROM issues i WHERE i.reporter_id = i.|
+first: assignee_id
+gap: open, from the ranking review
+SELECT coalesce(assignee_id, |) FROM issues
+first: reporter_id
+gap: open, from the ranking review
+
+== Columns: prefix, word start and fuzzy
+SELECT * FROM issues WHERE stat|
+first: status
+SELECT * FROM issues WHERE status|
+first: status
+SELECT * FROM issues WHERE status_|
+first: status_changed_at
+SELECT * FROM issues WHERE changed|
+first: status_changed_at
+# A prefix beats p-r-i scattered through project_id.
+SELECT * FROM issues WHERE pri|
+first: priority
+SELECT * FROM issues WHERE crat|
+first: created_at
+SELECT * FROM issues WHERE ua|
+first: updated_at
+SELECT * FROM issues WHERE sca|
+first: status_changed_at
+SELECT * FROM issues WHERE dd|
+first: due_date
+# The exact name beats issue_id and author_id, which merely contain it.
+SELECT * FROM comments WHERE id|
+first: id
+SELECT * FROM users WHERE login|
+first: last_login_at
+SELECT * FROM users WHERE mail|
+first: email
+SELECT * FROM attachments WHERE size|
+first: size_bytes
+SELECT * FROM attachments WHERE type|
+first: content_type
+# Initials beat c…t scattered through comment_id and created_at.
+SELECT * FROM attachments WHERE ct|
+first: content_type
+SELECT * FROM billing.invoices WHERE cents|
+first: total_cents
+SELECT * FROM issues WHERE date|
+top: due_date
+
+== Columns: typos
+SELECT * FROM issues WHERE asignee|
+first: assignee_id
+SELECT * FROM issues WHERE prioirty|
+first: priority
+SELECT * FROM issues WHERE stauts|
+first: status
+SELECT * FROM issues ORDER BY craeted|
+first: created_at
+SELECT tilte| FROM issues
+first: title
+
+== Columns: what the clause wants
+# Already selected, so the other c-column leads.
+SELECT created_at, c| FROM issues
+first: closed_at
+SELECT i.id, i.| FROM issues i
+first: project_id
+gap: open, from the ranking review
+# ORDER BY wants a sort key: an explicit position, or else a timestamp.
+SELECT * FROM projects ORDER BY |
+first: order_index
+gap: open, from the ranking review
+SELECT * FROM comments ORDER BY |
+first: created_at
+gap: open, from the ranking review
+SELECT * FROM comments c ORDER BY c.|
+first: created_at
+gap: open, from the ranking review
+SELECT * FROM audit_log ORDER BY |
+first: occurred_at
+gap: open, from the ranking review
+SELECT * FROM issues ORDER BY |
+top: created_at
+gap: open, from the ranking review
+SELECT * FROM milestones ORDER BY |
+top: order_index
+top: due_date
+gap: open, from the ranking review
+# After the timestamp, the tie-breaker.
+SELECT * FROM comments ORDER BY created_at DESC, |
+first: id
+# The aggregate's alias is what a grouped query is sorted by.
+SELECT project_id, count(*) AS issue_count FROM issues GROUP BY project_id ORDER BY |
+first: issue_count
+SELECT status, count(*) AS n FROM issues GROUP BY status ORDER BY n|
+first: n
+# Both tables have created_at; the query is about comments.
+SELECT c.body, c.created_at FROM comments c JOIN issues i ON i.id = c.issue_id ORDER BY cre|
+first: c.created_at
+SELECT status, priority, count(*) FROM issues GROUP BY |
+first: status
+SELECT status, priority, count(*) FROM issues GROUP BY status, |
+first: priority
+gap: open, from the ranking review
+# Neither the filtered column nor the aggregated one.
+SELECT assignee_id, max(updated_at) FROM issues WHERE status = 'open' GROUP BY |
+first: assignee_id
+# HAVING filters on aggregates.
+SELECT project_id, count(*) FROM issues GROUP BY project_id HAVING |
+first: count()
+gap: open, from the ranking review
+SELECT project_id, count(*) FROM issues GROUP BY project_id HAVING c|
+first: count()
+gap: open, from the ranking review
+# WHERE on an alias: something to filter by, not the long text.
+SELECT * FROM issues i WHERE i.|
+top: status
+gap: open, from the ranking review
+UPDATE issues SET status = 'closed' WHERE |
+first: id
+
+== Columns the argument's type allows
+SELECT date_trunc('day', |) FROM comments
+first: created_at
+gap: open, from the ranking review
+SELECT extract(year FROM |) FROM comments
+first: created_at
+gap: open, from the ranking review
+SELECT age(|) FROM users
+first: last_login_at
+gap: open, from the ranking review
+SELECT lower(|) FROM users
+first: email
+gap: open, from the ranking review
+SELECT string_agg(|, ', ') FROM labels
+first: name
+gap: open, from the ranking review
+# Summing ids is never the point.
+SELECT sum(|) FROM billing.invoices
+first: total_cents
+gap: open, from the ranking review
+SELECT sum(|) FROM billing.invoice_items
+top: amount_cents
+gap: open, from the ranking review
+SELECT avg(|) FROM issues
+top: priority
+gap: open, from the ranking review
+# Compared with a timestamp: the other timestamp, or now().
+SELECT * FROM comments WHERE edited_at > |
+top: created_at
+gap: open, from the ranking review
+SELECT * FROM billing.invoices WHERE paid_at > |
+top: due_at
+gap: open, from the ranking review
+SELECT * FROM sessions WHERE expires_at < |
+top: now()
+gap: open, from the ranking review
+SELECT * FROM sessions WHERE expires_at < n|
+first: now()
+gap: open, from the ranking review
+# number is an int and can't be compared with a timestamp.
+SELECT * FROM issues WHERE created_at > n|
+first: now()
+gap: open, from the ranking review
+SELECT * FROM issues WHERE created_at >= now() - int|
+first: interval
+gap: open, from the ranking review
+UPDATE issues SET updated_at = |
+top: now()
+gap: open, from the ranking review
+UPDATE issues SET closed_at = n|
+first: now()
+gap: open, from the ranking review
+SELECT * FROM users WHERE is_active = t|
+first: true
+gap: open, from the ranking review
+
+== Columns, functions and keywords sharing a prefix
+# A column named count. Aggregates can't nest or appear in WHERE, so the column wins there.
+SELECT sum(c|) FROM billing.usage_records
+first: count
+SELECT * FROM billing.usage_records WHERE c|
+first: count
+SELECT * FROM billing.usage_records WHERE coun|
+first: count
+SELECT * FROM billing.usage_records ORDER BY c|
+first: count
+SELECT metric, sum(count) FROM billing.usage_records GROUP BY metric HAVING sum(co|
+first: count
+# No such column here: the function.
+SELECT co| FROM issues
+first: count()
+SELECT project_id, co| FROM issues GROUP BY project_id
+first: count()
+# count() is no use in WHERE; coalesce() is.
+SELECT * FROM issues WHERE co|
+first: coalesce()
+gap: open, from the ranking review
+SELECT * FROM issues WHERE c|
+top: created_at
+top: closed_at
+# order_index against ORDER BY: the column where an expression goes, the keyword where a clause goes.
+SELECT * FROM projects WHERE or|
+first: order_index
+gap: open, from the ranking review
+SELECT or| FROM projects
+first: order_index
+gap: open, from the ranking review
+SELECT * FROM projects ORDER BY or|
+first: order_index
+gap: open, from the ranking review
+SELECT * FROM milestones WHERE project_id = 1 AND ord|
+first: order_index
+SELECT * FROM projects WHERE status = 'active' ORD|
+first: ORDER BY
+SELECT * FROM projects p ORD|
+first: ORDER BY
+select * from projects where status = 'active' ord|
+first: order by
+# user_id against user_agent, the table users and the keyword USER.
+SELECT * FROM sessions WHERE user|
+first: user_id
+top: user_agent
+SELECT user| FROM sessions
+first: user_id
+SELECT * FROM sessions s JOIN user|
+first: users u ON u.id = s.user_id
+# A column named interval, and the keyword IN.
+SELECT * FROM billing.plans WHERE in|
+first: interval
+gap: open, from the ranking review
+SELECT * FROM billing.plans WHERE code IN|
+first: IN
+# A column named key.
+SELECT * FROM projects WHERE k|
+first: key
+# role against round() and row_number().
+SELECT * FROM memberships WHERE ro|
+first: role
+SELECT ro| FROM memberships
+first: role
+# number against NULL and nullif(): after AND a column, after IS a keyword.
+SELECT * FROM issues WHERE status = 'open' AND nu|
+first: number
+SELECT * FROM issues WHERE closed_at IS N|
+first: NULL
+top: NOT NULL
+not: number
+# is_active against the function is_member() and the keyword IS.
+SELECT * FROM users WHERE is|
+first: is_active
+SELECT * FROM users WHERE is_m|
+first: is_member()
+# body against the schema billing and BETWEEN.
+SELECT b| FROM issues
+first: body
+SELECT * FROM issues WHERE b|
+first: body
+SELECT * FROM issues WHERE priority B|
+first: BETWEEN
+# archived_at against AND: a column after AND, the keyword after a finished condition.
+SELECT * FROM projects WHERE status = 'active' AND a|
+first: archived_at
+SELECT * FROM issues WHERE status = 'open' A|
+first: AND
+SELECT * FROM issues WHERE status = 'open' O|
+top: OR
+top: ORDER BY
+# LIMIT, not LEFT JOIN, once WHERE has begun.
+SELECT * FROM issues WHERE status = 'open' L|
+first: LIMIT
+gap: open, from the ranking review
+SELECT * FROM issues WHERE title L|
+top: LIKE
+SELECT * FROM issues i WHERE i.status = 'open' G|
+first: GROUP BY
+# FROM is far likelier than FILTER.
+SELECT count(*) F|
+first: FROM
+gap: open, from the ranking review
+# After a sort key, a direction; due_date is not a candidate.
+SELECT * FROM issues ORDER BY created_at D|
+first: DESC
+# Only a function matches: a table can't stand in a select list.
+SELECT iss| FROM projects p
+first: issue_count()
+SELECT n| FROM projects
+first: name
+
+== Aliases against columns, tables and schemas
+SELECT * FROM issues iss WHERE iss|
+first: iss
+# The alias typed in full beats the columns that start with it.
+SELECT * FROM issues i JOIN projects p ON p.id = i.project_id WHERE p|
+top: p
+SELECT * FROM users u JOIN memberships m ON m.user_id = u.id WHERE u|
+top: u
+SELECT * FROM billing.invoices inv JOIN billing.invoice_items items ON items.invoice_id = inv.id WHERE inv|
+first: inv
+# A CTE just written is the likeliest table, and outranks the table it shadows by prefix.
+WITH recent AS (SELECT * FROM comments WHERE created_at > now() - interval '1 day') SELECT * FROM |
+first: recent
+WITH issues_open AS (SELECT * FROM issues WHERE status = 'open') SELECT * FROM iss|
+first: issues_open
+WITH stale AS (SELECT id FROM sessions WHERE expires_at < now()) DELETE FROM sessions WHERE id IN (SELECT id FROM s|
+first: stale
+
+== Allowed values: the right column's, best match first
+SELECT * FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.status = '|
+first: active
+not: open
+SELECT * FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.status = '|
+first: open
+not: active
+SELECT * FROM billing.subscriptions s JOIN billing.invoices i ON i.subscription_id = s.id WHERE i.status = |
+first: draft
+not: trialing
+SELECT * FROM issues WHERE status = 'prog|
+first: in_progress
+SELECT * FROM billing.subscriptions WHERE status = 'pd|
+first: past_due
+SELECT * FROM billing.subscriptions WHERE status = 'due|
+first: past_due
+SELECT * FROM memberships WHERE role = 'a|
+first: admin
+# The third value belongs to the third column.
+INSERT INTO memberships (organization_id, user_id, role) VALUES (1, 2, |
+first: owner
+INSERT INTO memberships (organization_id, user_id, role) VALUES (1, 2, 'm|
+first: member
+INSERT INTO issues (project_id, title, status) VALUES (1, 'x', '|
+first: open
+INSERT INTO issues (project_id, status, title) VALUES (1, 'open', '|
+none
+
+== INSERT and UPDATE: column order
+# Judgement call: a single-column integer key named id is almost always generated,
+# so an INSERT's column list starts with the columns one has to supply.
+INSERT INTO comments (|
+first: issue_id
+gap: open, from the ranking review
+INSERT INTO comments (issue_id, author_id, |
+first: body
+gap: open, from the ranking review
+INSERT INTO issue_labels (|
+first: issue_id
+# Judgement call: SET rarely assigns the primary key or a foreign key; data columns lead.
+UPDATE comments SET |
+first: body
+gap: open, from the ranking review
+UPDATE users SET |
+first: email
+gap: open, from the ranking review
+# RETURNING, though, wants the generated key first.
+INSERT INTO comments (issue_id, author_id, body) VALUES (1, 2, 'x') RETURNING |
+first: id
+INSERT INTO comments (issue_id, author_id, body, created_at) VALUES (1, 2, 'x', |
+top: now()
+gap: open, from the ranking review
+# id isn't being inserted, so the conflict can only be on a column that is.
+INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (|
+first: email
+gap: open, from the ranking review
+# The inserted columns that aren't the key are what an upsert updates.
+INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (email) DO UPDATE SET |
+first: name
+gap: open, from the ranking review
+# An upsert copies like to like.
+INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.|
+first: name
+gap: open, from the ranking review
+INSERT INTO billing.plans (code, name, price_cents) VALUES ('pro', 'Pro', 4900) ON CONFLICT (code) DO UPDATE SET price_cents = EXCLUDED.|
+first: price_cents
+gap: open, from the ranking review
