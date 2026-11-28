@@ -1,8 +1,8 @@
 //! Reading a Postgres database's structure from its catalog.
 //!
-//! Five queries cover everything: relations with their columns (and an enum
-//! column's values), primary keys, foreign keys, check constraints, and
-//! functions. They go to the server as one batch through the simple query
+//! Six queries cover everything: relations with their columns (and an enum
+//! column's values), primary keys, foreign keys, check constraints,
+//! functions, and indexes, triggers and sequences. They go to the server as one batch through the simple query
 //! protocol, so loading the schema costs a single round trip.
 //! System schemas and objects owned by extensions are left out; the session's
 //! own temporary schema is kept.
@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use sqlview_driver::{
-    ColumnInfo, Dialect, DriverError, ForeignKey, Function, Namespace, Relation, RelationKind,
-    Schema,
+    ColumnInfo, Dialect, DriverError, ForeignKey, Function, Namespace, ObjectKind, Relation,
+    RelationKind, Schema, SchemaObject,
 };
 use sqlview_sql::checks::fill_allowed_values;
 use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow};
@@ -77,7 +77,8 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
     // not those an extension brought.
     let functions_query = format!(
         "SELECT n.nspname, p.proname,
-                pg_get_function_identity_arguments(p.oid), pg_get_function_result(p.oid)
+                pg_get_function_identity_arguments(p.oid), pg_get_function_result(p.oid),
+                CASE WHEN p.prokind <> 'a' THEN pg_get_functiondef(p.oid) END
          FROM pg_proc p
          JOIN pg_namespace n ON n.oid = p.pronamespace
          WHERE p.prokind IN ('f', 'a', 'w') AND p.prorettype <> 'trigger'::regtype
@@ -89,12 +90,35 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
          ORDER BY n.nspname, p.proname"
     );
 
+    // Indexes and triggers by the table they belong to, then sequences.
+    let objects_query = format!(
+        "SELECT n.nspname, 'index', ic.relname, c.relname, pg_get_indexdef(i.indexrelid)
+         FROM pg_index i
+         JOIN pg_class ic ON ic.oid = i.indexrelid
+         JOIN pg_class c ON c.oid = i.indrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
+         UNION ALL
+         SELECT n.nspname, 'trigger', t.tgname, c.relname, pg_get_triggerdef(t.oid, true)
+         FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE NOT t.tgisinternal AND {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
+         UNION ALL
+         SELECT n.nspname, 'sequence', c.relname, NULL, NULL
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind = 'S' AND {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
+         ORDER BY 1, 2, 3"
+    );
+
     let batch = [
         relations_query,
         keys_query,
         foreign_keys_query,
         checks_query,
         functions_query,
+        objects_query,
     ]
     .join(";\n");
     let messages = client
@@ -108,7 +132,9 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
         Some(foreign_key_rows),
         Some(check_rows),
         Some(function_rows),
+        Some(object_rows),
     ) = (
+        results.next(),
         results.next(),
         results.next(),
         results.next(),
@@ -194,6 +220,21 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
             name: text(row, 1),
             arguments: text(row, 2),
             result: text(row, 3),
+            definition: row.get(4).map(str::to_string),
+        });
+    }
+    let mut objects: BTreeMap<String, Vec<SchemaObject>> = BTreeMap::new();
+    for row in &object_rows {
+        let kind = match row.get(1) {
+            Some("index") => ObjectKind::Index,
+            Some("trigger") => ObjectKind::Trigger,
+            _ => ObjectKind::Sequence,
+        };
+        objects.entry(text(row, 0)).or_default().push(SchemaObject {
+            name: text(row, 2),
+            kind,
+            table: row.get(3).map(str::to_string),
+            definition: row.get(4).map(str::to_string),
         });
     }
     // A schema can hold only functions.
@@ -206,6 +247,7 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
             .into_iter()
             .map(|(name, relations)| Namespace {
                 functions: functions.remove(&name).unwrap_or_default(),
+                objects: objects.remove(&name).unwrap_or_default(),
                 name,
                 relations: relations.into_values().collect(),
             })

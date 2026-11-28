@@ -72,6 +72,7 @@ mod tests {
                 definition: None,
             }],
             functions: Vec::new(),
+            objects: Vec::new(),
         });
         cache.save("shop", &schema).unwrap();
         cache.save("shop", &schema).unwrap();

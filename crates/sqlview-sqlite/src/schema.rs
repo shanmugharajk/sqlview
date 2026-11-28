@@ -1,10 +1,13 @@
 //! Reading a SQLite database's structure from its own catalog.
 
 use rusqlite::{Connection, params};
-use sqlview_driver::{ColumnInfo, Dialect, ForeignKey, Namespace, Relation, RelationKind, Schema};
+use sqlview_driver::{
+    ColumnInfo, Dialect, ForeignKey, Namespace, ObjectKind, Relation, RelationKind, Schema,
+    SchemaObject,
+};
 use sqlview_sql::checks::fill_allowed_values;
 
-/// Loads every table and view in every attached database (`main`, `temp`, and
+/// Loads every table, view, index and trigger in every attached database (`main`, `temp`, and
 /// any `ATTACH`ed ones). Empty databases, usually `temp`, are left out.
 pub fn load(connection: &Connection) -> rusqlite::Result<Schema> {
     let mut namespaces = Vec::new();
@@ -13,6 +16,7 @@ pub fn load(connection: &Connection) -> rusqlite::Result<Schema> {
         if !relations.is_empty() || database == "main" {
             namespaces.push(Namespace {
                 functions: Vec::new(),
+                objects: load_objects(connection, &database)?,
                 name: database,
                 relations,
             });
@@ -62,6 +66,32 @@ fn load_relations(connection: &Connection, database: &str) -> rusqlite::Result<V
             })
         })
         .collect::<rusqlite::Result<_>>()
+}
+
+/// The database's indexes and triggers, with the SQL that made them.
+/// Indexes SQLite makes itself (for a `UNIQUE` or a primary key) are left out.
+fn load_objects(connection: &Connection, database: &str) -> rusqlite::Result<Vec<SchemaObject>> {
+    let query = format!(
+        "SELECT type, name, tbl_name, sql FROM {}.sqlite_schema \
+         WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+         ORDER BY type, name",
+        Dialect::Sqlite.quote_identifier(database)
+    );
+    let mut statement = connection.prepare(&query)?;
+    let objects = statement.query_map([], |row| {
+        let kind: String = row.get(0)?;
+        Ok(SchemaObject {
+            kind: if kind == "index" {
+                ObjectKind::Index
+            } else {
+                ObjectKind::Trigger
+            },
+            name: row.get(1)?,
+            table: row.get(2)?,
+            definition: row.get(3)?,
+        })
+    })?;
+    objects.collect()
 }
 
 /// The relation's columns, and its primary key columns in key order.

@@ -276,6 +276,7 @@ fn add_function(schema: &mut Schema, spec: &str) {
         name: name.to_string(),
         arguments: arguments.to_string(),
         result: result.trim().to_string(),
+        definition: None,
     };
     match schema
         .namespaces
@@ -287,6 +288,7 @@ fn add_function(schema: &mut Schema, spec: &str) {
             name: namespace.to_string(),
             relations: Vec::new(),
             functions: vec![function],
+            objects: Vec::new(),
         }),
     }
 }
@@ -349,6 +351,7 @@ fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
         Some(existing) => existing.relations.push(relation),
         None => schema.namespaces.push(Namespace {
             functions: Vec::new(),
+            objects: Vec::new(),
             name: namespace.to_string(),
             relations: vec![relation],
         }),

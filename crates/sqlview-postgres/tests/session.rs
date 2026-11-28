@@ -412,3 +412,38 @@ fn a_custom_type_is_typed_once_it_has_been_looked_up() {
     assert_eq!(columns[0].type_name, "order_status");
     assert_eq!(columns[1].kind, TypeKind::Numeric);
 }
+
+#[test]
+fn schema_lists_indexes_and_sequences_with_their_sql() {
+    let Some(mut session) = connect() else { return };
+    query(
+        &mut session,
+        "CREATE TEMP TABLE notes (id serial PRIMARY KEY, body text); CREATE INDEX notes_by_body ON notes (body)",
+    );
+    let schema = session.load_schema().unwrap();
+    let objects: Vec<_> = schema
+        .namespaces
+        .iter()
+        .flat_map(|namespace| &namespace.objects)
+        .collect();
+    let index = objects
+        .iter()
+        .find(|object| object.name == "notes_by_body")
+        .expect("the index");
+    assert_eq!(index.kind, sqlview_driver::ObjectKind::Index);
+    assert_eq!(index.table.as_deref(), Some("notes"));
+    assert!(
+        index
+            .definition
+            .as_deref()
+            .unwrap()
+            .starts_with("CREATE INDEX")
+    );
+    assert!(
+        objects
+            .iter()
+            .any(|object| object.kind == sqlview_driver::ObjectKind::Sequence
+                && object.name == "notes_id_seq"),
+        "the serial column's sequence"
+    );
+}

@@ -15,6 +15,7 @@ pub use execution::{Column, ExecutionEvent, Flow, StatementSummary, TypeKind};
 pub use rows::{Cell, RowBatch, RowBuilder};
 pub use session::{CancelHandle, Session};
 pub use sqlview_sql::schema::{
-    ColumnInfo, ForeignKey, Function, Namespace, Relation, RelationKind, Schema,
+    ColumnInfo, ForeignKey, Function, Namespace, ObjectKind, Relation, RelationKind, Schema,
+    SchemaObject,
 };
 pub use sqlview_sql::{Dialect, StatementKind};

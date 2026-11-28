@@ -18,6 +18,27 @@ pub struct Namespace {
     pub relations: Vec<Relation>,
     /// Functions you can call in SQL, overloads included.
     pub functions: Vec<Function>,
+    /// Indexes, triggers and sequences, for the schema browser.
+    #[serde(default)]
+    pub objects: Vec<SchemaObject>,
+}
+
+/// Something in a namespace besides a relation or a function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaObject {
+    pub name: String,
+    pub kind: ObjectKind,
+    /// The table it belongs to, for an index or a trigger.
+    pub table: Option<String>,
+    /// Its `CREATE` statement, when the database gives one.
+    pub definition: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObjectKind {
+    Index,
+    Trigger,
+    Sequence,
 }
 
 /// A function defined in the database (not one built in).
@@ -28,6 +49,9 @@ pub struct Function {
     pub arguments: String,
     /// What it returns: `numeric`, `SETOF orders`, `TABLE(id integer)`.
     pub result: String,
+    /// Its `CREATE FUNCTION` statement, when the database gives one.
+    #[serde(default)]
+    pub definition: Option<String>,
 }
 
 /// A table or view: anything you can select from.

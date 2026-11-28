@@ -87,6 +87,7 @@ fn big_schema() -> Schema {
     Schema {
         namespaces: vec![Namespace {
             functions: Vec::new(),
+            objects: Vec::new(),
             name: "public".into(),
             relations,
         }],

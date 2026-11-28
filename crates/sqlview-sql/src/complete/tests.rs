@@ -44,6 +44,7 @@ fn shop() -> Schema {
         namespaces: vec![
             Namespace {
                 functions: Vec::new(),
+                objects: Vec::new(),
                 name: "public".into(),
                 relations: vec![relation(
                     "customers",
@@ -54,6 +55,7 @@ fn shop() -> Schema {
             },
             Namespace {
                 functions: Vec::new(),
+                objects: Vec::new(),
                 name: "sales".into(),
                 relations: vec![
                     relation(

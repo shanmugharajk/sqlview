@@ -88,6 +88,7 @@ fn schema() -> Schema {
             name: "public".into(),
             relations,
             functions: Vec::new(),
+            objects: Vec::new(),
         }],
     }
 }

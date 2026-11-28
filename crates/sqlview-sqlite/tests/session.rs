@@ -339,3 +339,40 @@ fn schema_knows_the_values_a_check_allows() {
     assert_eq!(tickets.columns[1].values, ["open", "closed"]);
     assert!(tickets.columns[0].values.is_empty());
 }
+
+#[test]
+fn schema_lists_indexes_and_triggers_with_their_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = open(&database(dir.path()));
+    run(
+        &mut session,
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT UNIQUE);
+         CREATE INDEX notes_by_body ON notes (body);
+         CREATE TRIGGER notes_touch AFTER UPDATE ON notes BEGIN SELECT 1; END;",
+    )
+    .1
+    .unwrap();
+    let schema = session.load_schema().unwrap();
+    let main = &schema.namespaces[0];
+    let object = |name: &str| main.objects.iter().find(|object| object.name == name);
+    let index = object("notes_by_body").expect("the index");
+    assert_eq!(index.kind, sqlview_driver::ObjectKind::Index);
+    assert_eq!(index.table.as_deref(), Some("notes"));
+    assert!(
+        index
+            .definition
+            .as_deref()
+            .unwrap()
+            .starts_with("CREATE INDEX")
+    );
+    assert_eq!(
+        object("notes_touch").expect("the trigger").kind,
+        sqlview_driver::ObjectKind::Trigger
+    );
+    assert!(
+        main.objects
+            .iter()
+            .all(|object| !object.name.starts_with("sqlite_")),
+        "SQLite's own indexes for UNIQUE stay hidden"
+    );
+}
