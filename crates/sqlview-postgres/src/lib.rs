@@ -6,6 +6,7 @@
 
 mod connect;
 mod execute;
+mod pgpass;
 mod schema;
 mod types;
 mod url;
@@ -20,6 +21,7 @@ use tokio::runtime::Runtime;
 use tokio_postgres::{CancelToken, Client};
 
 pub use connect::open;
+pub use pgpass::password_from_pgpass;
 pub use url::parse_url;
 
 /// A session on one Postgres database.
