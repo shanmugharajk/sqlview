@@ -50,9 +50,16 @@ fn main() {
         screen.save(&output_dir.join(format!("welcome-{theme_name}.png")));
 
         screen.open_database(&database);
-        screen.save(&output_dir.join(format!("opened-{theme_name}.png")));
         screen.click("relation-main-customers");
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
+
+        // Real keystrokes: type into the editor, then ⌘↩.
+        screen.type_text("SELECT country, count(*) AS customers\nFROM customers\nGROUP BY country\nORDER BY customers DESC;\n\nSELECT nme FROM customers;");
+        screen.press("cmd-enter");
+        screen.save(&output_dir.join(format!("query-error-{theme_name}.png")));
+        screen.press("cmd-up");
+        screen.press("cmd-enter");
+        screen.save(&output_dir.join(format!("query-{theme_name}.png")));
     }
     println!("wrote screenshots to {}", output_dir.display());
 }
@@ -126,6 +133,20 @@ impl Screen {
         self.cx
             .update_window(self.window, |_, window, cx| window.click(id, cx))
             .expect("click");
+        self.settle();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.cx
+            .update_window(self.window, |_, window, cx| window.input(text, cx))
+            .expect("type");
+        self.settle();
+    }
+
+    fn press(&mut self, keystroke: &str) {
+        self.cx
+            .update_window(self.window, |_, window, cx| window.press(keystroke, cx))
+            .expect("press");
         self.settle();
     }
 
