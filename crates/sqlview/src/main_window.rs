@@ -80,10 +80,13 @@ struct Tab {
     saved_text: Option<u64>,
 }
 
-/// A closed tab's connection, text and place, enough to bring it back.
+/// A closed tab's connection, text and place, enough to bring it back. It
+/// keeps the connection as saved, not the live one, so a closed tab never
+/// keeps a removed connection connected.
 struct ClosedTab {
     index: usize,
-    connection: Entity<Connection>,
+    connection: SavedConnection,
+    password: Password,
     text: String,
     cursor: usize,
 }
@@ -129,9 +132,7 @@ impl MainWindow {
         cx.subscribe_in(
             &sidebar,
             window,
-            |this, _, RemoveConnection(connection), window, cx| {
-                this.remove_connection(connection, window, cx)
-            },
+            |this, _, RemoveConnection(connection), _, cx| this.remove_connection(connection, cx),
         )
         .detach();
         let next_id = match &store {
@@ -163,16 +164,23 @@ impl MainWindow {
         for saved in manifest.tabs {
             main.restore_tab(saved, window, cx);
         }
+        // Shown, not saved: nothing changed, and a list that couldn't be read
+        // must not be written over.
         main.show_connections(cx);
         if let Some(store) = &main.store {
             crate::query_history::open(store.history_path(), cx);
-            // Once the schema cache is open, every saved connection can
-            // complete from the schema it had last time.
+            // Once the schema cache is open, the connections with tabs can
+            // complete from the schema they had last time.
             let cache_open = crate::schema_cache::open(store.history_path(), cx);
             cx.spawn(async move |this, cx| {
                 cache_open.await;
                 let _ = this.update(cx, |this, cx| {
-                    for connection in &this.connections {
+                    let with_tabs: Vec<Entity<Connection>> = this
+                        .tabs
+                        .iter()
+                        .map(|tab| tab.query.read(cx).connection().clone())
+                        .collect();
+                    for connection in with_tabs {
                         connection.update(cx, |connection, cx| connection.load_cached_schema(cx));
                     }
                 });
@@ -218,45 +226,63 @@ impl MainWindow {
         });
     }
 
-    /// The saved connection matching `saved`, added to the list if it's new.
-    /// A typed password replaces the one it had.
+    /// The saved connection matching `saved`, added to the list (and saved)
+    /// if it's new. One already listed is returned as it is.
     fn connection_for(
         &mut self,
         saved: &SavedConnection,
         password: Password,
         cx: &mut Context<Self>,
     ) -> Entity<Connection> {
-        let key = saved.key();
-        if let Some(known) = self
-            .connections
-            .iter()
-            .find(|connection| connection.read(cx).saved().key() == key)
-        {
-            if password.typed.is_some() || password.keychain != KeychainChoice::Untouched {
-                known.update(cx, |known, _| known.set_password(password));
-            }
-            return known.clone();
+        if let Some(known) = self.find_connection(saved, cx) {
+            return known;
         }
-        let connection = cx.new(|_| Connection::new(saved.clone(), password));
+        let connection = cx.new(|cx| {
+            let mut connection = Connection::new(saved.clone(), password);
+            connection.load_cached_schema(cx);
+            connection
+        });
         self.connections.push(connection.clone());
         connection
     }
 
-    /// Shows the connections in the sidebar and saves the list.
+    fn find_connection(&self, saved: &SavedConnection, cx: &App) -> Option<Entity<Connection>> {
+        let key = saved.key();
+        self.connections
+            .iter()
+            .find(|connection| connection.read(cx).saved().key() == key)
+            .cloned()
+    }
+
+    /// Shows the connections in the sidebar, with which ones have tabs.
     fn show_connections(&mut self, cx: &mut Context<Self>) {
         let connections = self.connections.clone();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_connections(connections, cx));
+        let with_tabs = self
+            .tabs
+            .iter()
+            .map(|tab| tab.query.read(cx).connection().read(cx).saved().key())
+            .collect();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_connections(connections, with_tabs, cx)
+        });
+    }
+
+    /// The connections as saved, in order.
+    fn saved_connections(&self, cx: &App) -> Vec<SavedConnection> {
+        self.connections
+            .iter()
+            .map(|connection| connection.read(cx).saved().clone())
+            .collect()
+    }
+
+    /// Saves the list of connections after a change, in the background.
+    fn save_connections(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else {
             return;
         };
         self.saves_started += 1;
         let number = self.saves_started;
-        let saved: Vec<SavedConnection> = self
-            .connections
-            .iter()
-            .map(|connection| connection.read(cx).saved().clone())
-            .collect();
+        let saved = self.saved_connections(cx);
         cx.background_spawn(async move {
             if let Err(error) = store.save_connections(number, &saved) {
                 eprintln!("sqlview couldn't save its connections: {error}");
@@ -335,19 +361,19 @@ impl MainWindow {
         }
     }
 
-    /// Removes a saved connection. Its tabs close; ⌘⇧T brings each back,
-    /// and its connection with it.
-    fn remove_connection(
-        &mut self,
-        connection: &Entity<Connection>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        while let Some(index) = self.tab_on(connection, cx) {
-            self.close_tab(index, window, cx);
+    /// Removes a saved connection, and forgets its saved password. Only one
+    /// with no tabs open can be removed (the sidebar's menu says so), so no
+    /// SQL is ever lost to it.
+    fn remove_connection(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
+        if self.tab_on(connection, cx).is_some() {
+            return;
+        }
+        if let ConnectionConfig::Postgres(postgres) = connection.read(cx).config().clone() {
+            std::thread::spawn(move || crate::keychain::forget_password(&postgres));
         }
         self.connections.retain(|known| known != connection);
         self.show_connections(cx);
+        self.save_connections(cx);
         cx.notify();
     }
 
@@ -404,20 +430,27 @@ impl MainWindow {
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A click can arrive for a tab an earlier click already closed.
+        if index >= self.tabs.len() {
+            return;
+        }
         let tab = self.tabs.remove(index);
         let query = tab.query.read(cx);
+        let connection = query.connection().read(cx);
         if self.closed.len() == CLOSED_TABS_KEPT {
             self.closed.remove(0);
         }
         self.closed.push(ClosedTab {
             index,
-            connection: query.connection().clone(),
+            connection: connection.saved().clone(),
+            password: connection.password_for_a_tab(),
             text: query.text(cx),
             cursor: query.cursor(cx),
         });
         if self.tabs.is_empty() {
             self.active = 0;
             window.focus(&self.focus_handle, cx);
+            self.show_connections(cx);
             self.save_soon(cx);
             cx.notify();
             return;
@@ -443,11 +476,9 @@ impl MainWindow {
         };
         // Its connection may have been removed since: put it back.
         let known = self.connections.len();
-        let saved = closed.connection.read(cx).saved().clone();
-        let password = closed.connection.read(cx).password_for_a_tab();
-        let connection = self.connection_for(&saved, password, cx);
+        let connection = self.connection_for(&closed.connection, closed.password, cx);
         if self.connections.len() != known {
-            self.show_connections(cx);
+            self.save_connections(cx);
         }
         let query = self.new_query(connection, window, cx);
         query.update(cx, |query, cx| {
@@ -487,6 +518,8 @@ impl MainWindow {
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
         self.postgres_form = None;
+        // Tabs may have come or gone: the sidebar shows which connections have some.
+        self.show_connections(cx);
         if let Some(tab) = self.tabs.get(index) {
             tab.query
                 .update(cx, |query, cx| query.focus_editor(window, cx));
@@ -636,11 +669,20 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.postgres_form = None;
-        let known = self.connections.len();
-        let connection = self.connection_for(&SavedConnection::from(&config), password, cx);
-        if self.connections.len() != known {
-            self.show_connections(cx);
-        }
+        // What the user just entered wins over what was saved for it.
+        let saved = SavedConnection::from(&config);
+        let connection = match self.find_connection(&saved, cx) {
+            Some(known) => {
+                known.update(cx, |known, cx| known.reconfigure(saved, password, cx));
+                known
+            }
+            None => {
+                let connection = self.connection_for(&saved, password, cx);
+                self.show_connections(cx);
+                connection
+            }
+        };
+        self.save_connections(cx);
         connection.update(cx, |connection, cx| connection.open(cx));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.expand(&connection, cx));
@@ -677,6 +719,12 @@ impl MainWindow {
             let snapshot = self.take_snapshot(cx);
             let saved = store.save_tabs(&snapshot);
             self.note_saved((saved, snapshot));
+            // A connection removed a moment ago stays removed.
+            self.saves_started += 1;
+            let connections = self.saved_connections(cx);
+            if let Err(error) = store.save_connections(self.saves_started, &connections) {
+                eprintln!("sqlview couldn't save its connections: {error}");
+            }
         }
     }
 

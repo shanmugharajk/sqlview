@@ -31,6 +31,8 @@ pub struct Sidebar {
     /// Relations showing their columns, as (connection key, namespace,
     /// relation), so they stay open when the schema reloads.
     expanded_relations: HashSet<(String, String, String)>,
+    /// The connections with tabs open, by key: those can't be removed.
+    with_tabs: HashSet<String>,
     _observing: Vec<Subscription>,
 }
 
@@ -74,6 +76,7 @@ impl Sidebar {
             connections: Vec::new(),
             expanded_connections: HashSet::new(),
             expanded_relations: HashSet::new(),
+            with_tabs: HashSet::new(),
             _observing: Vec::new(),
         }
     }
@@ -86,12 +89,14 @@ impl Sidebar {
     pub fn set_connections(
         &mut self,
         connections: Vec<Entity<Connection>>,
+        with_tabs: HashSet<String>,
         cx: &mut Context<Self>,
     ) {
         self._observing = connections
             .iter()
             .map(|connection| cx.observe(connection, |_, _, cx| cx.notify()))
             .collect();
+        self.with_tabs = with_tabs;
         self.connections = connections;
         cx.notify();
     }
@@ -218,9 +223,13 @@ impl Sidebar {
             )
             .child(div().flex_none().text_xs().text_color(muted).child(kind))
             .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot)));
-        // Right-click to remove it. Its tabs close, and ⌘⇧T brings them back,
-        // connection and all.
+        // Right-click to remove it, once it has no tabs open.
+        let has_tabs = self.with_tabs.contains(&key);
         let row = row.context_menu(move |menu, _, _| {
+            if has_tabs {
+                // Removing it would take its tabs' SQL with it.
+                return menu.item(PopupMenuItem::new("Close its tabs to remove it").disabled(true));
+            }
             let (sidebar, removed) = (sidebar.clone(), removed.clone());
             menu.item(
                 PopupMenuItem::new("Remove Connection").on_click(move |_, _, cx| {

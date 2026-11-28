@@ -136,13 +136,27 @@ impl Connection {
         }
     }
 
-    /// A password typed again (the ⌘N form for a saved connection): used from
-    /// the next connect on, and saved to or removed from the Keychain then.
-    pub fn set_password(&mut self, password: Password) {
-        self.password = password;
-        if matches!(self.state, State::Failed(_)) {
-            self.state = State::Closed;
+    /// Takes what the user just entered for this connection (⌘N, ⌘O or a
+    /// URL): its options, and a password if one was typed. If the options
+    /// changed, or the last connect failed, it's closed, to reconnect with
+    /// them.
+    pub fn reconfigure(
+        &mut self,
+        saved: SavedConnection,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) {
+        let options_changed = saved != self.saved;
+        if password.typed.is_some() || password.keychain != KeychainChoice::Untouched {
+            self.password = password;
         }
+        self.config = ConnectionConfig::from(&saved);
+        self.saved = saved;
+        if options_changed || matches!(self.state, State::Failed(_)) {
+            self.state = State::Closed;
+            self.session = None;
+        }
+        cx.notify();
     }
 
     /// Connects, if it isn't open or connecting, and loads the schema.

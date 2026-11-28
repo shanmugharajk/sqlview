@@ -4,16 +4,24 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use crate::{SavedConnection, Store, write_atomically};
 
 impl Store {
     /// The saved connections, in the order they were added. A file that
-    /// can't be read is set aside and the list starts empty.
+    /// can't be parsed is set aside and the list starts empty. One that
+    /// can't be read at all is left alone, and not written this session.
     pub fn load_connections(&self) -> Vec<SavedConnection> {
         let path = self.connections_path();
-        let Ok(text) = fs::read(&path) else {
-            return Vec::new();
+        let text = match fs::read(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    self.keep_connections_file.store(true, Ordering::Relaxed);
+                }
+                return Vec::new();
+            }
         };
         serde_json::from_slice(&text).unwrap_or_else(|_| {
             let _ = fs::rename(&path, path.with_extension("json.unreadable"));
@@ -28,7 +36,7 @@ impl Store {
             .newest_connections_written
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if number < *newest {
+        if number < *newest || self.keep_connections_file.load(Ordering::Relaxed) {
             return Ok(());
         }
         let json = serde_json::to_vec_pretty(connections).map_err(io::Error::other)?;

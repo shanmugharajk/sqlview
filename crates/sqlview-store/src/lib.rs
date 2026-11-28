@@ -38,6 +38,9 @@ pub struct Store {
     newest_tabs_written: Mutex<u64>,
     /// Likewise for the list of saved connections.
     newest_connections_written: Mutex<u64>,
+    /// Set when `connections.json` exists but couldn't be read: it's never
+    /// written over this session.
+    keep_connections_file: AtomicBool,
     /// Set when the manifest couldn't be read: the tab texts on disk may then
     /// be all that's left of the tabs, so none are deleted until next launch.
     keep_every_tab_text: AtomicBool,
@@ -90,6 +93,7 @@ impl Store {
             _lock: lock,
             newest_tabs_written: Mutex::new(0),
             newest_connections_written: Mutex::new(0),
+            keep_connections_file: AtomicBool::new(false),
             keep_every_tab_text: AtomicBool::new(false),
         })
     }
