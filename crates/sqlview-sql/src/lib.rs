@@ -7,6 +7,7 @@
 mod classify;
 pub mod complete;
 mod dialect;
+pub mod format;
 mod keywords;
 mod lexer;
 pub mod schema;
