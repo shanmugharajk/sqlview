@@ -1,0 +1,312 @@
+//! Runs a database session on its own thread, so the UI never waits on a database.
+//!
+//! The UI holds a [`SessionHandle`]. Each request goes to the worker thread
+//! over a channel, and its results come back over another one, which the UI
+//! awaits without blocking a frame. Requests run one at a time, in order.
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+
+use sqlview_driver::{
+    CancelHandle, ConnectionConfig, Dialect, DriverError, ExecutionError, ExecutionEvent, Flow,
+    Schema, Session,
+};
+
+use crate::drivers;
+
+/// Identifies one request, so a cancel can only ever stop the request it was meant for.
+pub type RequestId = u64;
+
+/// What the UI receives while its SQL runs.
+#[derive(Debug)]
+pub enum ExecutionUpdate {
+    Event(ExecutionEvent),
+    /// Always the last update for a request.
+    Finished(Result<(), ExecutionError>),
+}
+
+/// A running SQL request: its id (for cancelling) and its stream of updates.
+pub struct Execution {
+    pub id: RequestId,
+    pub updates: flume::Receiver<ExecutionUpdate>,
+}
+
+enum Request {
+    Execute {
+        id: RequestId,
+        sql: String,
+        /// Stop reading a result once its rows take this many bytes.
+        result_byte_cap: usize,
+        updates: flume::Sender<ExecutionUpdate>,
+    },
+    LoadSchema {
+        reply: flume::Sender<Result<Schema, DriverError>>,
+    },
+}
+
+/// The UI's side of a session running on a worker thread.
+///
+/// Dropping the handle closes the session once its current request finishes.
+pub struct SessionHandle {
+    requests: flume::Sender<Request>,
+    canceller: Arc<Canceller>,
+    next_request_id: RequestId,
+}
+
+impl SessionHandle {
+    /// Starts connecting on a new worker thread and returns at once.
+    ///
+    /// The returned receiver reports the outcome of connecting. Requests sent
+    /// before then wait their turn and run once the session is open.
+    pub fn connect(
+        config: ConnectionConfig,
+    ) -> (Self, flume::Receiver<Result<Dialect, DriverError>>) {
+        let (requests, incoming) = flume::unbounded();
+        let (connected, connection_outcome) = flume::bounded(1);
+        let canceller = Arc::new(Canceller::default());
+
+        let worker_canceller = canceller.clone();
+        thread::Builder::new()
+            .name("sqlview-session".into())
+            .spawn(move || run_worker(config, incoming, connected, worker_canceller))
+            .expect("the OS can start a thread");
+
+        let handle = Self {
+            requests,
+            canceller,
+            next_request_id: 1,
+        };
+        (handle, connection_outcome)
+    }
+
+    /// Runs `sql` (one or more statements). Results past `result_byte_cap`
+    /// bytes are cut off and closed.
+    pub fn execute(&mut self, sql: String, result_byte_cap: usize) -> Execution {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        let (updates, receiver) = flume::unbounded();
+        self.send(Request::Execute {
+            id,
+            sql,
+            result_byte_cap,
+            updates,
+        });
+        Execution {
+            id,
+            updates: receiver,
+        }
+    }
+
+    pub fn load_schema(&self) -> flume::Receiver<Result<Schema, DriverError>> {
+        let (reply, receiver) = flume::bounded(1);
+        self.send(Request::LoadSchema { reply });
+        receiver
+    }
+
+    /// Cancels request `id` if it's still running. Does nothing otherwise.
+    pub fn cancel(&self, id: RequestId) {
+        self.canceller.cancel(id);
+    }
+
+    fn send(&self, request: Request) {
+        // The worker only stops when this handle is dropped, so it's still listening.
+        let _ = self.requests.send(request);
+    }
+}
+
+/// Lets the UI cancel the running request from its own thread.
+///
+/// The lock is held while switching requests and while cancelling, so a
+/// cancel aimed at one request can never land on the next.
+#[derive(Default)]
+struct Canceller {
+    session_cancel: OnceLock<Box<dyn CancelHandle>>,
+    running: Mutex<Option<RequestId>>,
+}
+
+impl Canceller {
+    fn cancel(&self, id: RequestId) {
+        let running = self.running.lock().expect("canceller lock");
+        if *running == Some(id)
+            && let Some(cancel) = self.session_cancel.get()
+        {
+            cancel.cancel();
+        }
+    }
+
+    fn set_running(&self, id: Option<RequestId>) {
+        *self.running.lock().expect("canceller lock") = id;
+    }
+}
+
+fn run_worker(
+    config: ConnectionConfig,
+    incoming: flume::Receiver<Request>,
+    connected: flume::Sender<Result<Dialect, DriverError>>,
+    canceller: Arc<Canceller>,
+) {
+    let mut session = match drivers::open_session(&config) {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = connected.send(Err(error.clone()));
+            fail_all(incoming, error);
+            return;
+        }
+    };
+    let _ = canceller.session_cancel.set(session.cancel_handle());
+    let _ = connected.send(Ok(session.dialect()));
+
+    for request in incoming.iter() {
+        match request {
+            Request::Execute {
+                id,
+                sql,
+                result_byte_cap,
+                updates,
+            } => {
+                canceller.set_running(Some(id));
+                let outcome = execute(session.as_mut(), &sql, result_byte_cap, &updates);
+                canceller.set_running(None);
+                let _ = updates.send(ExecutionUpdate::Finished(outcome));
+            }
+            Request::LoadSchema { reply } => {
+                let _ = reply.send(session.load_schema());
+            }
+        }
+    }
+}
+
+/// Runs the SQL, forwarding events and cutting off any result that grows past the cap.
+fn execute(
+    session: &mut dyn Session,
+    sql: &str,
+    result_byte_cap: usize,
+    updates: &flume::Sender<ExecutionUpdate>,
+) -> Result<(), ExecutionError> {
+    let mut result_bytes = 0;
+    session.execute(sql, &mut |event| {
+        let flow = match &event {
+            ExecutionEvent::ResultStarted { .. } => {
+                result_bytes = 0;
+                Flow::Continue
+            }
+            ExecutionEvent::Rows(batch) => {
+                result_bytes += batch.byte_size();
+                if result_bytes >= result_byte_cap {
+                    Flow::Stop
+                } else {
+                    Flow::Continue
+                }
+            }
+            _ => Flow::Continue,
+        };
+        // If the UI has stopped listening, there's no point reading more rows.
+        match updates.send(ExecutionUpdate::Event(event)) {
+            Ok(()) => flow,
+            Err(_) => Flow::Stop,
+        }
+    })
+}
+
+/// Answers every request that arrives after connecting failed.
+fn fail_all(incoming: flume::Receiver<Request>, error: DriverError) {
+    for request in incoming.iter() {
+        match request {
+            Request::Execute { updates, .. } => {
+                let failure = Err(ExecutionError::Session(error.clone()));
+                let _ = updates.send(ExecutionUpdate::Finished(failure));
+            }
+            Request::LoadSchema { reply } => {
+                let _ = reply.send(Err(error.clone()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sqlview_driver::SqliteConfig;
+
+    use super::*;
+
+    fn sqlite(dir: &tempfile::TempDir) -> ConnectionConfig {
+        let path = dir.path().join("test.db");
+        std::fs::File::create(&path).unwrap();
+        ConnectionConfig::Sqlite(SqliteConfig {
+            path,
+            read_only: false,
+        })
+    }
+
+    fn finish(execution: &Execution) -> (Vec<ExecutionEvent>, Result<(), ExecutionError>) {
+        let mut events = Vec::new();
+        for update in execution.updates.iter() {
+            match update {
+                ExecutionUpdate::Event(event) => events.push(event),
+                ExecutionUpdate::Finished(outcome) => return (events, outcome),
+            }
+        }
+        panic!("the worker hung up without finishing");
+    }
+
+    #[test]
+    fn requests_queue_while_connecting_and_run_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, connected) = SessionHandle::connect(sqlite(&dir));
+        let create = session.execute("CREATE TABLE t (x)".into(), usize::MAX);
+        let insert = session.execute("INSERT INTO t VALUES (1), (2)".into(), usize::MAX);
+        assert_eq!(connected.recv().unwrap(), Ok(Dialect::Sqlite));
+
+        finish(&create).1.unwrap();
+        finish(&insert).1.unwrap();
+        let schema = session.load_schema().recv().unwrap().unwrap();
+        assert_eq!(schema.namespaces[0].relations[0].name, "t");
+    }
+
+    #[test]
+    fn results_past_the_byte_cap_are_cut_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, _) = SessionHandle::connect(sqlite(&dir));
+        let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 100000) SELECT i FROM n";
+        let (events, outcome) = finish(&session.execute(sql.into(), 1));
+        outcome.unwrap();
+        let batches = events
+            .iter()
+            .filter(|event| matches!(event, ExecutionEvent::Rows(_)))
+            .count();
+        assert_eq!(batches, 1);
+    }
+
+    #[test]
+    fn cancel_stops_only_the_request_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, connected) = SessionHandle::connect(sqlite(&dir));
+        connected.recv().unwrap().unwrap();
+
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n";
+        let running = session.execute(endless.into(), usize::MAX);
+        let queued = session.execute("SELECT 1".into(), usize::MAX);
+
+        session.cancel(queued.id); // not running yet: no effect
+        std::thread::sleep(Duration::from_millis(50));
+        session.cancel(running.id);
+
+        assert_eq!(finish(&running).1, Err(ExecutionError::Cancelled));
+        finish(&queued).1.unwrap();
+    }
+
+    #[test]
+    fn a_failed_connection_fails_every_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = ConnectionConfig::Sqlite(SqliteConfig {
+            path: dir.path().join("missing.db"),
+            read_only: false,
+        });
+        let (mut session, connected) = SessionHandle::connect(missing);
+        assert!(connected.recv().unwrap().is_err());
+        let (_, outcome) = finish(&session.execute("SELECT 1".into(), usize::MAX));
+        assert!(matches!(outcome, Err(ExecutionError::Session(_))));
+    }
+}
