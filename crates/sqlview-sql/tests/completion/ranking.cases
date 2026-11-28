@@ -431,10 +431,10 @@ top: closed_at
 # order_index against ORDER BY: the column where an expression goes, the keyword where a clause goes.
 SELECT * FROM projects WHERE or|
 first: order_index
-gap: open, from the ranking review
+gap: declined: `organization_id` and `order_index` match `or` equally well, and nothing in the query says which is meant
 SELECT or| FROM projects
 first: order_index
-gap: open, from the ranking review
+gap: declined: `organization_id` and `order_index` match `or` equally well, and nothing in the query says which is meant
 SELECT * FROM projects ORDER BY or|
 first: order_index
 SELECT * FROM milestones WHERE project_id = 1 AND ord|
@@ -563,19 +563,15 @@ none
 # so an INSERT's column list starts with the columns one has to supply.
 INSERT INTO comments (|
 first: issue_id
-gap: open, from the ranking review
 INSERT INTO comments (issue_id, author_id, |
 first: body
-gap: open, from the ranking review
 INSERT INTO issue_labels (|
 first: issue_id
 # Judgement call: SET rarely assigns the primary key or a foreign key; data columns lead.
 UPDATE comments SET |
 first: body
-gap: open, from the ranking review
 UPDATE users SET |
 first: email
-gap: open, from the ranking review
 # RETURNING, though, wants the generated key first.
 INSERT INTO comments (issue_id, author_id, body) VALUES (1, 2, 'x') RETURNING |
 first: id
@@ -584,15 +580,11 @@ top: now()
 # id isn't being inserted, so the conflict can only be on a column that is.
 INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (|
 first: email
-gap: open, from the ranking review
 # The inserted columns that aren't the key are what an upsert updates.
 INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (email) DO UPDATE SET |
 first: name
-gap: open, from the ranking review
 # An upsert copies like to like.
 INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.|
 first: name
-gap: open, from the ranking review
 INSERT INTO billing.plans (code, name, price_cents) VALUES ('pro', 'Pro', 4900) ON CONFLICT (code) DO UPDATE SET price_cents = EXCLUDED.|
 first: price_cents
-gap: open, from the ranking review

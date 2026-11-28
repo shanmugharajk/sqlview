@@ -135,7 +135,9 @@ const AFTER_HAVING: &[&str] = &["AND", "OR", "ORDER BY", "LIMIT"];
 const AFTER_SELECT_ITEM: &[&str] = &["FROM", "AS"];
 const AFTER_CALL: &[&str] = &["FROM", "AS", "OVER", "FILTER"];
 /// After a whole predicate (`status = 'open' |`): no operators, the next condition or clause.
-const AFTER_PREDICATE: &[&str] = &["AND", "OR", "GROUP BY", "ORDER BY", "LIMIT", "UNION", "ESCAPE"];
+const AFTER_PREDICATE: &[&str] = &[
+    "AND", "OR", "GROUP BY", "ORDER BY", "LIMIT", "UNION", "ESCAPE",
+];
 const AFTER_PREDICATE_CHANGING: &[&str] = &["AND", "OR", "RETURNING", "ESCAPE"];
 const AFTER_ORDER_ITEM: &[&str] = &[
     "ASC",

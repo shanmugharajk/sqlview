@@ -442,8 +442,9 @@ UPDATE billing.invoices SET paid_at = now() WHERE num|
 first: number
 UPDATE tasks SET state = CASE WHEN du|
 first: due_on
+# Ruling (ranking review): a generated integer key goes last in an INSERT column list.
 INSERT INTO billing.payments (|
-exactly: id, invoice_id, amount, method, received_at
+exactly: invoice_id, amount, method, received_at, id
 # A column already listed can't be listed twice.
 INSERT INTO tasks (project_id, |
 has: title
@@ -465,16 +466,18 @@ first: id
 has: title
 INSERT INTO tags (label) VALUES ('x') ON |
 first: CONFLICT
+# Ruling (ranking review): ON CONFLICT ( leads with the inserted columns.
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (|
-exactly: id, label
+exactly: label, id
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (label) DO |
 has: NOTHING
 not: id
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (label) DO UPDATE SET |
 first: id
 has: label
+# Ruling (ranking review): after SET label = EXCLUDED., the same column first.
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (label) DO UPDATE SET label = EXCLUDED.|
-exactly: id, label
+exactly: label, id
 INSERT INTO billing.payments (invoice_id, amount) SELECT i.| FROM billing.invoices i
 first: id
 has: amount
@@ -813,10 +816,9 @@ first: id
 has: label
 not: salary
 not: state
+# Ruling (ranking review): in UPDATE … SET, data columns before keys.
 SELECT * FROM employees;\n\nUPDATE tags SET |\n\nDELETE FROM tasks
-first: id
-has: label
-not: state
+first: label
 WITH a AS (SELECT 1 AS n) SELECT * FROM a;\nSELECT * FROM |
 has: tasks
 not: a

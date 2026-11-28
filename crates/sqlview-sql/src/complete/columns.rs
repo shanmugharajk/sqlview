@@ -330,20 +330,76 @@ impl<'a> Completer<'a> {
             })
             .map(|column| self.column_suggestion(None, column))
             .collect();
-        // `ON CONFLICT (key) DO UPDATE SET |`: the key's columns rarely change, so they go last.
-        if let Some(after) = self.statement.to_uppercase().find("CONFLICT")
-            && self.statement_mentions("DO")
-        {
-            let key = self.statement[after..]
-                .split_once('(')
-                .and_then(|(_, rest)| rest.split_once(')'))
-                .map(|(key, _)| key.to_lowercase())
-                .unwrap_or_default();
-            let key: Vec<&str> = key.split(',').map(str::trim).collect();
-            suggestions
-                .sort_by_key(|suggestion| key.contains(&suggestion.label.to_lowercase().as_str()));
-        }
+        let rank = self.target_column_rank(target);
+        suggestions.sort_by_key(|suggestion| rank(&suggestion.label.to_lowercase()));
         suggestions
+    }
+
+    /// How early a target column is wanted, lower first:
+    /// - `INSERT INTO t (|`: a generated integer key last;
+    /// - `UPDATE t SET |`: keys last, since data is what changes;
+    /// - `ON CONFLICT (|`: the inserted columns first;
+    /// - `DO UPDATE SET |`: inserted columns first, the conflict key last.
+    fn target_column_rank(&self, target: &Source) -> impl Fn(&str) -> u8 {
+        let relation = self.resolve_in_schema(target).map(|(_, relation)| relation);
+        let primary_key: Vec<String> = relation
+            .map(|relation| {
+                relation
+                    .primary_key
+                    .iter()
+                    .map(|column| column.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let foreign_keys: Vec<String> = relation
+            .map(|relation| {
+                relation
+                    .foreign_keys
+                    .iter()
+                    .flat_map(|key| key.columns.iter().map(|column| column.to_lowercase()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let generated_key = relation.and_then(|relation| {
+            let [key] = relation.primary_key.as_slice() else {
+                return None;
+            };
+            let column = relation.columns.iter().find(|column| &column.name == key)?;
+            (super::ranking::Family::of(&column.type_name) == Some(super::ranking::Family::Number))
+                .then(|| key.to_lowercase())
+        });
+        let upper = self.statement.to_uppercase();
+        let before = upper[..self.scope.prefix_start].to_string();
+        let inserted = parenthesized_after(self.statement, &upper, "INTO");
+        let conflict_key = parenthesized_after(self.statement, &upper, "CONFLICT");
+        let in_conflict_target = before
+            .rfind("CONFLICT")
+            .is_some_and(|at| before[at..].contains('(') && !before[at..].contains(')'));
+        let upsert = upper.contains("CONFLICT") && upper.contains(" DO ");
+        let inserting = self.statement_starts_with(&["INSERT", "REPLACE"]);
+        let updating = self.statement_starts_with(&["UPDATE"]);
+        move |name: &str| {
+            if in_conflict_target {
+                u8::from(!inserted.iter().any(|column| column == name))
+            } else if upsert {
+                if conflict_key.iter().any(|column| column == name) {
+                    2
+                } else {
+                    u8::from(!inserted.iter().any(|column| column == name))
+                }
+            } else if inserting {
+                u8::from(generated_key.as_deref() == Some(name))
+            } else if updating {
+                u8::from(
+                    primary_key
+                        .iter()
+                        .chain(&foreign_keys)
+                        .any(|column| column == name),
+                )
+            } else {
+                0
+            }
+        }
     }
 
     /// Whether the statement's first word is one of `words`.
@@ -631,7 +687,7 @@ impl<'a> Completer<'a> {
                 .all_sources
                 .iter()
                 .min_by_key(|source| source.position);
-            return target
+            let mut suggestions: Vec<Suggestion> = target
                 .map(|target| {
                     self.columns_of(target)
                         .iter()
@@ -639,6 +695,18 @@ impl<'a> Completer<'a> {
                         .collect()
                 })
                 .unwrap_or_default();
+            // `SET name = EXCLUDED.|`: an upsert copies like to like.
+            let before = self.statement[..self.scope.prefix_start]
+                .trim_end_matches('.')
+                .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+            if let Some(assigned) =
+                super::values::compared_column(self.statement, before.len(), self.dialect)
+            {
+                suggestions.sort_by_key(|suggestion| {
+                    !suggestion.label.eq_ignore_ascii_case(&assigned.name)
+                });
+            }
+            return suggestions;
         }
         let source = self.scope.sources.iter().find(|source| {
             source
@@ -1099,4 +1167,26 @@ fn sort_key_rank(label: &str, type_name: &str) -> u8 {
     } else {
         2
     }
+}
+
+/// The names in the first parentheses after `keyword` (searched in `upper`,
+/// the statement in capitals), in lowercase: `INTO t (a, b)` → `a`, `b`.
+fn parenthesized_after(statement: &str, upper: &str, keyword: &str) -> Vec<String> {
+    let Some(at) = upper.find(keyword) else {
+        return Vec::new();
+    };
+    let rest = &statement[at..];
+    let Some(open) = rest.find('(') else {
+        return Vec::new();
+    };
+    // Only when the parentheses belong to this clause, not a later one.
+    if rest[..open].contains(';') || rest[..open].to_uppercase().contains("VALUES") {
+        return Vec::new();
+    }
+    let inside = rest[open + 1..].split(')').next().unwrap_or_default();
+    inside
+        .split(',')
+        .map(|name| name.trim().trim_matches('"').to_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
 }

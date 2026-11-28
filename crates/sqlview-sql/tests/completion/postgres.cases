@@ -136,13 +136,15 @@ first: created_at
 # The selected, non-aggregated columns come first: they are what GROUP BY needs.
 SELECT country, count(*) FROM customers GROUP BY |
 first: country
+# Ruling (ranking review): in UPDATE … SET, data columns before keys.
 UPDATE customers SET |
-first: id
+first: name
 has: email
 UPDATE customers SET name = 'x' WHERE |
 has: email
+# Ruling (ranking review): a generated integer key goes last in an INSERT column list.
 INSERT INTO customers (|
-first: id
+first: name
 has: email
 SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM sales.orders o WHERE o.customer_id = c.|
 first: id

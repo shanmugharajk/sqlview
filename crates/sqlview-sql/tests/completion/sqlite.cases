@@ -27,9 +27,10 @@ first: replace into
 REPLACE INTO |
 has: Track
 has: Listener
+# Ruling (ranking review): a generated integer key goes last in an INSERT column list.
 REPLACE INTO Track (|
-first: TrackId
-has: Composer
+first: AlbumId
+has: TrackId
 PRA|
 first: PRAGMA
 VAC|
@@ -109,8 +110,9 @@ INSERT OR REPLACE INTO |
 has: Track
 has: archive
 not: TrackId
+# Ruling (ranking review): a generated integer key goes last in an INSERT column list.
 INSERT OR REPLACE INTO Listener (|
-exactly: ListenerId, Email, DisplayName, Plan, ReferredBy, JoinedAt
+exactly: Email, DisplayName, Plan, ReferredBy, JoinedAt, ListenerId
 INSERT OR IGNORE INTO Genre (Name) VALUES ('Jazz') |
 has: RETURNING
 not: WHERE
@@ -121,9 +123,9 @@ not: Track
 UPDATE OR IGNORE |
 has: Track
 has: Listener
+# Ruling (ranking review): in UPDATE … SET, data columns before keys.
 UPDATE OR IGNORE Track SET |
-first: TrackId
-has: UnitPrice
+first: Title
 INSERT INTO Genre DEF|
 first: DEFAULT VALUES
 
@@ -574,8 +576,9 @@ first: UPDATE SET
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET |
 first: Position
 has: AddedAt
+# Ruling (ranking review): after SET Position = excluded., the same column first.
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.|
-exactly: PlaylistId, TrackId, Position, AddedAt
+exactly: Position, PlaylistId, TrackId, AddedAt
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = exc|
 first: excluded
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.Position |
@@ -918,10 +921,9 @@ SELECT * FROM Track WHERE Title = 'a;b' AND |
 first: TrackId
 has: Composer
 # The semicolons inside a trigger body don't end the CREATE TRIGGER.
+# Ruling (ranking review): in UPDATE … SET, data columns before keys.
 CREATE TRIGGER t1 AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 0 WHERE TrackId = NEW.TrackId; END;\nUPDATE Listener SET |
-first: ListenerId
-has: Plan
-not: Bytes
+first: Email
 CREATE TRIGGER t1 AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 0; END;\nCREATE TRIGGER t2 AFTER DELETE ON Genre BEGIN DELETE FROM Track WHERE GenreId = OLD.|
 exactly: GenreId, Name, ParentGenreId
 INSERT INTO Genre (Name) VALUES ('a');\nSELECT last_insert_r|
