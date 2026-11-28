@@ -75,7 +75,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Errors as an inline message with where they happened; timings as the readable part of the status line; the mark on the welcome screen
 - ✅ Checked against the apps people call sleek by an independent reviewer ([review](../discussions/design-review.md)). The sidebar's filter and schema tree move to M4, the rest of the polish to M8.
 
-## M3 · Tabs that never lose work 🚧
+## M3 · Tabs that never lose work ✅
 
 - ✅ `sqlview-store`: tab manifest, per-tab files, the history database, one copy of sqlview at a time
 - ✅ Untitled-N tabs, VS Code style (⌘T, ⌘W, ⌃Tab); hot exit restores text, cursor and connection, and a restored tab connects only once it's shown
@@ -84,6 +84,8 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ A transaction indicator when the tab's session has a transaction open
 - ✅ Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run: Run, or ⌘↩ again
 - ✅ Export a result to CSV or JSON, streamed to disk in the background; the file appears only when complete
+- ✅ Independent review, and its fixes ([m3-code-review](../discussions/m3-code-review.md)); ⌘⇧T reopens closed tabs
+- 🚧 Startup when restoring a tab is ~25 ms over the empty window in the budget script (4–6 ms from an empty store): see the review's open question
 
 ## M4 · Schema browser ⬜
 
