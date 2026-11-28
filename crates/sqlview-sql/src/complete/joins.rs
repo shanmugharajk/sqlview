@@ -171,9 +171,15 @@ impl<'a> Completer<'a> {
             };
             for link in theirs.into_iter().chain(mine) {
                 let condition = link.condition(newest_name, name, |name| self.identifier(name));
-                if already_written(self.statement, &condition) {
+                // Of a composite key, only the pairs not written yet.
+                let remaining: Vec<&str> = condition
+                    .split(" AND ")
+                    .filter(|pair| !already_written(self.statement, pair))
+                    .collect();
+                if remaining.is_empty() {
                     continue;
                 }
+                let condition = remaining.join(" AND ");
                 let suggestion = Suggestion {
                     label: condition.clone(),
                     insert: condition,

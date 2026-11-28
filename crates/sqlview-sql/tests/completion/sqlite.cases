@@ -288,19 +288,15 @@ has: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
 has: Listener l ON l.ListenerId = v.ListenerId
 not: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId
 not: PlaylistTrack pt ON pt.TrackId = v.TrackId
-gap: open, from the second independent review
 SELECT * FROM PlaylistTrack pt JOIN |
 has: Vote v ON v.PlaylistId = pt.PlaylistId AND v.TrackId = pt.TrackId
 has: Track t ON t.TrackId = pt.TrackId
 has: Playlist p ON p.PlaylistId = pt.PlaylistId
 not: Vote v ON v.TrackId = pt.TrackId
-gap: open, from the second independent review
 SELECT * FROM Vote v JOIN pl|
 first: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
-gap: open, from the second independent review
 SELECT * FROM Vote v JOIN PlaylistTrack pt ON |
 first: pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
-gap: open, from the second independent review
 # Half the key is written: the other half is what's left.
 SELECT * FROM Vote v JOIN PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND |
 first: pt.TrackId = v.TrackId

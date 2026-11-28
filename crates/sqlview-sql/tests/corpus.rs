@@ -11,6 +11,9 @@
 //! first: customers c ON c.id = o.customer_id
 //! ```
 //!
+//! Keys to a table with a composite primary key, one per column, that together
+//! cover it are read as one composite key.
+//!
 //! A view can carry its definition: `view ns.name: columns := SELECT …`, and
 //! `function ns.name(arguments) -> result` adds a function.
 //!
@@ -208,7 +211,59 @@ impl Corpus {
                 });
             }
         }
+        merge_composite_keys(&mut corpus.schema);
         corpus
+    }
+}
+
+/// The schema format has one key per column. Keys from one table to another
+/// that together cover the other's composite primary key are one key.
+fn merge_composite_keys(schema: &mut Schema) {
+    let primary_keys: Vec<(String, String, Vec<String>)> = schema
+        .namespaces
+        .iter()
+        .flat_map(|namespace| {
+            namespace.relations.iter().map(|relation| {
+                (
+                    namespace.name.clone(),
+                    relation.name.clone(),
+                    relation.primary_key.clone(),
+                )
+            })
+        })
+        .collect();
+    for relation in schema
+        .namespaces
+        .iter_mut()
+        .flat_map(|namespace| &mut namespace.relations)
+    {
+        for (namespace, name, primary_key) in &primary_keys {
+            if primary_key.len() < 2 {
+                continue;
+            }
+            let (to_it, others): (Vec<ForeignKey>, Vec<ForeignKey>) =
+                relation.foreign_keys.drain(..).partition(|key| {
+                    &key.referenced_namespace == namespace && &key.referenced_relation == name
+                });
+            relation.foreign_keys = others;
+            let covered: Vec<&String> = to_it
+                .iter()
+                .flat_map(|key| &key.referenced_columns)
+                .collect();
+            if to_it.len() > 1 && primary_key.iter().all(|column| covered.contains(&column)) {
+                relation.foreign_keys.push(ForeignKey {
+                    columns: to_it.iter().flat_map(|key| key.columns.clone()).collect(),
+                    referenced_namespace: namespace.clone(),
+                    referenced_relation: name.clone(),
+                    referenced_columns: to_it
+                        .into_iter()
+                        .flat_map(|key| key.referenced_columns)
+                        .collect(),
+                });
+            } else {
+                relation.foreign_keys.extend(to_it);
+            }
+        }
     }
 }
 
