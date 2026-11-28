@@ -1,0 +1,9 @@
+[package]
+name = "xtask"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+resvg = "0.50"
