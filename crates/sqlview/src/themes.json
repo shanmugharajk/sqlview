@@ -71,6 +71,7 @@
       "highlight": {
         "editor.foreground": "#1B1D26",
         "editor.background": "#FFFFFF",
+        "editor.gutter.background": "#FFFFFF",
         "editor.active_line.background": "#F7F8FB",
         "editor.line_number": "#B4B7C3",
         "editor.active_line_number": "#4A4E5C",
@@ -193,6 +194,7 @@
       "highlight": {
         "editor.foreground": "#E4E6EE",
         "editor.background": "#101218",
+        "editor.gutter.background": "#101218",
         "editor.active_line.background": "#14161E",
         "editor.line_number": "#3F4454",
         "editor.active_line_number": "#9AA0B2",
