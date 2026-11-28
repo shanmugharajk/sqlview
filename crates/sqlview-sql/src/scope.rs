@@ -1,0 +1,805 @@
+//! What's in scope at the cursor: the tables a statement can refer to there,
+//! under which names, and what kind of thing the cursor is about to type.
+//!
+//! This works on tokens, not a full parse, so it copes with the half-written
+//! SQL an editor holds. Parentheses decide visibility: a table named in a
+//! subquery's `FROM` is visible only inside that subquery, while the outer
+//! query's tables are visible everywhere inside it.
+
+use std::ops::Range;
+
+use crate::{Dialect, Token, TokenKind, tokenize};
+
+/// What the cursor sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// Tables, views, CTEs and subqueries visible at the cursor, in the order
+    /// they appear in the statement.
+    pub sources: Vec<Source>,
+    /// CTEs defined by the statement's `WITH` clause, usable as table names.
+    pub ctes: Vec<Cte>,
+    pub context: Context,
+    /// The word being typed, which suggestions replace.
+    pub prefix: String,
+    /// Where the word being typed starts, in bytes from the statement's start.
+    pub prefix_start: usize,
+}
+
+/// One table-like thing the query reads from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// The alias, if it has one.
+    pub alias: Option<String>,
+    pub relation: SourceRelation,
+    /// Where it's named in the statement, in bytes.
+    pub position: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceRelation {
+    /// A table, view or CTE, by name. The namespace is given only when the SQL qualified it.
+    Named {
+        namespace: Option<String>,
+        name: String,
+    },
+    /// A subquery in `FROM`, with the columns its select list produces.
+    Derived { columns: Vec<String> },
+}
+
+impl Source {
+    /// The name SQL uses for this source: its alias, or else the table's own name.
+    pub fn reference_name(&self) -> Option<&str> {
+        match (&self.alias, &self.relation) {
+            (Some(alias), _) => Some(alias),
+            (None, SourceRelation::Named { name, .. }) => Some(name),
+            (None, SourceRelation::Derived { .. }) => None,
+        }
+    }
+}
+
+/// A common table expression from the `WITH` clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cte {
+    pub name: String,
+    /// Its columns: the explicit column list, or what its select list produces.
+    /// `*` and `alias.*` entries stand for columns that need the schema to expand.
+    pub columns: Vec<String>,
+}
+
+/// What kind of thing the cursor is about to type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Context {
+    /// The start of a statement: a keyword.
+    Statement,
+    /// A table, after `FROM`, `UPDATE`, `INTO`, or a comma in a `FROM` list.
+    Table,
+    /// A table after `JOIN`, where a whole join clause is also worth offering.
+    JoinedTable,
+    /// Right after a table name: an alias, or the next clause's keyword.
+    AfterTable,
+    /// A new join condition, right after `ON` (or `AND` within one).
+    JoinCondition,
+    /// Anything that takes a column: the select list, `WHERE`, `ORDER BY`, …
+    Column,
+    /// After `qualifier.`: the columns of that alias or table, or the
+    /// tables of that schema.
+    Member { qualifier: String },
+    /// Inside a string or a comment: nothing to suggest.
+    Nothing,
+}
+
+/// Works out the scope at byte `cursor` of `statement`.
+pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
+    let tokens = tokenize(statement, dialect);
+    let cursor = cursor.min(statement.len());
+    let reader = Reader::new(statement, &tokens);
+
+    let (prefix, prefix_start) = word_being_typed(statement, &tokens, cursor);
+    let ctes = reader.ctes();
+    let cursor_group = reader.group_containing(prefix_start);
+    let sources = reader
+        .sources()
+        .into_iter()
+        .filter(|(group, _)| group.start <= cursor_group.start && cursor_group.end <= group.end)
+        .map(|(_, source)| source)
+        .collect();
+    let context = if inside_text_or_comment(&tokens, cursor) {
+        Context::Nothing
+    } else {
+        reader.context_at(prefix_start)
+    };
+    Scope {
+        sources,
+        ctes,
+        context,
+        prefix,
+        prefix_start,
+    }
+}
+
+/// Keywords that end a `FROM` list. Joins don't: `FROM a JOIN b ON …, c` is still one list.
+const ENDS_FROM_LIST: &[&str] = &[
+    "WHERE",
+    "GROUP",
+    "ORDER",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "WINDOW",
+    "RETURNING",
+    "SET",
+    "VALUES",
+    "FETCH",
+    "FOR",
+    "SELECT",
+];
+
+/// Keywords that start the next clause after a table, so they're never its alias.
+const CLAUSE_KEYWORDS: &[&str] = &[
+    "WHERE",
+    "GROUP",
+    "ORDER",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "WINDOW",
+    "RETURNING",
+    "SET",
+    "VALUES",
+    "ON",
+    "USING",
+    "JOIN",
+    "LEFT",
+    "RIGHT",
+    "INNER",
+    "OUTER",
+    "FULL",
+    "CROSS",
+    "NATURAL",
+    "LATERAL",
+    "SELECT",
+    "FETCH",
+    "FOR",
+];
+
+/// Reads a statement's meaningful tokens (no whitespace or comments).
+struct Reader<'a> {
+    text: &'a str,
+    tokens: Vec<&'a Token>,
+    /// For each token, the byte range of the innermost parenthesis group around it.
+    groups: Vec<Range<usize>>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(text: &'a str, all_tokens: &'a [Token]) -> Self {
+        let tokens: Vec<&Token> = all_tokens
+            .iter()
+            .filter(|token| !token.is_trivia())
+            .collect();
+        let groups = parenthesis_groups(text, &tokens);
+        Self {
+            text,
+            tokens,
+            groups,
+        }
+    }
+
+    fn word(&self, index: usize) -> Option<&'a str> {
+        let token = self.tokens.get(index)?;
+        matches!(token.kind, TokenKind::Word).then(|| &self.text[token.range.clone()])
+    }
+
+    fn is_word(&self, index: usize, keyword: &str) -> bool {
+        self.word(index)
+            .is_some_and(|word| word.eq_ignore_ascii_case(keyword))
+    }
+
+    fn kind(&self, index: usize) -> Option<TokenKind> {
+        self.tokens.get(index).map(|token| token.kind)
+    }
+
+    /// A name as SQL means it: unquoted words as written, quoted ones without quotes.
+    fn name(&self, index: usize) -> Option<String> {
+        let token = self.tokens.get(index)?;
+        let text = &self.text[token.range.clone()];
+        match token.kind {
+            TokenKind::Word => Some(text.to_string()),
+            TokenKind::QuotedIdentifier => Some(unquote(text)),
+            _ => None,
+        }
+    }
+
+    fn is_clause_keyword(&self, index: usize) -> bool {
+        self.is_any_word(index, CLAUSE_KEYWORDS)
+    }
+
+    fn is_any_word(&self, index: usize, keywords: &[&str]) -> bool {
+        self.word(index).is_some_and(|word| {
+            keywords
+                .iter()
+                .any(|keyword| keyword.eq_ignore_ascii_case(word))
+        })
+    }
+
+    /// The index of the `)` matching the `(` at `open`, or the last token.
+    fn matching_paren(&self, open: usize) -> usize {
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(open) {
+            match token.kind {
+                TokenKind::OpenParen => depth += 1,
+                TokenKind::CloseParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return index;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.tokens.len().saturating_sub(1)
+    }
+
+    /// The parenthesis group around byte `offset`.
+    fn group_containing(&self, offset: usize) -> Range<usize> {
+        let index = self
+            .tokens
+            .partition_point(|token| token.range.start < offset);
+        let mut depth = 0isize;
+        // Walk back to find the innermost unclosed `(` before the offset.
+        for previous in (0..index).rev() {
+            match self.tokens[previous].kind {
+                TokenKind::CloseParen => depth += 1,
+                TokenKind::OpenParen if depth == 0 => {
+                    let close = self.matching_paren(previous);
+                    let end =
+                        if self.tokens[close].kind == TokenKind::CloseParen && close > previous {
+                            self.tokens[close].range.start
+                        } else {
+                            self.text.len()
+                        };
+                    return self.tokens[previous].range.end..end;
+                }
+                TokenKind::OpenParen => depth -= 1,
+                _ => {}
+            }
+        }
+        0..self.text.len()
+    }
+
+    /// The CTEs of a leading `WITH` clause.
+    fn ctes(&self) -> Vec<Cte> {
+        let mut ctes = Vec::new();
+        if !self.is_word(0, "WITH") {
+            return ctes;
+        }
+        let mut index = 1;
+        if self.is_word(index, "RECURSIVE") {
+            index += 1;
+        }
+        while let Some(name) = self.name(index) {
+            index += 1;
+            let mut explicit_columns = None;
+            if self.kind(index) == Some(TokenKind::OpenParen) {
+                let close = self.matching_paren(index);
+                explicit_columns = Some(self.names_between(index + 1, close));
+                index = close + 1;
+            }
+            if !self.is_word(index, "AS") {
+                break;
+            }
+            index += 1;
+            while self.is_word(index, "NOT") || self.is_word(index, "MATERIALIZED") {
+                index += 1;
+            }
+            if self.kind(index) != Some(TokenKind::OpenParen) {
+                break;
+            }
+            let close = self.matching_paren(index);
+            let columns =
+                explicit_columns.unwrap_or_else(|| self.select_list_names(index + 1, close));
+            ctes.push(Cte { name, columns });
+            index = close + 1;
+            if self.kind(index) != Some(TokenKind::Comma) {
+                break;
+            }
+            index += 1;
+        }
+        ctes
+    }
+
+    /// Plain names in `start..end`, separated by commas: an explicit column list.
+    fn names_between(&self, start: usize, end: usize) -> Vec<String> {
+        (start..end).filter_map(|index| self.name(index)).collect()
+    }
+
+    /// The column names a `SELECT` between token indexes `start..end` produces.
+    ///
+    /// Each item's name is its alias (`expr AS name` or `expr name`), or the
+    /// last part of a column reference (`t.id` → `id`). `*` and `t.*` are kept
+    /// as written, for the caller to expand.
+    fn select_list_names(&self, start: usize, end: usize) -> Vec<String> {
+        let Some(select) = (start..end).find(|&index| self.is_word(index, "SELECT")) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        let mut item: Vec<usize> = Vec::new();
+        let mut depth = 0usize;
+        for index in select + 1..=end {
+            let at_end = index == end;
+            let kind = self.kind(index);
+            let ends_item = at_end
+                || (depth == 0 && (kind == Some(TokenKind::Comma) || self.is_word(index, "FROM")));
+            if ends_item {
+                names.extend(self.item_name(&item));
+                item.clear();
+                if at_end || self.is_word(index, "FROM") {
+                    break;
+                }
+                continue;
+            }
+            match kind {
+                Some(TokenKind::OpenParen) => depth += 1,
+                Some(TokenKind::CloseParen) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            item.push(index);
+        }
+        names
+    }
+
+    /// The output name of one select-list item, given its token indexes.
+    fn item_name(&self, item: &[usize]) -> Option<String> {
+        let (&last, rest) = item.split_last()?;
+        let text = &self.text[self.tokens[last].range.clone()];
+        if self.kind(last) == Some(TokenKind::Operator) && text == "*" {
+            // `*`, or `alias.*`.
+            return Some(match rest {
+                [.., qualifier, dot] if self.kind(*dot) == Some(TokenKind::Dot) => {
+                    format!("{}.*", self.name(*qualifier)?)
+                }
+                _ => "*".to_string(),
+            });
+        }
+        let name = self.name(last)?;
+        // An unaliased expression like `count(*)` has no useful name.
+        let is_plain_reference = rest.is_empty()
+            || self.kind(*rest.last()?) == Some(TokenKind::Dot)
+            || self.is_word(*rest.last()?, "AS")
+            || self.kind(*rest.last()?) == Some(TokenKind::CloseParen)
+            || matches!(
+                self.kind(*rest.last()?),
+                Some(
+                    TokenKind::Word
+                        | TokenKind::QuotedIdentifier
+                        | TokenKind::Number
+                        | TokenKind::String
+                )
+            );
+        is_plain_reference.then_some(name)
+    }
+
+    /// Every table reference in the statement, with the parenthesis group it
+    /// belongs to.
+    fn sources(&self) -> Vec<(Range<usize>, Source)> {
+        let mut sources = Vec::new();
+        // The group whose `FROM` list we're in, so commas there start a new table.
+        let mut from_list_group: Option<Range<usize>> = None;
+        for index in 0..self.tokens.len() {
+            let group = &self.groups[index];
+            let starts_reference = if self.is_any_word(index, &["FROM", "JOIN", "UPDATE", "INTO"]) {
+                if self.is_word(index, "FROM") {
+                    from_list_group = Some(group.clone());
+                }
+                true
+            } else if self.kind(index) == Some(TokenKind::Comma) {
+                from_list_group.as_ref() == Some(group)
+            } else {
+                if from_list_group.as_ref() == Some(group)
+                    && self.is_any_word(index, ENDS_FROM_LIST)
+                {
+                    from_list_group = None;
+                }
+                false
+            };
+            if starts_reference && let Some(source) = self.source_at(index + 1) {
+                sources.push((group.clone(), source));
+            }
+        }
+        sources
+    }
+
+    /// The table reference starting at token `index`, if there is one.
+    fn source_at(&self, index: usize) -> Option<Source> {
+        let position = self.tokens.get(index)?.range.start;
+        let (relation, after) = if self.kind(index) == Some(TokenKind::OpenParen) {
+            let close = self.matching_paren(index);
+            let columns = self.select_list_names(index + 1, close);
+            (SourceRelation::Derived { columns }, close + 1)
+        } else {
+            let mut parts = vec![self.name(index)?];
+            let mut next = index + 1;
+            while self.kind(next) == Some(TokenKind::Dot) {
+                match self.name(next + 1) {
+                    Some(part) => parts.push(part),
+                    None => break,
+                }
+                next += 2;
+            }
+            let name = parts.pop()?;
+            let namespace = parts.pop();
+            (SourceRelation::Named { namespace, name }, next)
+        };
+        let alias_index = if self.is_word(after, "AS") {
+            after + 1
+        } else {
+            after
+        };
+        let alias = match self.kind(alias_index) {
+            Some(TokenKind::QuotedIdentifier) => self.name(alias_index),
+            Some(TokenKind::Word) if !self.is_clause_keyword(alias_index) => self.name(alias_index),
+            _ => None,
+        };
+        Some(Source {
+            alias,
+            relation,
+            position,
+        })
+    }
+
+    /// What the cursor at byte `offset` (the start of the word being typed) is about to type.
+    fn context_at(&self, offset: usize) -> Context {
+        let before = self
+            .tokens
+            .partition_point(|token| token.range.end <= offset);
+        let Some(previous) = before.checked_sub(1) else {
+            return Context::Statement;
+        };
+
+        if self.kind(previous) == Some(TokenKind::Dot) {
+            return match previous.checked_sub(1).and_then(|index| self.name(index)) {
+                Some(qualifier) => Context::Member { qualifier },
+                None => Context::Nothing,
+            };
+        }
+        if self.is_word(previous, "JOIN") {
+            return Context::JoinedTable;
+        }
+        if ["FROM", "UPDATE", "INTO", "TABLE"]
+            .iter()
+            .any(|keyword| self.is_word(previous, keyword))
+        {
+            return Context::Table;
+        }
+        if self.is_word(previous, "ON")
+            || (self.is_word(previous, "AND") && self.in_join_condition(previous))
+        {
+            return Context::JoinCondition;
+        }
+
+        // Otherwise, look back through this parenthesis group for the clause we're in.
+        let mut depth = 0usize;
+        let mut since_clause = 0usize;
+        for index in (0..=previous).rev() {
+            match self.kind(index) {
+                Some(TokenKind::CloseParen) => {
+                    depth += 1;
+                    continue;
+                }
+                Some(TokenKind::OpenParen) if depth == 0 => return Context::Column,
+                Some(TokenKind::OpenParen) => {
+                    depth -= 1;
+                    continue;
+                }
+                _ if depth > 0 => continue,
+                _ => {}
+            }
+            if self.is_word(index, "FROM") || self.is_word(index, "JOIN") {
+                // `FROM a, |` wants a table; `FROM orders o |` wants a keyword.
+                return if self.kind(previous) == Some(TokenKind::Comma) {
+                    Context::Table
+                } else {
+                    Context::AfterTable
+                };
+            }
+            if self.is_word(index, "ON") {
+                return Context::Column;
+            }
+            if [
+                "SELECT",
+                "WHERE",
+                "AND",
+                "OR",
+                "BY",
+                "HAVING",
+                "SET",
+                "WHEN",
+                "THEN",
+                "ELSE",
+                "USING",
+                "RETURNING",
+                "NOT",
+            ]
+            .iter()
+            .any(|keyword| self.is_word(index, keyword))
+            {
+                return Context::Column;
+            }
+            since_clause += 1;
+        }
+        if since_clause == 0 {
+            Context::Statement
+        } else {
+            Context::Column
+        }
+    }
+}
+
+impl Reader<'_> {
+    /// Whether the token at `index` is part of a join's `ON` condition: the
+    /// nearest clause keyword before it, at the same nesting, is `ON`.
+    fn in_join_condition(&self, index: usize) -> bool {
+        let mut depth = 0usize;
+        for previous in (0..index).rev() {
+            match self.kind(previous) {
+                Some(TokenKind::CloseParen) => depth += 1,
+                Some(TokenKind::OpenParen) if depth == 0 => return false,
+                Some(TokenKind::OpenParen) => depth -= 1,
+                _ if depth > 0 => {}
+                _ if self.is_word(previous, "ON") => return true,
+                _ if self.is_any_word(
+                    previous,
+                    &["WHERE", "SELECT", "JOIN", "FROM", "HAVING", "SET"],
+                ) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// For each token, the byte range of the innermost parenthesis group around it.
+/// The whole statement is the outermost group.
+fn parenthesis_groups(text: &str, tokens: &[&Token]) -> Vec<Range<usize>> {
+    let mut groups = Vec::with_capacity(tokens.len());
+    let mut open: Vec<usize> = Vec::new();
+    // Group ranges need each `(`'s matching `)`, so find those first.
+    let mut close_of = vec![text.len(); tokens.len()];
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::OpenParen => open.push(index),
+            TokenKind::CloseParen => {
+                if let Some(opener) = open.pop() {
+                    close_of[opener] = token.range.start;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut stack: Vec<Range<usize>> = Vec::from([0..text.len()]);
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::OpenParen => {
+                groups.push(stack.last().expect("never empty").clone());
+                stack.push(token.range.end..close_of[index]);
+            }
+            TokenKind::CloseParen => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+                groups.push(stack.last().expect("never empty").clone());
+            }
+            _ => groups.push(stack.last().expect("never empty").clone()),
+        }
+    }
+    groups
+}
+
+/// The word that ends at the cursor, and where it starts. Empty when the
+/// cursor follows a space or punctuation.
+fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usize) {
+    let token = tokens
+        .iter()
+        .find(|token| token.range.start < cursor && cursor <= token.range.end);
+    match token {
+        Some(token) if token.kind == TokenKind::Word => {
+            let start = token.range.start;
+            (text[start..cursor].to_string(), start)
+        }
+        _ => (String::new(), cursor),
+    }
+}
+
+/// Whether the cursor sits inside a string, a quoted name or a comment.
+fn inside_text_or_comment(tokens: &[Token], cursor: usize) -> bool {
+    tokens.iter().any(|token| {
+        let quoted = matches!(
+            token.kind,
+            TokenKind::String
+                | TokenKind::QuotedIdentifier
+                | TokenKind::LineComment
+                | TokenKind::BlockComment
+        );
+        // The end of a line comment is still inside it; just after a closing quote isn't.
+        let ends_open = token.kind == TokenKind::LineComment;
+        quoted
+            && token.range.start < cursor
+            && (cursor < token.range.end || (ends_open && cursor == token.range.end))
+    })
+}
+
+/// `"Weird ""name"""` → `Weird "name"`, and likewise for `` ` `` and `[ ]`.
+fn unquote(text: &str) -> String {
+    let inner = text
+        .get(1..text.len().saturating_sub(1))
+        .unwrap_or_default();
+    match text.chars().next() {
+        Some('"') => inner.replace("\"\"", "\""),
+        Some('`') => inner.replace("``", "`"),
+        _ => inner.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Analyzes `sql` at the `|` marker.
+    fn at(sql: &str) -> Scope {
+        let cursor = sql.find('|').expect("a | marks the cursor");
+        let text = sql.replacen('|', "", 1);
+        analyze(&text, cursor, Dialect::Postgres)
+    }
+
+    fn names(scope: &Scope) -> Vec<String> {
+        scope
+            .sources
+            .iter()
+            .map(|source| match (&source.relation, &source.alias) {
+                (SourceRelation::Named { namespace, name }, alias) => {
+                    let qualified = match namespace {
+                        Some(namespace) => format!("{namespace}.{name}"),
+                        None => name.clone(),
+                    };
+                    match alias {
+                        Some(alias) => format!("{qualified} {alias}"),
+                        None => qualified,
+                    }
+                }
+                (SourceRelation::Derived { columns }, alias) => {
+                    format!(
+                        "({}) {}",
+                        columns.join(","),
+                        alias.clone().unwrap_or_default()
+                    )
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finds_tables_and_aliases_in_from_and_joins() {
+        let scope = at(
+            "SELECT | FROM sales.orders o JOIN customers AS c ON c.id = o.customer_id, products",
+        );
+        assert_eq!(names(&scope), ["sales.orders o", "customers c", "products"]);
+        assert_eq!(scope.context, Context::Column);
+    }
+
+    #[test]
+    fn quoted_names_lose_their_quotes() {
+        let scope = at(r#"SELECT | FROM "Order Items" "oi""#);
+        assert_eq!(names(&scope), ["Order Items oi"]);
+    }
+
+    #[test]
+    fn subquery_tables_stay_inside_the_subquery() {
+        let outside = at("SELECT | FROM a WHERE id IN (SELECT a_id FROM b)");
+        assert_eq!(names(&outside), ["a"]);
+        let inside = at("SELECT * FROM a WHERE id IN (SELECT | FROM b)");
+        assert_eq!(
+            names(&inside),
+            ["a", "b"],
+            "outer tables are visible inside"
+        );
+    }
+
+    #[test]
+    fn derived_tables_expose_their_columns() {
+        let scope =
+            at("SELECT | FROM (SELECT id, total * 2 AS doubled, o.status FROM orders o) recent");
+        assert_eq!(names(&scope), ["(id,doubled,status) recent"]);
+    }
+
+    #[test]
+    fn ctes_expose_their_columns() {
+        let scope = at(
+            "WITH big (n) AS (SELECT 1), spenders AS (SELECT c.id, c.*, sum(t) total FROM c) SELECT | FROM spenders",
+        );
+        assert_eq!(scope.ctes[0].columns, ["n"]);
+        assert_eq!(scope.ctes[1].name, "spenders");
+        assert_eq!(scope.ctes[1].columns, ["id", "c.*", "total"]);
+    }
+
+    #[test]
+    fn knows_what_comes_next() {
+        assert_eq!(at("|").context, Context::Statement);
+        assert_eq!(at("SEL|").context, Context::Statement);
+        assert_eq!(at("SELECT * FROM |").context, Context::Table);
+        assert_eq!(at("SELECT * FROM a, |").context, Context::Table);
+        assert_eq!(at("SELECT * FROM a JOIN |").context, Context::JoinedTable);
+        assert_eq!(at("SELECT * FROM a x |").context, Context::AfterTable);
+        assert_eq!(
+            at("SELECT * FROM a JOIN b ON |").context,
+            Context::JoinCondition
+        );
+        assert_eq!(
+            at("SELECT * FROM a JOIN b ON a.x = b.x AND |").context,
+            Context::JoinCondition
+        );
+        assert_eq!(
+            at("SELECT * FROM a JOIN b ON a.x = |").context,
+            Context::Column
+        );
+        assert_eq!(at("SELECT * FROM a WHERE |").context, Context::Column);
+        assert_eq!(at("SELECT * FROM a ORDER BY |").context, Context::Column);
+        assert_eq!(at("SELECT count(|) FROM a").context, Context::Column);
+        assert_eq!(at("UPDATE |").context, Context::Table);
+        assert_eq!(at("UPDATE a SET |").context, Context::Column);
+    }
+
+    #[test]
+    fn member_access_names_its_qualifier() {
+        let scope = at("SELECT o.cu| FROM orders o");
+        assert_eq!(
+            scope.context,
+            Context::Member {
+                qualifier: "o".into()
+            }
+        );
+        assert_eq!(scope.prefix, "cu");
+        assert_eq!(
+            at("SELECT * FROM sales.|").context,
+            Context::Member {
+                qualifier: "sales".into()
+            }
+        );
+    }
+
+    #[test]
+    fn nothing_inside_strings_or_comments() {
+        assert_eq!(at("SELECT 'abc|' FROM a").context, Context::Nothing);
+        assert_eq!(at("SELECT 1 -- note|").context, Context::Nothing);
+        assert_eq!(
+            at("SELECT 'abc'|").context,
+            Context::Column,
+            "just after the closing quote"
+        );
+    }
+
+    #[test]
+    fn never_panics_on_any_cursor_position() {
+        let samples = [
+            "WITH a AS (SELECT * FROM b) SELECT a. FROM a JOIN (SELECT",
+            "SELECT ((( FROM , , JOIN ON . ) ) ) 'unterminated",
+            "UPDATE \"x\" SET y = (SELECT z.",
+            "",
+        ];
+        for sample in samples {
+            for cursor in 0..=sample.len() {
+                if sample.is_char_boundary(cursor) {
+                    analyze(sample, cursor, Dialect::Postgres);
+                    analyze(sample, cursor, Dialect::Sqlite);
+                }
+            }
+        }
+    }
+}
