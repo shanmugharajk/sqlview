@@ -76,7 +76,14 @@ enum RunOutcome {
 }
 
 impl DatabaseView {
-    pub fn new(config: ConnectionConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Opens a session for `config`. A Postgres `password`, when given, is
+    /// used instead of the one in the Keychain.
+    pub fn new(
+        config: ConnectionConfig,
+        password: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let dialect = config.dialect();
         let sidebar = cx.new(|_| Sidebar::new(config.display_name().into()));
         cx.subscribe(&sidebar, |this, _, open: &OpenRelation, cx| {
@@ -84,7 +91,7 @@ impl DatabaseView {
         })
         .detach();
 
-        let (session, connected) = SessionHandle::connect(config);
+        let (session, connected) = SessionHandle::connect(config, password);
         cx.spawn(async move |this, cx| {
             let outcome = connected
                 .recv_async()

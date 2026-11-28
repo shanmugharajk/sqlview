@@ -28,7 +28,7 @@ fn main() {
         path,
         read_only: true,
     });
-    let (mut session, connected) = SessionHandle::connect(config);
+    let (mut session, connected) = SessionHandle::connect(config, None);
     connected.recv().expect("worker").expect("connect");
 
     let footprint_before = physical_footprint_mb();

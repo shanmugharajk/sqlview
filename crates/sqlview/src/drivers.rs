@@ -4,13 +4,20 @@ use sqlview_driver::{ConnectionConfig, DriverError, Session};
 
 use crate::keychain;
 
-/// Opens a session for `config` with the matching driver. Blocks, so call it
-/// from a session's worker thread.
-pub fn open_session(config: &ConnectionConfig) -> Result<Box<dyn Session>, DriverError> {
+/// Opens a session for `config` with the matching driver. A Postgres password
+/// comes from `password` when given, else from the Keychain. Blocks, so call
+/// it from a session's worker thread.
+pub fn open_session(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+) -> Result<Box<dyn Session>, DriverError> {
     match config {
         ConnectionConfig::Sqlite(sqlite) => Ok(Box::new(sqlview_sqlite::open(sqlite)?)),
         ConnectionConfig::Postgres(postgres) => {
-            let password = keychain::password_for(postgres);
+            let password = match password {
+                Some(password) => Some(password.to_string()),
+                None => keychain::password_for(postgres),
+            };
             Ok(Box::new(sqlview_postgres::open(
                 postgres,
                 password.as_deref(),

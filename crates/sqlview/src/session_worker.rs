@@ -58,8 +58,10 @@ impl SessionHandle {
     ///
     /// The returned receiver reports the outcome of connecting. Requests sent
     /// before then wait their turn and run once the session is open.
+    /// `password`, when given, is used instead of the one in the Keychain.
     pub fn connect(
         config: ConnectionConfig,
+        password: Option<String>,
     ) -> (Self, flume::Receiver<Result<Dialect, DriverError>>) {
         let (requests, incoming) = flume::unbounded();
         let (connected, connection_outcome) = flume::bounded(1);
@@ -68,7 +70,7 @@ impl SessionHandle {
         let worker_canceller = canceller.clone();
         thread::Builder::new()
             .name("sqlview-session".into())
-            .spawn(move || run_worker(config, incoming, connected, worker_canceller))
+            .spawn(move || run_worker(config, password, incoming, connected, worker_canceller))
             .expect("the OS can start a thread");
 
         let handle = Self {
@@ -174,11 +176,12 @@ impl Drop for SessionHandle {
 
 fn run_worker(
     config: ConnectionConfig,
+    password: Option<String>,
     incoming: flume::Receiver<Request>,
     connected: flume::Sender<Result<Dialect, DriverError>>,
     canceller: Arc<Canceller>,
 ) {
-    let mut session = match drivers::open_session(&config) {
+    let mut session = match drivers::open_session(&config, password.as_deref()) {
         Ok(session) => session,
         Err(error) => {
             let _ = connected.send(Err(error.clone()));
@@ -292,7 +295,7 @@ mod tests {
     #[test]
     fn requests_queue_while_connecting_and_run_in_order() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut session, connected) = SessionHandle::connect(sqlite(&dir));
+        let (mut session, connected) = SessionHandle::connect(sqlite(&dir), None);
         let create = session.execute("CREATE TABLE t (x)".into(), usize::MAX);
         let insert = session.execute("INSERT INTO t VALUES (1), (2)".into(), usize::MAX);
         assert_eq!(connected.recv().unwrap(), Ok(Dialect::Sqlite));
@@ -306,7 +309,7 @@ mod tests {
     #[test]
     fn results_past_the_byte_cap_are_cut_off() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut session, _) = SessionHandle::connect(sqlite(&dir));
+        let (mut session, _) = SessionHandle::connect(sqlite(&dir), None);
         let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 100000) SELECT i FROM n";
         let (events, outcome) = finish(&session.execute(sql.into(), 1));
         outcome.unwrap();
@@ -320,7 +323,7 @@ mod tests {
     #[test]
     fn cancel_stops_only_the_request_it_names() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut session, connected) = SessionHandle::connect(sqlite(&dir));
+        let (mut session, connected) = SessionHandle::connect(sqlite(&dir), None);
         connected.recv().unwrap().unwrap();
 
         let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n";
@@ -338,7 +341,7 @@ mod tests {
     #[test]
     fn cancelling_between_statements_stops_the_script() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut session, connected) = SessionHandle::connect(sqlite(&dir));
+        let (mut session, connected) = SessionHandle::connect(sqlite(&dir), None);
         connected.recv().unwrap().unwrap();
         // Many quick statements: the cancel almost certainly lands between two of them.
         let script =
@@ -350,13 +353,41 @@ mod tests {
     }
 
     #[test]
+    fn postgres_runs_through_the_worker_after_loading_the_schema() {
+        let config = sqlview_driver::PostgresConfig {
+            port: 54329,
+            ssl_mode: sqlview_driver::SslMode::Disable,
+            connect_timeout_seconds: 2,
+            ..sqlview_driver::PostgresConfig::new("sqlview", "shop")
+        };
+        let (mut session, connected) =
+            SessionHandle::connect(ConnectionConfig::Postgres(config), Some("sqlview".into()));
+        if connected.recv().unwrap().is_err() {
+            eprintln!("skipping: no dev Postgres");
+            return;
+        }
+        session.load_schema().recv().unwrap().unwrap();
+        let running = session.execute("SELECT * FROM \"sales\".\"orders\"".into(), usize::MAX);
+        let (events, outcome) = finish(&running);
+        outcome.unwrap();
+        let rows: usize = events
+            .iter()
+            .map(|event| match event {
+                ExecutionEvent::Rows(batch) => batch.row_count(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(rows, 200);
+    }
+
+    #[test]
     fn a_failed_connection_fails_every_request() {
         let dir = tempfile::tempdir().unwrap();
         let missing = ConnectionConfig::Sqlite(SqliteConfig {
             path: dir.path().join("missing.db"),
             read_only: false,
         });
-        let (mut session, connected) = SessionHandle::connect(missing);
+        let (mut session, connected) = SessionHandle::connect(missing, None);
         assert!(connected.recv().unwrap().is_err());
         let (_, outcome) = finish(&session.execute("SELECT 1".into(), usize::MAX));
         assert!(matches!(outcome, Err(ExecutionError::Session(_))));
