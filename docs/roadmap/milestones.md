@@ -97,7 +97,7 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 - ✅ Running in a tab whose connection isn't open: SQLite opens silently, Postgres asks ("Connect and run?")
 - ✅ One session per tab, opened on its first run
 - ✅ The welcome screen only when there are no saved connections
-- Remove a saved connection (context menu)
+- ✅ Remove a saved connection (context menu); its tabs close, and ⌘⇧T brings them back with it
 - Startup restoring tabs is ~2 ms over its budget: the first frame draws a full working screen; make that frame cheaper (drawing the tab a frame later was tried and rejected: the tab appeared ~75 ms later)
 - Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition from the server's `pg_get_*def` functions
 - SQLite: tables, views, indexes, triggers, with their definitions
