@@ -15,7 +15,8 @@ mod statements;
 
 pub(super) use statements::PRAGMAS;
 
-use crate::{Dialect, Token, TokenKind, is_keyword, tokenize};
+use crate::tokens::{TokenList, Tokens};
+use crate::{Dialect, TokenKind, is_keyword};
 
 /// What the grammar expects at the cursor, when it knows better than the
 /// scope's context alone.
@@ -165,92 +166,44 @@ const FRAME_START: &[&str] = &["BETWEEN", "UNBOUNDED PRECEDING", "CURRENT ROW"];
 
 /// The tokens before the cursor that mean something, and how to read them.
 struct Before<'a> {
-    text: &'a str,
-    tokens: Vec<Token>,
-    /// How many parentheses are open just before each token.
-    depths: Vec<usize>,
+    tokens: Tokens<'a>,
     dialect: Dialect,
 }
 
 /// What the grammar expects at byte `at` of `statement`, where `typed` is
 /// the word being typed. `None` when the scope's context should decide.
 pub(super) fn expected(statement: &str, at: usize, typed: &str, dialect: Dialect) -> Option<Next> {
-    let before = Before::new(statement, at, dialect);
-    before.expected(typed)
+    let tokens = TokenList::new(statement, dialect);
+    Before::new(tokens.all(), at, dialect).expected(typed)
 }
 
 /// The clause the cursor is writing in, at the cursor's parenthesis depth.
 pub(super) fn clause(statement: &str, at: usize, dialect: Dialect) -> Clause {
-    let before = Before::new(statement, at, dialect);
+    let tokens = TokenList::new(statement, dialect);
+    let before = Before::new(tokens.all(), at, dialect);
+    let is = |index: usize, keyword: &str| before.tokens.is(index, keyword);
+    let follows = |index: usize, keyword: &str| before.tokens.preceded_by(index, keyword);
     match before.clause() {
-        Some(index) if before.is(index, "SELECT") || before.is(index, "DISTINCT") => Clause::Select,
-        Some(index) if before.is(index, "BY") && before.is_before(index, "GROUP") => {
-            Clause::GroupBy
-        }
-        Some(index) if before.is(index, "BY") && before.is_before(index, "ORDER") => {
-            Clause::OrderBy
-        }
-        Some(index) if before.is(index, "WHERE") || before.is(index, "ON") => Clause::Where,
-        Some(index) if before.is(index, "HAVING") => Clause::Having,
+        Some(index) if is(index, "SELECT") || is(index, "DISTINCT") => Clause::Select,
+        Some(index) if is(index, "BY") && follows(index, "GROUP") => Clause::GroupBy,
+        Some(index) if is(index, "BY") && follows(index, "ORDER") => Clause::OrderBy,
+        Some(index) if is(index, "WHERE") || is(index, "ON") => Clause::Where,
+        Some(index) if is(index, "HAVING") => Clause::Having,
         _ => Clause::Other,
     }
 }
 
 impl<'a> Before<'a> {
-    fn new(text: &'a str, at: usize, dialect: Dialect) -> Self {
-        let tokens: Vec<Token> = tokenize(text, dialect)
-            .into_iter()
-            .filter(|token| token.range.end <= at && !token.is_trivia())
-            .collect();
-        let mut depths = Vec::with_capacity(tokens.len());
-        let mut depth = 0usize;
-        for token in &tokens {
-            depths.push(depth);
-            match token.kind {
-                TokenKind::OpenParen => depth += 1,
-                TokenKind::CloseParen => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
+    /// The statement's tokens that end by byte `at`.
+    fn new(statement: Tokens<'a>, at: usize, dialect: Dialect) -> Self {
         Before {
-            text,
-            tokens,
-            depths,
+            tokens: statement.before(at),
             dialect,
         }
     }
 
-    fn word(&self, index: usize) -> Option<&'a str> {
-        let token = self.tokens.get(index)?;
-        (token.kind == TokenKind::Word).then(|| &self.text[token.range.clone()])
-    }
-
-    fn is(&self, index: usize, keyword: &str) -> bool {
-        self.word(index)
-            .is_some_and(|word| word.eq_ignore_ascii_case(keyword))
-    }
-
-    fn is_any(&self, index: usize, keywords: &[&str]) -> bool {
-        keywords.iter().any(|keyword| self.is(index, keyword))
-    }
-
-    /// Whether the token before `index` is `keyword`.
-    fn is_before(&self, index: usize, keyword: &str) -> bool {
-        index > 0 && self.is(index - 1, keyword)
-    }
-
-    fn kind(&self, index: usize) -> Option<TokenKind> {
-        self.tokens.get(index).map(|token| token.kind)
-    }
-
-    fn text_of(&self, index: usize) -> &'a str {
-        self.tokens
-            .get(index)
-            .map_or("", |token| &self.text[token.range.clone()])
-    }
-
     fn statement_is(&self, keyword: &str) -> bool {
-        self.is(0, keyword)
+        self.tokens.is(0, keyword)
     }
 
     fn expected(&self, typed: &str) -> Option<Next> {
@@ -268,7 +221,7 @@ impl<'a> Before<'a> {
     /// The word just before the cursor asks for a particular next word.
     fn after_word(&self, last: usize, typed: &str) -> Option<Next> {
         let first = self.tokens.len() == 1;
-        let word = self.word(last)?.to_ascii_uppercase();
+        let word = self.tokens.word(last)?.to_ascii_uppercase();
         let next = match word.as_str() {
             "LEFT" | "RIGHT" | "FULL" => Next::Only(&["JOIN", "OUTER JOIN"]),
             "INNER" | "CROSS" | "NATURAL" | "OUTER" => Next::Only(&["JOIN"]),
@@ -281,20 +234,24 @@ impl<'a> Before<'a> {
                 "DISTINCT FROM",
                 "NOT DISTINCT FROM",
             ]),
-            "NOT" if self.is_before(last, "IS") => {
+            "NOT" if self.tokens.preceded_by(last, "IS") => {
                 Next::Only(&["NULL", "TRUE", "FALSE", "DISTINCT FROM"])
             }
-            "NOT" if self.is_before(last, "AS") => Next::Only(&["MATERIALIZED"]),
+            "NOT" if self.tokens.preceded_by(last, "AS") => Next::Only(&["MATERIALIZED"]),
             "NOT" => Next::First(&["EXISTS", "IN", "LIKE", "ILIKE", "GLOB", "BETWEEN", "NULL"]),
             "NULLS" => Next::Only(&["FIRST", "LAST"]),
             "UNION" | "INTERSECT" | "EXCEPT" => Next::Only(&["ALL", "SELECT", "DISTINCT"]),
-            "ALL" if self.is_before(last, "UNION") => Next::Only(&["SELECT"]),
+            "ALL" if self.tokens.preceded_by(last, "UNION") => Next::Only(&["SELECT"]),
             "DELETE" if first => Next::Only(&["FROM"]),
             // `WITH |` names a CTE; only `RECURSIVE` is worth offering, once typing starts.
             "WITH" if !typed.is_empty() => Next::Only(&["RECURSIVE"]),
             "WITH" | "RECURSIVE" => Next::Nothing,
             "ROWS" | "RANGE" | "GROUPS" => Next::Only(FRAME_START),
-            "BETWEEN" if self.is_any(last.checked_sub(1)?, &["ROWS", "RANGE", "GROUPS"]) => {
+            "BETWEEN"
+                if self
+                    .tokens
+                    .is_any(last.checked_sub(1)?, &["ROWS", "RANGE", "GROUPS"]) =>
+            {
                 Next::Only(&["UNBOUNDED PRECEDING", "CURRENT ROW"])
             }
             "UNBOUNDED" => Next::Only(&["PRECEDING", "FOLLOWING"]),
@@ -310,7 +267,7 @@ impl<'a> Before<'a> {
                 Dialect::Sqlite => Next::Only(&["NOCASE", "BINARY", "RTRIM"]),
                 Dialect::Postgres => Next::Only(&["C", "POSIX"]),
             },
-            "AS" if self.in_with_clause() && self.depth_at(last) == 0 => {
+            "AS" if self.in_with_clause() && self.tokens.depth(last) == 0 => {
                 Next::Only(&["MATERIALIZED", "NOT MATERIALIZED"])
             }
             "FOR" if self.dialect == Dialect::Postgres && !self.statement_is("CREATE") => {
@@ -325,7 +282,7 @@ impl<'a> Before<'a> {
             "SET" if self.statement_is("UPDATE") || self.mentions("CONFLICT") => {
                 Next::TargetColumns { listed: Vec::new() }
             }
-            "COLUMN" if self.statement_is("ALTER") && !self.is_before(last, "ADD") => {
+            "COLUMN" if self.statement_is("ALTER") && !self.tokens.preceded_by(last, "ADD") => {
                 Next::TargetColumns { listed: Vec::new() }
             }
             "AS" if self.in_cast() => Next::Types,
@@ -341,37 +298,38 @@ impl<'a> Before<'a> {
     /// Positions where the user names something new.
     fn naming(&self, last: usize) -> Option<Next> {
         let creating = self.statement_is("CREATE")
-            && self.is_any(
+            && self.tokens.is_any(
                 last,
                 &[
                     "TABLE", "VIEW", "INDEX", "SCHEMA", "FUNCTION", "SEQUENCE", "TYPE", "TRIGGER",
                 ],
             );
-        let renaming = self.is(last, "TO") && self.mentions("RENAME");
-        let adding_column = self.statement_is("ALTER") && self.is(last, "ADD");
+        let renaming = self.tokens.is(last, "TO") && self.mentions("RENAME");
+        let adding_column = self.statement_is("ALTER") && self.tokens.is(last, "ADD");
         // `WITH a AS (…), |`: the next CTE's name.
-        let next_cte = self.kind(last) == Some(TokenKind::Comma)
-            && self.depth_at(last) == 0
+        let next_cte = self.tokens.kind(last) == Some(TokenKind::Comma)
+            && self.tokens.depth(last) == 0
             && self.in_with_clause();
         (creating || renaming || adding_column || next_cte).then_some(Next::Nothing)
     }
 
     /// Right inside `(` or after a `,` in a list: what the parentheses hold.
     fn in_parentheses(&self, last: usize) -> Option<Next> {
-        let open = self.open_paren()?;
-        let at_item_start = last == open || self.kind(last) == Some(TokenKind::Comma);
+        let open = self.tokens.open_at_end()?;
+        let at_item_start = last == open || self.tokens.kind(last) == Some(TokenKind::Comma);
         if !at_item_start {
             return None;
         }
         let opener = open.checked_sub(1);
-        let opener_is = |keyword| opener.is_some_and(|index| self.is(index, keyword));
+        let opener_is = |keyword| opener.is_some_and(|index| self.tokens.is(index, keyword));
         if opener_is("OVER") && last == open {
             return Some(Next::Only(&["PARTITION BY", "ORDER BY"]));
         }
         // `WINDOW w AS (`
         let names_window = opener_is("AS")
             && open >= 3
-            && (self.is(open - 3, "WINDOW") || self.kind(open - 3) == Some(TokenKind::Comma));
+            && (self.tokens.is(open - 3, "WINDOW")
+                || self.tokens.kind(open - 3) == Some(TokenKind::Comma));
         if names_window && last == open {
             return Some(Next::Only(&["PARTITION BY", "ORDER BY"]));
         }
@@ -389,24 +347,25 @@ impl<'a> Before<'a> {
         }
         if opener_is("CONFLICT") || self.is_insert_column_list(open) {
             return Some(Next::TargetColumns {
-                listed: self.names_between(open + 1, last + 1),
+                listed: self.tokens.names_in(open + 1..last + 1),
             });
         }
         // `AS g (|`, `WITH a (|`: naming columns.
         let names_columns = opener.is_some_and(|index| {
-            self.kind(index) == Some(TokenKind::Word)
-                && !is_keyword(self.text_of(index), self.dialect)
+            self.tokens.kind(index) == Some(TokenKind::Word)
+                && !is_keyword(self.tokens.text_of(index), self.dialect)
                 && index > 0
-                && (self.is(index - 1, "AS")
-                    || self.is(index - 1, "WITH")
-                    || self.kind(index - 1) == Some(TokenKind::Comma) && self.in_with_clause())
+                && (self.tokens.is(index - 1, "AS")
+                    || self.tokens.is(index - 1, "WITH")
+                    || self.tokens.kind(index - 1) == Some(TokenKind::Comma)
+                        && self.in_with_clause())
         });
         names_columns.then_some(Next::Nothing)
     }
 
     /// Inside `CASE … END`: `WHEN`, `THEN`, `ELSE` and `END` in their places.
     fn in_case(&self, last: usize) -> Option<Next> {
-        if self.is(last, "CASE") {
+        if self.tokens.is(last, "CASE") {
             return Some(Next::First(&["WHEN"]));
         }
         if !self.ends_operand(last) {
@@ -423,18 +382,19 @@ impl<'a> Before<'a> {
 
     /// After a finished operand or table: what the clause it ends allows next.
     fn after_operand(&self, last: usize, typed: &str) -> Option<Next> {
-        if self.kind(last) == Some(TokenKind::Operator) && self.text_of(last) == "::" {
+        if self.tokens.kind(last) == Some(TokenKind::Operator) && self.tokens.text_of(last) == "::"
+        {
             return Some(Next::Types);
         }
         let clause = self.clause()?;
-        let keyword = self.word(clause)?.to_ascii_uppercase();
+        let keyword = self.tokens.word(clause)?.to_ascii_uppercase();
         if let Some(next) = self.after_table(clause, &keyword, last, typed) {
             return Some(next);
         }
-        if self.text_of(last) == "=" && keyword == "SET" {
+        if self.tokens.text_of(last) == "=" && keyword == "SET" {
             return Some(Next::First(&["DEFAULT"]));
         }
-        if self.kind(last) == Some(TokenKind::Comma)
+        if self.tokens.kind(last) == Some(TokenKind::Comma)
             && keyword == "SET"
             && self.statement_is("UPDATE")
         {
@@ -447,8 +407,9 @@ impl<'a> Before<'a> {
         }
         let changing = self.statement_is("UPDATE") || self.statement_is("DELETE");
         let in_window = self
-            .open_paren()
-            .is_some_and(|open| open > 0 && self.is(open - 1, "OVER"));
+            .tokens
+            .open_at_end()
+            .is_some_and(|open| open > 0 && self.tokens.is(open - 1, "OVER"));
         let next = match keyword.as_str() {
             "SELECT" | "DISTINCT" if self.ends_call(last) => AFTER_CALL,
             "SELECT" | "DISTINCT" => AFTER_SELECT_ITEM,
@@ -460,10 +421,12 @@ impl<'a> Before<'a> {
             "WHERE" => AFTER_CONDITION,
             "ON" => AFTER_JOIN_CONDITION,
             "HAVING" => AFTER_HAVING,
-            "BY" if self.is_before(clause, "PARTITION") => AFTER_PARTITION_ITEM,
-            "BY" if self.is_before(clause, "ORDER") && in_window => AFTER_WINDOW_ORDER_ITEM,
-            "BY" if self.is_before(clause, "ORDER") => AFTER_ORDER_ITEM,
-            "BY" if self.is_before(clause, "GROUP") => AFTER_GROUP_ITEM,
+            "BY" if self.tokens.preceded_by(clause, "PARTITION") => AFTER_PARTITION_ITEM,
+            "BY" if self.tokens.preceded_by(clause, "ORDER") && in_window => {
+                AFTER_WINDOW_ORDER_ITEM
+            }
+            "BY" if self.tokens.preceded_by(clause, "ORDER") => AFTER_ORDER_ITEM,
+            "BY" if self.tokens.preceded_by(clause, "GROUP") => AFTER_GROUP_ITEM,
             "LIMIT" => AFTER_LIMIT,
             "OFFSET" => AFTER_OFFSET,
             "SET" if self.statement_is("UPDATE") => AFTER_SET_ITEM,
@@ -483,8 +446,8 @@ impl<'a> Before<'a> {
         let start = (clause + 1..=last)
             .rev()
             .find(|&index| {
-                self.kind(index) == Some(TokenKind::Comma)
-                    && self.depth_at(index) == self.depth_at(clause)
+                self.tokens.kind(index) == Some(TokenKind::Comma)
+                    && self.tokens.depth(index) == self.tokens.depth(clause)
             })
             .map_or(clause + 1, |comma| comma + 1);
         if start > last {
@@ -495,7 +458,7 @@ impl<'a> Before<'a> {
             "UPDATE" => AFTER_UPDATE_TABLE,
             "FROM" if self.statement_is("DELETE") => AFTER_DELETE_TABLE,
             "USING" if self.statement_is("DELETE") => &["WHERE", "RETURNING"],
-            "INTO" if self.kind(last) == Some(TokenKind::CloseParen) => AFTER_INSERT_TABLE,
+            "INTO" if self.tokens.kind(last) == Some(TokenKind::CloseParen) => AFTER_INSERT_TABLE,
             "INTO" => AFTER_INSERT_TABLE,
             // Right after a bare table, people type its alias: stay out of the
             // way until two letters show they mean a keyword.
@@ -514,24 +477,24 @@ impl<'a> Before<'a> {
     /// when they are, `None` when they're something else.
     fn reference_has_alias(&self, start: usize, last: usize) -> Option<bool> {
         let mut index = start;
-        while self.is_any(index, &["LATERAL", "ONLY"]) {
+        while self.tokens.is_any(index, &["LATERAL", "ONLY"]) {
             index += 1;
         }
-        if self.kind(index) == Some(TokenKind::OpenParen) {
-            index = self.matching_paren(index)? + 1;
+        if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
+            index = self.tokens.matching(index)? + 1;
         } else {
             if !matches!(
-                self.kind(index),
+                self.tokens.kind(index),
                 Some(TokenKind::Word | TokenKind::QuotedIdentifier)
             ) {
                 return None;
             }
             index += 1;
-            while self.kind(index) == Some(TokenKind::Dot) {
+            while self.tokens.kind(index) == Some(TokenKind::Dot) {
                 index += 2;
             }
-            if self.kind(index) == Some(TokenKind::OpenParen) {
-                index = self.matching_paren(index)? + 1;
+            if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
+                index = self.tokens.matching(index)? + 1;
             }
         }
         if index > last + 1 {
@@ -540,58 +503,22 @@ impl<'a> Before<'a> {
         if index == last + 1 {
             return Some(false);
         }
-        if self.is(index, "AS") {
+        if self.tokens.is(index, "AS") {
             index += 1;
         }
         let alias = matches!(
-            self.kind(index),
+            self.tokens.kind(index),
             Some(TokenKind::Word | TokenKind::QuotedIdentifier)
-        ) && !is_keyword(self.text_of(index), self.dialect);
-        if alias && self.kind(index + 1) == Some(TokenKind::OpenParen) {
+        ) && !is_keyword(self.tokens.text_of(index), self.dialect);
+        if alias && self.tokens.kind(index + 1) == Some(TokenKind::OpenParen) {
             // `AS x (a, b)`
-            let close = self.matching_paren(index + 1)?;
+            let close = self.tokens.matching(index + 1)?;
             return (close == last).then_some(true);
         }
         (alias && index == last).then_some(true)
     }
 
     // --- Reading the tokens ----------------------------------------------
-
-    /// The innermost `(` still open at the end, if any.
-    fn open_paren(&self) -> Option<usize> {
-        let mut depth = 0usize;
-        for index in (0..self.tokens.len()).rev() {
-            match self.kind(index) {
-                Some(TokenKind::CloseParen) => depth += 1,
-                Some(TokenKind::OpenParen) if depth == 0 => return Some(index),
-                Some(TokenKind::OpenParen) => depth -= 1,
-                _ => {}
-            }
-        }
-        None
-    }
-
-    /// How many parentheses are open just before token `index`.
-    fn depth_at(&self, index: usize) -> usize {
-        self.depths.get(index).copied().unwrap_or(0)
-    }
-
-    fn matching_paren(&self, open: usize) -> Option<usize> {
-        let mut depth = 0usize;
-        for index in open..self.tokens.len() {
-            match self.kind(index) {
-                Some(TokenKind::OpenParen) => depth += 1,
-                Some(TokenKind::CloseParen) => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        return Some(index);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
 
     /// The clause keyword governing the end, at the end's depth: the nearest
     /// `SELECT`, `FROM`, `WHERE`, `BY`, … before it, not inside parentheses.
@@ -615,36 +542,25 @@ impl<'a> Before<'a> {
             "BY",
             "WINDOW",
         ];
-        let mut depth = 0usize;
-        for index in (0..self.tokens.len()).rev() {
-            match self.kind(index) {
-                Some(TokenKind::CloseParen) => depth += 1,
-                Some(TokenKind::OpenParen) if depth == 0 => return None,
-                Some(TokenKind::OpenParen) => depth -= 1,
-                _ if depth == 0 && self.is_any(index, CLAUSES) => {
-                    // `SELECT DISTINCT` is the select list; `IS DISTINCT FROM` isn't a clause.
-                    if self.is(index, "DISTINCT") && !self.is_before(index, "SELECT") {
-                        continue;
-                    }
-                    if self.is(index, "FROM")
-                        && self.is_before(index, "DISTINCT")
-                        && index >= 2
-                        && self.is_any(index - 2, &["IS", "NOT"])
-                    {
-                        continue;
-                    }
-                    return Some(index);
-                }
-                _ => {}
-            }
-        }
-        None
+        self.tokens
+            .same_level_before(self.tokens.len())
+            .filter(|&index| self.tokens.is_any(index, CLAUSES))
+            // `SELECT DISTINCT` is the select list; `IS DISTINCT FROM` isn't a clause.
+            .find(|&index| {
+                let distinct_alone =
+                    self.tokens.is(index, "DISTINCT") && !self.tokens.preceded_by(index, "SELECT");
+                let is_distinct_from = self.tokens.is(index, "FROM")
+                    && self.tokens.preceded_by(index, "DISTINCT")
+                    && index >= 2
+                    && self.tokens.is_any(index - 2, &["IS", "NOT"]);
+                !distinct_alone && !is_distinct_from
+            })
     }
 
     /// Whether token `index` finishes an operand: a name, a literal, `)`,
     /// `*` in a select list, or a keyword that is a value.
     fn ends_operand(&self, index: usize) -> bool {
-        match self.kind(index) {
+        match self.tokens.kind(index) {
             Some(
                 TokenKind::Number
                 | TokenKind::String
@@ -653,7 +569,7 @@ impl<'a> Before<'a> {
                 | TokenKind::Parameter,
             ) => true,
             Some(TokenKind::Word) => {
-                let word = self.text_of(index);
+                let word = self.tokens.text_of(index);
                 !is_keyword(word, self.dialect)
                     || [
                         "NULL",
@@ -667,11 +583,11 @@ impl<'a> Before<'a> {
                     .any(|value| value.eq_ignore_ascii_case(word))
             }
             Some(TokenKind::Operator) => {
-                self.text_of(index) == "*"
+                self.tokens.text_of(index) == "*"
                     && index > 0
-                    && (self.is(index - 1, "SELECT")
+                    && (self.tokens.is(index - 1, "SELECT")
                         || matches!(
-                            self.kind(index - 1),
+                            self.tokens.kind(index - 1),
                             Some(TokenKind::Comma | TokenKind::Dot)
                         ))
             }
@@ -683,60 +599,38 @@ impl<'a> Before<'a> {
     /// so the predicate is whole: `status = 'open'`, `paid_at IS NULL`.
     fn completes_predicate(&self, last: usize) -> bool {
         let mut start = last;
-        if self.kind(last) == Some(TokenKind::CloseParen) {
-            let mut depth = 0usize;
-            while start > 0 {
-                match self.kind(start) {
-                    Some(TokenKind::CloseParen) => depth += 1,
-                    Some(TokenKind::OpenParen) => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                start -= 1;
-            }
-            if start > 0 && self.kind(start - 1) == Some(TokenKind::Word) {
+        if self.tokens.kind(last) == Some(TokenKind::CloseParen) {
+            start = self.tokens.matching(last).unwrap_or(0);
+            if start > 0 && self.tokens.kind(start - 1) == Some(TokenKind::Word) {
                 start -= 1;
             }
         }
-        while start >= 2 && self.kind(start - 1) == Some(TokenKind::Dot) {
+        while start >= 2 && self.tokens.kind(start - 1) == Some(TokenKind::Dot) {
             start -= 2;
         }
         let Some(before) = start.checked_sub(1) else {
             return false;
         };
-        let comparison = self.kind(before) == Some(TokenKind::Operator)
+        let comparison = self.tokens.kind(before) == Some(TokenKind::Operator)
             && matches!(
-                self.text_of(before),
+                self.tokens.text_of(before),
                 "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">="
             );
         comparison
-            || self.is_any(before, &["IS", "LIKE", "ILIKE", "GLOB", "NOT"])
-            || self.is(last, "NULL")
+            || self
+                .tokens
+                .is_any(before, &["IS", "LIKE", "ILIKE", "GLOB", "NOT"])
+            || self.tokens.is(last, "NULL")
     }
 
     /// Whether token `index` closes a function call: `count(*)`.
     fn ends_call(&self, index: usize) -> bool {
-        if self.kind(index) != Some(TokenKind::CloseParen) {
+        if self.tokens.kind(index) != Some(TokenKind::CloseParen) {
             return false;
         }
-        let mut depth = 0usize;
-        for open in (0..=index).rev() {
-            match self.kind(open) {
-                Some(TokenKind::CloseParen) => depth += 1,
-                Some(TokenKind::OpenParen) => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return open > 0 && self.kind(open - 1) == Some(TokenKind::Word);
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
+        self.tokens
+            .matching(index)
+            .is_some_and(|open| open > 0 && self.tokens.kind(open - 1) == Some(TokenKind::Word))
     }
 
     /// The part of the innermost unfinished `CASE` the end is in: `WHEN`,
@@ -745,12 +639,12 @@ impl<'a> Before<'a> {
         let mut ends = 0usize;
         let mut part = None;
         for index in (0..=last).rev() {
-            if self.depth_at(index) != self.depth_at(last) {
+            if self.tokens.depth(index) != self.tokens.depth(last) {
                 continue;
             }
-            if self.is(index, "END") {
+            if self.tokens.is(index, "END") {
                 ends += 1;
-            } else if self.is(index, "CASE") {
+            } else if self.tokens.is(index, "CASE") {
                 if ends == 0 {
                     return part;
                 }
@@ -758,7 +652,7 @@ impl<'a> Before<'a> {
             } else if ends == 0 && part.is_none() {
                 part = ["WHEN", "THEN", "ELSE"]
                     .into_iter()
-                    .find(|keyword| self.is(index, keyword));
+                    .find(|keyword| self.tokens.is(index, keyword));
             }
         }
         None
@@ -766,53 +660,56 @@ impl<'a> Before<'a> {
 
     /// Whether the statement uses `keyword` anywhere before the cursor.
     fn mentions(&self, keyword: &str) -> bool {
-        (0..self.tokens.len()).any(|index| self.is(index, keyword))
+        (0..self.tokens.len()).any(|index| self.tokens.is(index, keyword))
     }
 
     /// Whether the end is in a `WITH` clause, before its main statement.
     fn in_with_clause(&self) -> bool {
-        let mut index = 0;
-        while self.is_any(index, &["EXPLAIN", "ANALYZE", "VERBOSE"]) {
-            index += 1;
-        }
-        if !self.is(index, "WITH") {
+        let index = self.tokens.after_explain();
+        if !self.tokens.is(index, "WITH") {
             return false;
         }
         // The main statement starts at a depth-0 SELECT, INSERT, … after the CTEs.
         !(index + 1..self.tokens.len()).any(|later| {
-            self.depth_at(later) == 0
-                && self.is_any(later, &["SELECT", "INSERT", "UPDATE", "DELETE", "VALUES"])
+            self.tokens.depth(later) == 0
+                && self
+                    .tokens
+                    .is_any(later, &["SELECT", "INSERT", "UPDATE", "DELETE", "VALUES"])
         })
     }
 
     /// Whether the end is inside a window's parentheses: `OVER (…` or `WINDOW w AS (…`.
     fn in_window(&self) -> bool {
-        self.open_paren().is_some_and(|open| {
+        self.tokens.open_at_end().is_some_and(|open| {
             open > 0
-                && (self.is(open - 1, "OVER")
-                    || (self.is(open - 1, "AS") && self.mentions("WINDOW")))
+                && (self.tokens.is(open - 1, "OVER")
+                    || (self.tokens.is(open - 1, "AS") && self.mentions("WINDOW")))
         })
     }
 
     /// Whether the end is inside `CAST(… AS`.
     fn in_cast(&self) -> bool {
-        self.open_paren()
-            .is_some_and(|open| open > 0 && self.is(open - 1, "CAST"))
+        self.tokens
+            .open_at_end()
+            .is_some_and(|open| open > 0 && self.tokens.is(open - 1, "CAST"))
     }
 
     /// Whether the `(` at `open` is another row of a `VALUES` list: `VALUES (…), (|`.
     fn continues_values(&self, open: usize) -> bool {
         let mut index = open;
-        while index > 0 && self.kind(index - 1) == Some(TokenKind::Comma) {
-            let Some(row_open) = (0..index - 1).rev().find(|&candidate| {
-                self.kind(candidate) == Some(TokenKind::OpenParen)
-                    && self.matching_paren(candidate) == Some(index - 2)
-            }) else {
+        while index > 0 && self.tokens.kind(index - 1) == Some(TokenKind::Comma) {
+            // The row before the comma: the `(` of the `)` there.
+            let row_close = index.saturating_sub(2);
+            let Some(row_open) = self
+                .tokens
+                .matching(row_close)
+                .filter(|_| self.tokens.kind(row_close) == Some(TokenKind::CloseParen))
+            else {
                 return false;
             };
             index = row_open;
         }
-        index > 0 && self.is(index - 1, "VALUES") && index != open
+        index > 0 && self.tokens.is(index - 1, "VALUES") && index != open
     }
 
     /// Whether the `(` at `open` starts `INSERT INTO table (`'s column list.
@@ -821,38 +718,26 @@ impl<'a> Before<'a> {
         // Step back over `name` or `schema.name`.
         while index > 0
             && matches!(
-                self.kind(index - 1),
+                self.tokens.kind(index - 1),
                 Some(TokenKind::Word | TokenKind::QuotedIdentifier | TokenKind::Dot)
             )
         {
             index -= 1;
-            if self.is(index, "INTO") {
+            if self.tokens.is(index, "INTO") {
                 return index + 1 < open;
             }
         }
         false
     }
 
-    /// The names written between tokens `start` and `end`.
-    fn names_between(&self, start: usize, end: usize) -> Vec<String> {
-        (start..end.min(self.tokens.len()))
-            .filter_map(|index| match self.kind(index) {
-                Some(TokenKind::Word) => Some(self.text_of(index).to_string()),
-                Some(TokenKind::QuotedIdentifier) => {
-                    Some(crate::scope::unquote(self.text_of(index)))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The columns already assigned in the `SET` list that starts at `set`.
     fn assigned_columns(&self, set: usize) -> Vec<String> {
         (set + 1..self.tokens.len())
             .filter(|&index| {
-                self.depth_at(index) == self.depth_at(set) && self.text_of(index + 1) == "="
+                self.tokens.depth(index) == self.tokens.depth(set)
+                    && self.tokens.text_of(index + 1) == "="
             })
-            .flat_map(|index| self.names_between(index, index + 1))
+            .filter_map(|index| self.tokens.name(index))
             .collect()
     }
 }

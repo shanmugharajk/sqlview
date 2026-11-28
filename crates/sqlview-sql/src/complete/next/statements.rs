@@ -103,7 +103,7 @@ fn pragma_values(pragma: &str) -> Option<&'static [&'static str]> {
 impl Before<'_> {
     /// The grammar of the statement's own kind, when it isn't a query.
     pub(super) fn statement_words(&self, last: usize, typed: &str) -> Option<Next> {
-        let first = self.word(0)?.to_ascii_uppercase();
+        let first = self.tokens.word(0)?.to_ascii_uppercase();
         match first.as_str() {
             "PRAGMA" => self.pragma(last),
             "CREATE" => self.create(last, typed),
@@ -113,10 +113,14 @@ impl Before<'_> {
             "INSERT" | "REPLACE" | "UPDATE" => self.conflict_clause(last, &first),
             "ATTACH" => match last {
                 0 => Some(Next::Only(&["DATABASE"])),
-                _ if self.kind(last) == Some(crate::TokenKind::String) => Some(Next::Only(&["AS"])),
+                _ if self.tokens.kind(last) == Some(crate::TokenKind::String) => {
+                    Some(Next::Only(&["AS"]))
+                }
                 _ => None,
             },
-            "DETACH" if last == 0 || (last == 1 && self.is(1, "DATABASE")) => Some(Next::Databases),
+            "DETACH" if last == 0 || (last == 1 && self.tokens.is(1, "DATABASE")) => {
+                Some(Next::Databases)
+            }
             "REINDEX" | "VACUUM" | "ANALYZE" if last == 0 && self.dialect == Dialect::Sqlite => {
                 (first == "REINDEX").then_some(Next::Tables {
                     views: false,
@@ -137,23 +141,23 @@ impl Before<'_> {
     }
 
     fn pragma(&self, last: usize) -> Option<Next> {
-        let named = |index: usize| self.word(index).map(str::to_string);
+        let named = |index: usize| self.tokens.word(index).map(str::to_string);
         // `PRAGMA |` or `PRAGMA schema.|`
-        if last == 0 || (last == 2 && self.kind(2) == Some(crate::TokenKind::Dot)) {
+        if last == 0 || (last == 2 && self.tokens.kind(2) == Some(crate::TokenKind::Dot)) {
             return Some(Next::Literal(PRAGMAS));
         }
-        let pragma = if self.kind(2) == Some(crate::TokenKind::Dot) {
+        let pragma = if self.tokens.kind(2) == Some(crate::TokenKind::Dot) {
             named(3)
         } else {
             named(1)
         }?;
-        if self.text_of(last) == "=" {
+        if self.tokens.text_of(last) == "=" {
             return pragma_values(&pragma).map(Next::Literal);
         }
         let lists_tables = TABLE_PRAGMAS
             .iter()
             .any(|name| name.eq_ignore_ascii_case(&pragma));
-        (self.kind(last) == Some(crate::TokenKind::OpenParen) && lists_tables).then_some(
+        (self.tokens.kind(last) == Some(crate::TokenKind::OpenParen) && lists_tables).then_some(
             Next::Tables {
                 views: true,
                 namespace: None,
@@ -163,7 +167,10 @@ impl Before<'_> {
 
     fn explain(&self, last: usize) -> Option<Next> {
         const STATEMENTS: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "WITH"];
-        let next = match (self.dialect, self.word(last)?.to_ascii_uppercase().as_str()) {
+        let next = match (
+            self.dialect,
+            self.tokens.word(last)?.to_ascii_uppercase().as_str(),
+        ) {
             (Dialect::Sqlite, "EXPLAIN") => {
                 Next::Only(&["QUERY PLAN", "SELECT", "INSERT", "UPDATE", "DELETE", "WITH"])
             }
@@ -185,9 +192,11 @@ impl Before<'_> {
             ("INSERT", 0) if sqlite => Some(Next::Only(&["INTO", "OR"])),
             ("INSERT", 0) => Some(Next::Only(&["INTO"])),
             ("REPLACE", 0) => Some(Next::Only(&["INTO"])),
-            ("INSERT" | "UPDATE", 1) if self.is(1, "OR") => Some(Next::Only(CONFLICT_ACTIONS)),
-            ("INSERT", 2) if self.is(1, "OR") => Some(Next::Only(&["INTO"])),
-            ("UPDATE", 2) if self.is(1, "OR") => Some(Next::Tables {
+            ("INSERT" | "UPDATE", 1) if self.tokens.is(1, "OR") => {
+                Some(Next::Only(CONFLICT_ACTIONS))
+            }
+            ("INSERT", 2) if self.tokens.is(1, "OR") => Some(Next::Only(&["INTO"])),
+            ("UPDATE", 2) if self.tokens.is(1, "OR") => Some(Next::Tables {
                 views: false,
                 namespace: None,
             }),
@@ -196,11 +205,14 @@ impl Before<'_> {
     }
 
     fn drop(&self, last: usize) -> Option<Next> {
-        let what = self.word(1).map(str::to_ascii_uppercase);
+        let what = self.tokens.word(1).map(str::to_ascii_uppercase);
         let next = match (
             last,
             what.as_deref(),
-            self.word(last).map(str::to_ascii_uppercase).as_deref(),
+            self.tokens
+                .word(last)
+                .map(str::to_ascii_uppercase)
+                .as_deref(),
         ) {
             (0, _, _) => Next::Only(&["TABLE", "VIEW", "INDEX", "TRIGGER"]),
             (_, _, Some("IF")) => Next::Only(&["EXISTS"]),
@@ -216,12 +228,12 @@ impl Before<'_> {
     }
 
     fn alter(&self, last: usize) -> Option<Next> {
-        if !self.is(1, "TABLE") {
+        if !self.tokens.is(1, "TABLE") {
             return None;
         }
-        let word = self.word(last).map(str::to_ascii_uppercase);
+        let word = self.tokens.word(last).map(str::to_ascii_uppercase);
         // `ALTER TABLE [schema.]name |`
-        let table_end = if self.kind(3) == Some(crate::TokenKind::Dot) {
+        let table_end = if self.tokens.kind(3) == Some(crate::TokenKind::Dot) {
             4
         } else {
             2
@@ -243,7 +255,7 @@ impl Before<'_> {
                 Dialect::Postgres => POSTGRES_CREATE,
             }));
         }
-        let word = self.word(last).map(str::to_ascii_uppercase);
+        let word = self.tokens.word(last).map(str::to_ascii_uppercase);
         if matches!(word.as_deref(), Some("TEMP" | "TEMPORARY")) && last == 1 {
             return Some(Next::Only(&["TABLE", "VIEW", "TRIGGER"]));
         }
@@ -251,16 +263,18 @@ impl Before<'_> {
             return Some(Next::Only(&["NOT EXISTS"]));
         }
         let kind_at = (1..=last.min(4)).find(|&index| {
-            self.is_any(
+            self.tokens.is_any(
                 index,
                 &[
                     "TABLE", "VIEW", "INDEX", "TRIGGER", "SEQUENCE", "SCHEMA", "FUNCTION", "TYPE",
                 ],
             )
         })?;
-        let kind = self.word(kind_at)?.to_ascii_uppercase();
+        let kind = self.tokens.word(kind_at)?.to_ascii_uppercase();
         // Right after the kind (or `IF NOT EXISTS`): naming the new object.
-        if last == kind_at || (word.as_deref() == Some("EXISTS") && self.is_before(last, "NOT")) {
+        if last == kind_at
+            || (word.as_deref() == Some("EXISTS") && self.tokens.preceded_by(last, "NOT"))
+        {
             return Some(Next::Nothing);
         }
         match kind.as_str() {
@@ -276,10 +290,10 @@ impl Before<'_> {
     /// or after `IF NOT EXISTS`.
     fn name_ends_at(&self, kind_at: usize, last: usize) -> bool {
         let mut start = kind_at + 1;
-        if self.is(start, "IF") {
+        if self.tokens.is(start, "IF") {
             start += 3;
         }
-        let end = if self.kind(start + 1) == Some(crate::TokenKind::Dot) {
+        let end = if self.tokens.kind(start + 1) == Some(crate::TokenKind::Dot) {
             start + 2
         } else {
             start
@@ -289,18 +303,22 @@ impl Before<'_> {
 
     /// Whether tokens `start..=last` are one `[schema.]name`.
     fn names_one_table(&self, start: usize, last: usize) -> bool {
-        last == start || (last == start + 2 && self.kind(start + 1) == Some(crate::TokenKind::Dot))
+        last == start
+            || (last == start + 2 && self.tokens.kind(start + 1) == Some(crate::TokenKind::Dot))
     }
 
     fn create_table(&self, last: usize, kind_at: usize, _typed: &str) -> Option<Next> {
-        if self.is_before(kind_at, "VIRTUAL") || self.is(kind_at.saturating_sub(1), "VIRTUAL") {
+        if self.tokens.preceded_by(kind_at, "VIRTUAL")
+            || self.tokens.is(kind_at.saturating_sub(1), "VIRTUAL")
+        {
             return self
+                .tokens
                 .is(last, "USING")
                 .then_some(Next::Literal(&["fts5", "fts4", "rtree", "geopoly"]));
         }
-        let word = self.word(last).map(str::to_ascii_uppercase);
-        match (self.depth_at(last), word.as_deref()) {
-            (_, Some("KEY")) if self.is_before(last, "PRIMARY") => {
+        let word = self.tokens.word(last).map(str::to_ascii_uppercase);
+        match (self.tokens.depth(last), word.as_deref()) {
+            (_, Some("KEY")) if self.tokens.preceded_by(last, "PRIMARY") => {
                 return Some(Next::Only(&["AUTOINCREMENT", "ASC", "DESC", "NOT NULL"]));
             }
             (_, Some("REFERENCES")) => {
@@ -309,7 +327,7 @@ impl Before<'_> {
                     namespace: None,
                 });
             }
-            (_, Some("DELETE" | "UPDATE")) if self.is_before(last, "ON") => {
+            (_, Some("DELETE" | "UPDATE")) if self.tokens.preceded_by(last, "ON") => {
                 return Some(Next::Only(REFERENTIAL_ACTIONS));
             }
             (_, Some("ON")) if self.mentions("REFERENCES") => {
@@ -317,23 +335,23 @@ impl Before<'_> {
             }
             _ => {}
         }
-        let open = self.open_paren();
+        let open = self.tokens.open_at_end();
         match open {
             // The column list: naming a column, then its type, then constraints.
-            Some(open) if self.depth_at(open) == 0 => {
-                if last == open || self.kind(last) == Some(crate::TokenKind::Comma) {
+            Some(open) if self.tokens.depth(open) == 0 => {
+                if last == open || self.tokens.kind(last) == Some(crate::TokenKind::Comma) {
                     return Some(Next::Nothing);
                 }
                 let starts_item =
-                    last == open + 1 || self.kind(last - 1) == Some(crate::TokenKind::Comma);
-                if starts_item && self.kind(last) == Some(crate::TokenKind::Word) {
+                    last == open + 1 || self.tokens.kind(last - 1) == Some(crate::TokenKind::Comma);
+                if starts_item && self.tokens.kind(last) == Some(crate::TokenKind::Word) {
                     return Some(Next::Types);
                 }
                 Some(Next::Only(COLUMN_CONSTRAINTS))
             }
             Some(_) => None,
             // After the column list closes.
-            None if self.kind(last) == Some(crate::TokenKind::CloseParen)
+            None if self.tokens.kind(last) == Some(crate::TokenKind::CloseParen)
                 && self.dialect == Dialect::Sqlite =>
             {
                 Some(Next::Only(&["WITHOUT ROWID", "STRICT"]))
@@ -343,31 +361,33 @@ impl Before<'_> {
     }
 
     fn create_index(&self, last: usize, kind_at: usize) -> Option<Next> {
-        let on = (kind_at..=last).find(|&index| self.is(index, "ON"));
+        let on = (kind_at..=last).find(|&index| self.tokens.is(index, "ON"));
         let Some(on) = on else {
             // After the index's name.
             return Some(Next::Only(&["ON"]));
         };
         if last == on {
             // An index in another schema can only be on a table there.
-            let namespace = (self.kind(kind_at + 2) == Some(crate::TokenKind::Dot))
-                .then(|| self.word(kind_at + 1).map(str::to_string))
+            let namespace = (self.tokens.kind(kind_at + 2) == Some(crate::TokenKind::Dot))
+                .then(|| self.tokens.word(kind_at + 1).map(str::to_string))
                 .flatten();
             return Some(Next::Tables {
                 views: false,
                 namespace,
             });
         }
-        match self.open_paren() {
-            Some(open) if last == open || self.kind(last) == Some(crate::TokenKind::Comma) => {
+        match self.tokens.open_at_end() {
+            Some(open)
+                if last == open || self.tokens.kind(last) == Some(crate::TokenKind::Comma) =>
+            {
                 Some(Next::TargetColumns {
-                    listed: self.names_between(open + 1, last + 1),
+                    listed: self.tokens.names_in(open + 1..last + 1),
                 })
             }
-            Some(_) if self.kind(last) == Some(crate::TokenKind::Word) => {
+            Some(_) if self.tokens.kind(last) == Some(crate::TokenKind::Word) => {
                 Some(Next::Only(&["COLLATE", "ASC", "DESC"]))
             }
-            None if self.kind(last) == Some(crate::TokenKind::CloseParen) => {
+            None if self.tokens.kind(last) == Some(crate::TokenKind::CloseParen) => {
                 Some(Next::Only(&["WHERE"]))
             }
             _ => None,
@@ -378,17 +398,22 @@ impl Before<'_> {
         if self.mentions("BEGIN") {
             return None; // The body: its own statements decide.
         }
-        let word = self.word(last).map(str::to_ascii_uppercase);
+        let word = self.tokens.word(last).map(str::to_ascii_uppercase);
         if self.name_ends_at(kind_at, last) {
             return Some(Next::Only(&["BEFORE", "AFTER", "INSTEAD OF"]));
         }
-        let on = (kind_at..=last).find(|&index| self.is(index, "ON"));
+        let on = (kind_at..=last).find(|&index| self.tokens.is(index, "ON"));
         let next = match (word.as_deref(), on) {
             (Some("BEFORE" | "AFTER"), None) => Next::Only(TRIGGER_EVENTS),
-            (Some("OF"), None) if self.is_before(last, "INSTEAD") => Next::Only(TRIGGER_EVENTS),
+            (Some("OF"), None) if self.tokens.preceded_by(last, "INSTEAD") => {
+                Next::Only(TRIGGER_EVENTS)
+            }
             (Some("OF"), None) => Next::TargetColumns { listed: Vec::new() },
             (Some("INSERT" | "UPDATE" | "DELETE"), None) => Next::Only(&["ON"]),
-            (_, None) if self.kind(last) == Some(crate::TokenKind::Word) && self.mentions("OF") => {
+            (_, None)
+                if self.tokens.kind(last) == Some(crate::TokenKind::Word)
+                    && self.mentions("OF") =>
+            {
                 Next::Only(&["ON"])
             }
             (Some("ON"), Some(_)) => Next::Tables {

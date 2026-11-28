@@ -12,6 +12,7 @@ use super::rank::rank;
 use super::{Completer, Completions, Suggestion, SuggestionKind, statement_and_trigger};
 use crate::schema::Schema;
 use crate::scope::{analyze, is_closed};
+use crate::tokens::{TokenList, Tokens};
 use crate::{Dialect, Token, TokenKind, tokenize};
 
 /// A column named in the query, as `qualifier.name` or `name`.
@@ -177,69 +178,34 @@ impl<'a> Completer<'a> {
 
 /// Where a value starting at byte `at` goes.
 fn target_at(statement: &str, at: usize, dialect: Dialect) -> Option<Target> {
-    compared_column(statement, at, dialect)
+    let tokens = TokenList::new(statement, dialect);
+    compared_in(tokens.all(), at)
         .map(Target::Compared)
-        .or_else(|| inserted_column(statement, at, dialect))
-}
-
-/// The statement's meaningful tokens: those before `at`, and all of them.
-fn tokens_around(statement: &str, at: usize, dialect: Dialect) -> (Vec<Token>, usize) {
-    let all: Vec<Token> = tokenize(statement, dialect)
-        .into_iter()
-        .filter(|token| !token.is_trivia())
-        .collect();
-    let before = all.partition_point(|token| token.range.end <= at);
-    (all, before)
+        .or_else(|| inserted_in(tokens.all(), at))
 }
 
 /// The column compared with whatever starts at byte `at`: the `status` of
 /// `o.status = |`, `status IS |`, `status NOT IN ('paid', |` or
 /// `CASE status WHEN |`.
 pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> Option<ColumnRef> {
-    let (all, before) = tokens_around(statement, at, dialect);
-    let tokens = &all[..before];
-    let text = |token: &Token| &statement[token.range.clone()];
-    let is_word = |index: usize, word: &str| {
-        tokens.get(index).is_some_and(|token| {
-            token.kind == TokenKind::Word && text(token).eq_ignore_ascii_case(word)
-        })
-    };
-    let last_index = tokens.len().checked_sub(1)?;
-    let last = &tokens[last_index];
+    compared_in(TokenList::new(statement, dialect).all(), at)
+}
+
+/// [`compared_column`], in the statement's `tokens`.
+fn compared_in(statement: Tokens, at: usize) -> Option<ColumnRef> {
+    let tokens = statement.before(at);
+    let last = tokens.len().checked_sub(1)?;
     let mut listed = Vec::new();
-    let column_end = match last.kind {
-        TokenKind::Operator
-            if matches!(
-                text(last),
-                "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">="
-            ) =>
-        {
-            last_index
-        }
-        TokenKind::Word if is_word(last_index, "IS") => last_index,
-        TokenKind::Word
-            if is_word(last_index, "NOT") && last_index > 0 && is_word(last_index - 1, "IS") =>
-        {
-            last_index - 1
-        }
-        TokenKind::Word if is_word(last_index, "WHEN") => return case_subject(statement, tokens),
+    let column_end = match tokens.kind(last)? {
+        TokenKind::Operator if is_comparison(tokens.text_of(last)) => last,
+        TokenKind::Word if tokens.is(last, "IS") => last,
+        TokenKind::Word if tokens.is(last, "NOT") && tokens.preceded_by(last, "IS") => last - 1,
+        TokenKind::Word if tokens.is(last, "WHEN") => return case_subject(tokens),
         TokenKind::OpenParen | TokenKind::Comma => {
-            // Inside `IN (…)`: step back over the values already listed.
-            let mut index = tokens.len();
-            while index > 0
-                && matches!(tokens[index - 1].kind, TokenKind::String | TokenKind::Comma)
-            {
-                index -= 1;
-            }
-            let opens_list = index >= 2
-                && tokens[index - 1].kind == TokenKind::OpenParen
-                && is_word(index - 2, "IN");
-            if !opens_list {
-                return None;
-            }
-            listed = listed_strings(statement, &all, index - 1, at);
-            let in_at = index - 2;
-            if in_at > 0 && is_word(in_at - 1, "NOT") {
+            let open = in_list_open(tokens)?;
+            listed = listed_strings(statement, open, at);
+            let in_at = open - 1;
+            if tokens.preceded_by(in_at, "NOT") {
                 in_at - 1
             } else {
                 in_at
@@ -247,20 +213,37 @@ pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> O
         }
         _ => return None,
     };
-    let mut column = column_ref(statement, tokens, column_end)?;
+    let mut column = column_ref(tokens, column_end)?;
     column.listed = listed;
     Some(column)
 }
 
+fn is_comparison(operator: &str) -> bool {
+    matches!(operator, "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">=")
+}
+
+/// Inside `IN (…)`, after the values already listed: the list's `(`.
+fn in_list_open(tokens: Tokens) -> Option<usize> {
+    let mut index = tokens.len();
+    while index > 0
+        && matches!(
+            tokens.kind(index - 1),
+            Some(TokenKind::String | TokenKind::Comma)
+        )
+    {
+        index -= 1;
+    }
+    let open = index.checked_sub(1)?;
+    let opens_list =
+        tokens.kind(open) == Some(TokenKind::OpenParen) && tokens.preceded_by(open, "IN");
+    opens_list.then_some(open)
+}
+
 /// The column reference ending just before token `end`.
-fn column_ref(statement: &str, tokens: &[Token], end: usize) -> Option<ColumnRef> {
-    let text = |token: &Token| &statement[token.range.clone()];
-    let name_token = tokens.get(end.checked_sub(1)?)?;
-    let name = name_of(text(name_token), name_token.kind)?;
+fn column_ref(tokens: Tokens, end: usize) -> Option<ColumnRef> {
+    let name = tokens.name(end.checked_sub(1)?)?;
     let qualifier = match end.checked_sub(3) {
-        Some(index) if tokens[index + 1].kind == TokenKind::Dot => {
-            name_of(text(&tokens[index]), tokens[index].kind)
-        }
+        Some(index) if tokens.kind(index + 1) == Some(TokenKind::Dot) => tokens.name(index),
         _ => None,
     };
     Some(ColumnRef {
@@ -271,52 +254,36 @@ fn column_ref(statement: &str, tokens: &[Token], end: usize) -> Option<ColumnRef
 }
 
 /// `CASE column WHEN |`: the column after the innermost open `CASE`.
-fn case_subject(statement: &str, tokens: &[Token]) -> Option<ColumnRef> {
-    let is_word = |token: &Token, word: &str| {
-        token.kind == TokenKind::Word && statement[token.range.clone()].eq_ignore_ascii_case(word)
-    };
+fn case_subject(tokens: Tokens) -> Option<ColumnRef> {
     let mut ends = 0usize;
-    for (index, token) in tokens.iter().enumerate().rev() {
-        if is_word(token, "END") {
+    for index in (0..tokens.len()).rev() {
+        if tokens.is(index, "END") {
             ends += 1;
-        } else if is_word(token, "CASE") {
+        } else if tokens.is(index, "CASE") {
             if ends > 0 {
                 ends -= 1;
                 continue;
             }
             // The subject runs from after `CASE` to its first `WHEN`.
-            let when = (index + 1..tokens.len()).find(|&at| is_word(&tokens[at], "WHEN"))?;
-            return column_ref(statement, tokens, when);
+            let when = (index + 1..tokens.len()).find(|&at| tokens.is(at, "WHEN"))?;
+            return column_ref(tokens, when);
         }
     }
     None
 }
 
-/// The strings written in the list whose `(` is token `open`, but for the
-/// one starting at `at` (the one being typed).
-fn listed_strings(statement: &str, all: &[Token], open: usize, at: usize) -> Vec<String> {
-    let mut depth = 0usize;
-    let mut strings = Vec::new();
-    for token in &all[open..] {
-        match token.kind {
-            TokenKind::OpenParen => depth += 1,
-            TokenKind::CloseParen => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    break;
-                }
-            }
-            TokenKind::String if token.range.start != at => {
-                strings.extend(crate::scope::string_value(&statement[token.range.clone()]));
-            }
-            _ => {}
-        }
-    }
-    strings
+/// The strings written in the list whose `(` is token `open` of the
+/// statement's `tokens`, but for the one starting at `at` (the one being typed).
+fn listed_strings(tokens: Tokens, open: usize, at: usize) -> Vec<String> {
+    let close = tokens.matching(open).unwrap_or(tokens.len());
+    (open + 1..close)
+        .filter(|&index| {
+            tokens.kind(index) == Some(TokenKind::String) && tokens[index].range.start != at
+        })
+        .filter_map(|index| crate::scope::string_value(tokens.text_of(index)))
+        .collect()
 }
 
-/// At a value's place in an `INSERT`'s `VALUES` row: which one it is, and the
-/// column the column list names there.
 /// At a value's place in an `INSERT`'s `VALUES` row: its position, and the
 /// column the column list names there.
 pub(super) fn inserted_position(
@@ -324,79 +291,48 @@ pub(super) fn inserted_position(
     at: usize,
     dialect: Dialect,
 ) -> Option<(usize, Option<String>)> {
-    match inserted_column(statement, at, dialect)? {
+    match inserted_in(TokenList::new(statement, dialect).all(), at)? {
         Target::Inserted { position, column } => Some((position, column)),
         Target::Compared(_) => None,
     }
 }
 
-fn inserted_column(statement: &str, at: usize, dialect: Dialect) -> Option<Target> {
-    let (all, before) = tokens_around(statement, at, dialect);
-    let tokens = &all[..before];
-    let text = |token: &Token| statement[token.range.clone()].to_ascii_uppercase();
-    if tokens.first().map(text).as_deref() != Some("INSERT")
-        && tokens.first().map(text).as_deref() != Some("REPLACE")
-    {
+/// The `INSERT` column a value starting at byte `at` goes into, in the
+/// statement's `tokens`.
+fn inserted_in(statement: Tokens, at: usize) -> Option<Target> {
+    let tokens = statement.before(at);
+    if !tokens.is_any(0, &["INSERT", "REPLACE"]) {
         return None;
     }
     // The row's `(`, and how many values precede this one in it.
-    let mut depth = 0usize;
-    let mut position = 0;
-    let mut open = None;
-    for index in (0..tokens.len()).rev() {
-        match tokens[index].kind {
-            TokenKind::CloseParen => depth += 1,
-            TokenKind::OpenParen if depth == 0 => {
-                open = Some(index);
-                break;
-            }
-            TokenKind::OpenParen => depth = depth.saturating_sub(1),
-            TokenKind::Comma if depth == 0 => position += 1,
-            _ => {}
-        }
-    }
-    let open = open?;
+    let open = tokens.open_at_end()?;
+    let position = (open + 1..tokens.len())
+        .filter(|&index| {
+            tokens.kind(index) == Some(TokenKind::Comma)
+                && tokens.depth(index) == tokens.depth(open) + 1
+        })
+        .count();
+    // Back over the rows before it: `VALUES (…), (…), (|`.
     let mut row = open;
     while row >= 2
-        && tokens[row - 1].kind == TokenKind::Comma
-        && tokens[row - 2].kind == TokenKind::CloseParen
+        && tokens.kind(row - 1) == Some(TokenKind::Comma)
+        && tokens.kind(row - 2) == Some(TokenKind::CloseParen)
     {
-        let mut depth = 0usize;
-        row = (0..row - 1).rev().find(|&index| match tokens[index].kind {
-            TokenKind::CloseParen => {
-                depth += 1;
-                false
-            }
-            TokenKind::OpenParen => {
-                depth = depth.saturating_sub(1);
-                depth == 0
-            }
-            _ => false,
-        })?;
+        row = tokens.matching(row - 2)?;
     }
-    if row == 0 || text(&tokens[row - 1]) != "VALUES" {
+    if !tokens.preceded_by(row, "VALUES") {
         return None;
     }
     // The column list: `INTO table (a, b, c)`.
-    let into = tokens.iter().position(|token| text(token) == "INTO")?;
-    let list_open = (into + 1..row).find(|&index| tokens[index].kind == TokenKind::OpenParen);
+    let into = (0..tokens.len()).find(|&index| tokens.is(index, "INTO"))?;
+    let list_open = (into + 1..row).find(|&index| tokens.kind(index) == Some(TokenKind::OpenParen));
     let column = list_open.and_then(|list_open| {
-        tokens[list_open + 1..row]
-            .iter()
-            .filter(|token| matches!(token.kind, TokenKind::Word | TokenKind::QuotedIdentifier))
+        (list_open + 1..row)
+            .filter(|&index| tokens.is_name(index))
             .nth(position)
-            .and_then(|token| name_of(&statement[token.range.clone()], token.kind))
+            .and_then(|index| tokens.name(index))
     });
     Some(Target::Inserted { position, column })
-}
-
-/// A name as written, without its quotes: `status`, `"Status"`.
-fn name_of(text: &str, kind: TokenKind) -> Option<String> {
-    match kind {
-        TokenKind::Word => Some(text.to_string()),
-        TokenKind::QuotedIdentifier => Some(crate::scope::unquote(text)),
-        _ => None,
-    }
 }
 
 /// The length in bytes of the word `text` starts with.

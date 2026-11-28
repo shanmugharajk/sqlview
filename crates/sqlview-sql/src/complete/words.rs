@@ -108,26 +108,21 @@ impl Completer<'_> {
     /// The windows the statement names in its `WINDOW` clause, for `OVER |`.
     pub(super) fn windows(&self) -> Vec<Suggestion> {
         // `WINDOW w1 AS (…), w2 AS (…)`: each name right before `AS (`, after the `WINDOW`.
-        let tokens: Vec<crate::Token> = crate::tokenize(self.statement, self.dialect)
-            .into_iter()
-            .filter(|token| !token.is_trivia())
-            .collect();
-        let text = |index: usize| &self.statement[tokens[index].range.clone()];
-        let Some(window) = (0..tokens.len()).find(|&index| {
-            tokens[index].kind == crate::TokenKind::Word
-                && text(index).eq_ignore_ascii_case("WINDOW")
-        }) else {
+        let list = crate::tokens::TokenList::new(self.statement, self.dialect);
+        let tokens = list.all();
+        let Some(window) = (0..tokens.len()).find(|&index| tokens.is(index, "WINDOW")) else {
             return Vec::new();
         };
         (window + 1..tokens.len().saturating_sub(2))
-            .filter(|&index| {
-                tokens[index].kind == crate::TokenKind::Word
-                    && text(index + 1).eq_ignore_ascii_case("AS")
-                    && tokens[index + 2].kind == crate::TokenKind::OpenParen
+            .filter_map(|index| {
+                tokens.word(index).filter(|_| {
+                    tokens.is(index + 1, "AS")
+                        && tokens.kind(index + 2) == Some(crate::TokenKind::OpenParen)
+                })
             })
-            .map(|index| Suggestion {
-                label: text(index).to_string(),
-                insert: self.identifier(text(index)),
+            .map(|name| Suggestion {
+                label: name.to_string(),
+                insert: self.identifier(name),
                 kind: SuggestionKind::Alias,
                 detail: "window".into(),
             })

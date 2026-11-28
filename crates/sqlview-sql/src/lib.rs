@@ -14,6 +14,7 @@ mod lexer;
 pub mod schema;
 pub mod scope;
 mod statements;
+mod tokens;
 
 pub use classify::{StatementKind, destructive};
 pub use dialect::Dialect;

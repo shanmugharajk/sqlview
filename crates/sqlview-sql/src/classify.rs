@@ -63,11 +63,9 @@ pub fn destructive(sql: &str, dialect: Dialect) -> Option<String> {
             match token.kind {
                 TokenKind::OpenParen => depth += 1,
                 TokenKind::CloseParen => depth = depth.saturating_sub(1),
-                TokenKind::Word | TokenKind::QuotedIdentifier if depth == 0 => {
-                    return Some(crate::scope::unquote_if_quoted(
-                        &sql[token.range.clone()],
-                        token.kind,
-                    ));
+                TokenKind::Word if depth == 0 => return Some(sql[token.range.clone()].to_string()),
+                TokenKind::QuotedIdentifier if depth == 0 => {
+                    return Some(crate::scope::unquote(&sql[token.range.clone()]));
                 }
                 _ => {}
             }

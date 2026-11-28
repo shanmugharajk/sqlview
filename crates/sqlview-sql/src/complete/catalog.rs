@@ -5,7 +5,8 @@
 use std::sync::LazyLock;
 
 use crate::schema::{ColumnInfo, Relation, RelationKind};
-use crate::{Dialect, Token, TokenKind, split_statements, tokenize};
+use crate::tokens::{TokenList, Tokens};
+use crate::{Dialect, TokenKind, split_statements};
 
 /// The built-in tables and table-valued functions of `dialect`, by namespace.
 pub(super) fn built_in(dialect: Dialect) -> &'static [(String, Relation)] {
@@ -99,59 +100,43 @@ pub(super) fn created_by(script: &str, dialect: Dialect) -> Vec<(String, Relatio
 
 /// The relation one `CREATE TABLE` or `CREATE VIEW` statement makes, if it is one.
 fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
-    let tokens: Vec<Token> = tokenize(statement, dialect)
-        .into_iter()
-        .filter(|token| !token.is_trivia())
-        .collect();
-    let word = |index: usize| {
-        tokens
-            .get(index)
-            .filter(|token| token.kind == TokenKind::Word)
-            .map(|token| statement[token.range.clone()].to_ascii_uppercase())
-    };
-    let name = |index: usize| {
-        let token = tokens.get(index)?;
-        let text = &statement[token.range.clone()];
-        match token.kind {
-            TokenKind::Word => Some(text.to_string()),
-            TokenKind::QuotedIdentifier => Some(crate::scope::unquote(text)),
-            _ => None,
-        }
-    };
-    if word(0).as_deref() != Some("CREATE") {
+    let list = TokenList::new(statement, dialect);
+    let tokens = list.all();
+    if !tokens.is(0, "CREATE") {
         return None;
     }
     let mut index = 1;
-    let temporary = matches!(word(1).as_deref(), Some("TEMP" | "TEMPORARY"));
+    let temporary = tokens.is_any(1, &["TEMP", "TEMPORARY"]);
     if temporary {
         index += 1;
     }
-    let kind = match word(index).as_deref() {
-        Some("TABLE") => RelationKind::Table,
-        Some("VIEW") => RelationKind::View,
-        _ => return None,
+    let kind = if tokens.is(index, "TABLE") {
+        RelationKind::Table
+    } else if tokens.is(index, "VIEW") {
+        RelationKind::View
+    } else {
+        return None;
     };
     index += 1;
-    if word(index).as_deref() == Some("IF") {
+    if tokens.is(index, "IF") {
         index += 3; // IF NOT EXISTS
     }
-    let qualified = tokens.get(index + 1).map(|token| token.kind) == Some(TokenKind::Dot);
+    let qualified = tokens.kind(index + 1) == Some(TokenKind::Dot);
     let (namespace, table, after) = if qualified {
-        (name(index)?, name(index + 2)?, index + 3)
+        (tokens.name(index)?, tokens.name(index + 2)?, index + 3)
     } else if temporary {
-        ("temp".to_string(), name(index)?, index + 1)
+        ("temp".to_string(), tokens.name(index)?, index + 1)
     } else {
         (
             dialect.default_namespace().to_string(),
-            name(index)?,
+            tokens.name(index)?,
             index + 1,
         )
     };
     // `CREATE TABLE t (…)` defines its columns; `CREATE … t AS SELECT …` takes the query's.
-    let defines = kind == RelationKind::Table
-        && tokens.get(after).map(|token| token.kind) == Some(TokenKind::OpenParen);
+    let defines = kind == RelationKind::Table && tokens.kind(after) == Some(TokenKind::OpenParen);
     let columns = if defines {
-        defined_columns(statement, &tokens, after)
+        defined_columns(tokens, after)
     } else {
         query_columns(statement, dialect)
     };
@@ -161,37 +146,22 @@ fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
 
 /// The columns `CREATE TABLE t (…)` defines, its `(` at token `open`: each
 /// item's first name, but for table constraints.
-fn defined_columns(statement: &str, tokens: &[Token], open: usize) -> Vec<String> {
+fn defined_columns(tokens: Tokens, open: usize) -> Vec<String> {
     const CONSTRAINTS: &[&str] = &["PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"];
+    let close = tokens.matching(open).unwrap_or(tokens.len());
+    let in_list = tokens.depth(open) + 1;
     let mut columns = Vec::new();
-    let mut depth = 0usize;
     let mut item_start = true;
-    for token in &tokens[open..] {
-        let text = &statement[token.range.clone()];
-        match token.kind {
-            TokenKind::OpenParen => depth += 1,
-            TokenKind::CloseParen => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    break;
-                }
-            }
-            TokenKind::Comma if depth == 1 => {
-                item_start = true;
-                continue;
-            }
-            TokenKind::Word | TokenKind::QuotedIdentifier if depth == 1 && item_start => {
-                let constraint = token.kind == TokenKind::Word
-                    && CONSTRAINTS
-                        .iter()
-                        .any(|word| word.eq_ignore_ascii_case(text));
-                if !constraint {
-                    columns.push(crate::scope::unquote_if_quoted(text, token.kind));
-                }
-            }
-            _ => {}
+    for index in open + 1..close {
+        let at_top = tokens.depth(index) == in_list;
+        if at_top && tokens.kind(index) == Some(TokenKind::Comma) {
+            item_start = true;
+            continue;
         }
-        if depth >= 1 && token.kind != TokenKind::OpenParen {
+        if at_top && item_start && !tokens.is_any(index, CONSTRAINTS) {
+            columns.extend(tokens.name(index));
+        }
+        if tokens.kind(index) != Some(TokenKind::OpenParen) {
             item_start = false;
         }
     }

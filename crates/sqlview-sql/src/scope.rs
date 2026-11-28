@@ -8,6 +8,7 @@
 
 use std::ops::Range;
 
+use crate::tokens::{TokenList, Tokens};
 use crate::{Dialect, Token, TokenKind, tokenize};
 
 /// What the cursor sees.
@@ -122,11 +123,24 @@ pub enum Context {
 
 /// Works out the scope at byte `cursor` of `statement`.
 pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
-    let tokens = tokenize(statement, dialect);
-    let cursor = statement.floor_char_boundary(cursor);
-    let reader = Reader::new(statement, &tokens, dialect);
+    let lexed = tokenize(statement, dialect);
+    let tokens = TokenList::from_lexed(statement, &lexed);
+    analyze_lexed(statement, &lexed, tokens.all(), cursor, dialect)
+}
 
-    let (prefix, prefix_start, word_end) = word_being_typed(statement, &tokens, cursor);
+/// [`analyze`], for a statement already lexed: `lexed` as [`tokenize`] made
+/// it, and `tokens` its meaningful ones.
+pub(crate) fn analyze_lexed(
+    statement: &str,
+    lexed: &[Token],
+    tokens: Tokens,
+    cursor: usize,
+    dialect: Dialect,
+) -> Scope {
+    let cursor = statement.floor_char_boundary(cursor);
+    let reader = Reader::new(tokens, dialect);
+
+    let (prefix, prefix_start, word_end) = word_being_typed(statement, lexed, cursor);
     let ctes = reader.ctes();
     let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
@@ -147,17 +161,16 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
         .collect();
     let output_names = reader.output_names(&cursor_group);
     let recursive = reader.is_recursive();
-    let context = if inside_text_or_comment(statement, &tokens, cursor)
-        || ends_a_number(&tokens, cursor)
-        || (!prefix.is_empty() && ends_a_number(&tokens, prefix_start))
+    let context = if inside_text_or_comment(statement, lexed, cursor)
+        || ends_a_number(tokens, cursor)
+        || (!prefix.is_empty() && ends_a_number(tokens, prefix_start))
     {
         Context::Nothing
     } else {
         reader.context_at(prefix_start)
     };
-    let lowercase_keywords = tokens
-        .iter()
-        .map(|token| &statement[token.range.clone()])
+    let lowercase_keywords = (0..tokens.len())
+        .map(|index| tokens.text_of(index))
         .find(|word| crate::is_keyword(word, dialect))
         .is_some_and(|keyword| !keyword.chars().any(|c| c.is_ascii_uppercase()));
     Scope {
@@ -276,105 +289,52 @@ const CLAUSE_KEYWORDS: &[&str] = &[
     "FOR",
 ];
 
-/// Reads a statement's meaningful tokens (no whitespace or comments).
+/// Reads a statement's tokens for what's in scope.
 struct Reader<'a> {
     text: &'a str,
-    tokens: Vec<&'a Token>,
+    tokens: Tokens<'a>,
     /// For each token, the byte range of the innermost parenthesis group around it.
     groups: Vec<Range<usize>>,
     dialect: Dialect,
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &'a str, all_tokens: &'a [Token], dialect: Dialect) -> Self {
-        let tokens: Vec<&Token> = all_tokens
-            .iter()
-            .filter(|token| !token.is_trivia())
-            .collect();
-        let groups = parenthesis_groups(text, &tokens);
+    fn new(tokens: Tokens<'a>, dialect: Dialect) -> Self {
         Self {
-            text,
+            text: tokens.text(),
             tokens,
-            groups,
+            groups: parenthesis_groups(tokens),
             dialect,
         }
     }
 
-    fn word(&self, index: usize) -> Option<&'a str> {
-        let token = self.tokens.get(index)?;
-        matches!(token.kind, TokenKind::Word).then(|| &self.text[token.range.clone()])
-    }
-
-    fn is_word(&self, index: usize, keyword: &str) -> bool {
-        self.word(index)
-            .is_some_and(|word| word.eq_ignore_ascii_case(keyword))
-    }
-
-    fn kind(&self, index: usize) -> Option<TokenKind> {
-        self.tokens.get(index).map(|token| token.kind)
-    }
-
-    /// A name as SQL means it: unquoted words as written, quoted ones without quotes.
-    fn name(&self, index: usize) -> Option<String> {
-        let token = self.tokens.get(index)?;
-        let text = &self.text[token.range.clone()];
-        match token.kind {
-            TokenKind::Word => Some(text.to_string()),
-            TokenKind::QuotedIdentifier => Some(unquote(text)),
-            _ => None,
-        }
-    }
-
     fn is_clause_keyword(&self, index: usize) -> bool {
-        self.is_any_word(index, CLAUSE_KEYWORDS)
+        self.tokens.is_any(index, CLAUSE_KEYWORDS)
     }
 
-    fn is_any_word(&self, index: usize, keywords: &[&str]) -> bool {
-        self.word(index).is_some_and(|word| {
-            keywords
-                .iter()
-                .any(|keyword| keyword.eq_ignore_ascii_case(word))
-        })
-    }
-
-    /// The index of the `)` matching the `(` at `open`, or the last token.
-    /// Anything but a `(` at `open` matches itself.
+    /// The index of the `)` matching the `(` at `open`, or the last token
+    /// when it's never closed. Anything but a `(` at `open` matches itself.
     fn matching_paren(&self, open: usize) -> usize {
-        if self.kind(open) != Some(TokenKind::OpenParen) {
+        if self.tokens.kind(open) != Some(TokenKind::OpenParen) {
             return open;
         }
-        let mut depth = 0usize;
-        for (index, token) in self.tokens.iter().enumerate().skip(open) {
-            match token.kind {
-                TokenKind::OpenParen => depth += 1,
-                TokenKind::CloseParen => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return index;
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.tokens.len().saturating_sub(1)
+        self.tokens
+            .matching(open)
+            .unwrap_or(self.tokens.len().saturating_sub(1))
     }
 
-    /// The parenthesis group around byte `offset`.
     /// Every `UNION`, `INTERSECT` and `EXCEPT`: the group it joins queries in, and where.
     fn set_operations(&self) -> Vec<(Range<usize>, usize)> {
         (0..self.tokens.len())
-            .filter(|&index| self.is_any_word(index, &["UNION", "INTERSECT", "EXCEPT"]))
+            .filter(|&index| self.tokens.is_any(index, &["UNION", "INTERSECT", "EXCEPT"]))
             .map(|index| (self.groups[index].clone(), self.tokens[index].range.start))
             .collect()
     }
 
     /// Whether the statement's `WITH` is `WITH RECURSIVE`.
     fn is_recursive(&self) -> bool {
-        let mut index = 0;
-        while self.is_any_word(index, &["EXPLAIN", "ANALYZE", "VERBOSE"]) {
-            index += 1;
-        }
-        self.is_word(index, "WITH") && self.is_word(index + 1, "RECURSIVE")
+        let index = self.tokens.after_explain();
+        self.tokens.is(index, "WITH") && self.tokens.is(index + 1, "RECURSIVE")
     }
 
     /// The select list's output names of the query whose group is `group`.
@@ -392,63 +352,43 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    /// The parenthesis group around byte `offset`.
     fn group_containing(&self, offset: usize) -> Range<usize> {
-        let index = self
-            .tokens
-            .partition_point(|token| token.range.start < offset);
-        let mut depth = 0isize;
-        // Walk back to find the innermost unclosed `(` before the offset.
-        for previous in (0..index).rev() {
-            match self.tokens[previous].kind {
-                TokenKind::CloseParen => depth += 1,
-                TokenKind::OpenParen if depth == 0 => {
-                    let close = self.matching_paren(previous);
-                    let end =
-                        if self.tokens[close].kind == TokenKind::CloseParen && close > previous {
-                            self.tokens[close].range.start
-                        } else {
-                            self.text.len()
-                        };
-                    return self.tokens[previous].range.end..end;
-                }
-                TokenKind::OpenParen => depth -= 1,
-                _ => {}
-            }
+        let index = self.tokens.starting_before(offset);
+        match self.tokens.enclosing_open(index) {
+            Some(open) => self.inside_parens(open, self.matching_paren(open)),
+            None => 0..self.text.len(),
         }
-        0..self.text.len()
     }
 
     /// The CTEs of a leading `WITH` clause.
     fn ctes(&self) -> Vec<Cte> {
         let mut ctes = Vec::new();
         // `EXPLAIN [ANALYZE] [VERBOSE] WITH …` too.
-        let mut index = 0;
-        while self.is_any_word(index, &["EXPLAIN", "ANALYZE", "VERBOSE"]) {
-            index += 1;
-        }
-        if !self.is_word(index, "WITH") {
+        let mut index = self.tokens.after_explain();
+        if !self.tokens.is(index, "WITH") {
             return ctes;
         }
         index += 1;
-        if self.is_word(index, "RECURSIVE") {
+        if self.tokens.is(index, "RECURSIVE") {
             index += 1;
         }
-        while let Some(name) = self.name(index) {
+        while let Some(name) = self.tokens.name(index) {
             index += 1;
             let mut explicit_columns = None;
-            if self.kind(index) == Some(TokenKind::OpenParen) {
+            if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
                 let close = self.matching_paren(index);
-                explicit_columns = Some(self.names_between(index + 1, close));
+                explicit_columns = Some(self.tokens.names_in(index + 1..close));
                 index = close + 1;
             }
-            if !self.is_word(index, "AS") {
+            if !self.tokens.is(index, "AS") {
                 break;
             }
             index += 1;
-            while self.is_word(index, "NOT") || self.is_word(index, "MATERIALIZED") {
+            while self.tokens.is(index, "NOT") || self.tokens.is(index, "MATERIALIZED") {
                 index += 1;
             }
-            if self.kind(index) != Some(TokenKind::OpenParen) {
+            if self.tokens.kind(index) != Some(TokenKind::OpenParen) {
                 break;
             }
             let close = self.matching_paren(index);
@@ -464,17 +404,12 @@ impl<'a> Reader<'a> {
                 origins,
             });
             index = close + 1;
-            if self.kind(index) != Some(TokenKind::Comma) {
+            if self.tokens.kind(index) != Some(TokenKind::Comma) {
                 break;
             }
             index += 1;
         }
         ctes
-    }
-
-    /// Plain names in `start..end`, separated by commas: an explicit column list.
-    fn names_between(&self, start: usize, end: usize) -> Vec<String> {
-        (start..end).filter_map(|index| self.name(index)).collect()
     }
 
     /// The column names a `SELECT` between token indexes `start..end` produces.
@@ -495,35 +430,31 @@ impl<'a> Reader<'a> {
         let group = self.groups.get(start).cloned();
         let at_top = |index: usize| self.groups.get(index).cloned() == group;
         let Some(select) = (start..end)
-            .find(|&index| at_top(index) && self.is_word(index, "SELECT"))
+            .find(|&index| at_top(index) && self.tokens.is(index, "SELECT"))
             .or_else(|| {
-                (start..end).find(|&index| at_top(index) && self.is_word(index, "RETURNING"))
+                (start..end).find(|&index| at_top(index) && self.tokens.is(index, "RETURNING"))
             })
         else {
             return Vec::new();
         };
         let mut names = Vec::new();
         let mut item: Vec<usize> = Vec::new();
-        let mut depth = 0usize;
+        let level = self.tokens.depth(select);
         for index in select + 1..=end {
             let at_end = index == end;
-            let kind = self.kind(index);
             let ends_item = at_end
-                || (depth == 0 && (kind == Some(TokenKind::Comma) || self.is_word(index, "FROM")));
+                || (self.tokens.depth(index) == level
+                    && (self.tokens.kind(index) == Some(TokenKind::Comma)
+                        || self.tokens.is(index, "FROM")));
             if ends_item {
                 if let Some(name) = self.item_name(&item) {
                     names.push((name, self.item_origin(&item)));
                 }
                 item.clear();
-                if at_end || self.is_word(index, "FROM") {
+                if at_end || self.tokens.is(index, "FROM") {
                     break;
                 }
                 continue;
-            }
-            match kind {
-                Some(TokenKind::OpenParen) => depth += 1,
-                Some(TokenKind::CloseParen) => depth = depth.saturating_sub(1),
-                _ => {}
             }
             item.push(index);
         }
@@ -535,11 +466,11 @@ impl<'a> Reader<'a> {
     fn item_origin(&self, item: &[usize]) -> Option<String> {
         let names = |index: &usize| {
             matches!(
-                self.kind(*index),
+                self.tokens.kind(*index),
                 Some(TokenKind::Word | TokenKind::QuotedIdentifier)
             )
         };
-        let expression = match item.iter().position(|&index| self.is_word(index, "AS")) {
+        let expression = match item.iter().position(|&index| self.tokens.is(index, "AS")) {
             Some(as_at) => &item[..as_at],
             None if item.len() >= 2
                 && names(&item[item.len() - 1])
@@ -550,11 +481,13 @@ impl<'a> Reader<'a> {
             None => item,
         };
         match expression {
-            [name] if names(name) => self.name(*name),
+            [name] if names(name) => self.tokens.name(*name),
             [qualifier, dot, name]
-                if names(qualifier) && self.kind(*dot) == Some(TokenKind::Dot) && names(name) =>
+                if names(qualifier)
+                    && self.tokens.kind(*dot) == Some(TokenKind::Dot)
+                    && names(name) =>
             {
-                self.name(*name)
+                self.tokens.name(*name)
             }
             _ => None,
         }
@@ -564,16 +497,16 @@ impl<'a> Reader<'a> {
     fn item_name(&self, item: &[usize]) -> Option<String> {
         let (&last, rest) = item.split_last()?;
         let text = &self.text[self.tokens[last].range.clone()];
-        if self.kind(last) == Some(TokenKind::Operator) && text == "*" {
+        if self.tokens.kind(last) == Some(TokenKind::Operator) && text == "*" {
             // `*`, or `alias.*`.
             return Some(match rest {
-                [.., qualifier, dot] if self.kind(*dot) == Some(TokenKind::Dot) => {
-                    format!("{}.*", self.name(*qualifier)?)
+                [.., qualifier, dot] if self.tokens.kind(*dot) == Some(TokenKind::Dot) => {
+                    format!("{}.*", self.tokens.name(*qualifier)?)
                 }
                 _ => "*".to_string(),
             });
         }
-        if self.kind(last) == Some(TokenKind::CloseParen) && rest.len() >= 2 {
+        if self.tokens.kind(last) == Some(TokenKind::CloseParen) && rest.len() >= 2 {
             // An unaliased call is named after its function in Postgres
             // (`count(*)` → `count`); SQLite names it as written.
             if self.dialect == Dialect::Sqlite {
@@ -581,22 +514,22 @@ impl<'a> Reader<'a> {
                 return Some(self.text[first..self.tokens[last].range.end].to_string());
             }
             let open = (0..rest.len()).rev().find(|&position| {
-                self.kind(rest[position]) == Some(TokenKind::OpenParen)
+                self.tokens.kind(rest[position]) == Some(TokenKind::OpenParen)
                     && self.matching_paren(rest[position]) == last
             })?;
             return open
                 .checked_sub(1)
-                .and_then(|position| self.word(rest[position]))
+                .and_then(|position| self.tokens.word(rest[position]))
                 .map(str::to_lowercase);
         }
-        let name = self.name(last)?;
+        let name = self.tokens.name(last)?;
         // An unaliased expression like `a + b` has no useful name.
         let is_plain_reference = rest.is_empty()
-            || self.kind(*rest.last()?) == Some(TokenKind::Dot)
-            || self.is_word(*rest.last()?, "AS")
-            || self.kind(*rest.last()?) == Some(TokenKind::CloseParen)
+            || self.tokens.kind(*rest.last()?) == Some(TokenKind::Dot)
+            || self.tokens.is(*rest.last()?, "AS")
+            || self.tokens.kind(*rest.last()?) == Some(TokenKind::CloseParen)
             || matches!(
-                self.kind(*rest.last()?),
+                self.tokens.kind(*rest.last()?),
                 Some(
                     TokenKind::Word
                         | TokenKind::QuotedIdentifier
@@ -616,15 +549,15 @@ impl<'a> Reader<'a> {
         for index in 0..self.tokens.len() {
             let group = &self.groups[index];
             let starts_reference = if self.introduces_table(index) {
-                if self.is_word(index, "FROM") {
+                if self.tokens.is(index, "FROM") {
                     from_list_group = Some(group.clone());
                 }
                 true
-            } else if self.kind(index) == Some(TokenKind::Comma) {
+            } else if self.tokens.kind(index) == Some(TokenKind::Comma) {
                 from_list_group.as_ref() == Some(group)
             } else {
                 if from_list_group.as_ref() == Some(group)
-                    && self.is_any_word(index, ENDS_FROM_LIST)
+                    && self.tokens.is_any(index, ENDS_FROM_LIST)
                 {
                     from_list_group = None;
                 }
@@ -642,66 +575,62 @@ impl<'a> Reader<'a> {
     /// `UPDATE`, `INTO`, or `USING` in a `DELETE`. Not `IS DISTINCT FROM`,
     /// `ON CONFLICT DO UPDATE` or `FOR UPDATE`, which only look like it.
     fn introduces_table(&self, index: usize) -> bool {
-        let previous_is = |keyword| index > 0 && self.is_word(index - 1, keyword);
-        if self.is_word(index, "FROM") {
+        let previous_is = |keyword| self.tokens.preceded_by(index, keyword);
+        if self.tokens.is(index, "FROM") {
             // `IS [NOT] DISTINCT FROM`, but not `SELECT DISTINCT FROM t`.
             let is_distinct_from = previous_is("DISTINCT")
                 && index >= 2
-                && self.is_any_word(index - 2, &["IS", "NOT"]);
+                && self.tokens.is_any(index - 2, &["IS", "NOT"]);
             // Nor the `FROM` of `extract(year FROM …)`, `substring(… FROM …)`, …
             let in_a_call = self.opener_of(index).is_some_and(|opener| {
-                self.is_any_word(
+                self.tokens.is_any(
                     opener,
                     &["EXTRACT", "SUBSTRING", "TRIM", "OVERLAY", "POSITION"],
                 )
             });
             !is_distinct_from && !in_a_call
-        } else if self.is_word(index, "UPDATE") {
+        } else if self.tokens.is(index, "UPDATE") {
             // Not `DO UPDATE`, `FOR UPDATE`, or a trigger's event (`AFTER UPDATE OF …`).
             !previous_is("DO")
                 && !previous_is("FOR")
                 && !previous_is("BEFORE")
                 && !previous_is("AFTER")
                 && !previous_is("OF")
-                && !self.is_word(index + 1, "OF")
-                && !self.is_word(index + 1, "ON")
-        } else if self.is_word(index, "USING") {
-            self.is_word(0, "DELETE") && self.kind(index + 1) != Some(TokenKind::OpenParen)
-        } else if self.is_word(index, "ON") {
+                && !self.tokens.is(index + 1, "OF")
+                && !self.tokens.is(index + 1, "ON")
+        } else if self.tokens.is(index, "USING") {
+            self.tokens.is(0, "DELETE") && self.tokens.kind(index + 1) != Some(TokenKind::OpenParen)
+        } else if self.tokens.is(index, "ON") {
             self.names_indexed_table(index) || self.names_granted_table(index)
-        } else if self.is_word(index, "TABLE") {
+        } else if self.tokens.is(index, "TABLE") {
             previous_is("ALTER") || previous_is("LOCK")
-        } else if self.is_any_word(index, MAINTENANCE) {
+        } else if self.tokens.is_any(index, MAINTENANCE) {
             // `VACUUM [FULL] [ANALYZE] t`: the last of the leading words.
-            self.is_any_word(0, &["VACUUM", "ANALYZE"]) && !self.is_any_word(index + 1, MAINTENANCE)
+            self.tokens.is_any(0, &["VACUUM", "ANALYZE"])
+                && !self.tokens.is_any(index + 1, MAINTENANCE)
         } else {
-            self.is_any_word(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES", "COPY"])
+            self.tokens
+                .is_any(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES", "COPY"])
         }
     }
 
     /// The word just before the `(` whose group holds token `index`, if any.
     fn opener_of(&self, index: usize) -> Option<usize> {
-        // The group starts right after its `(`: find that token by position.
-        let group_start = self.groups.get(index)?.start;
-        let open = self
-            .tokens
-            .partition_point(|token| token.range.end <= group_start)
-            .checked_sub(1)?;
-        (self.kind(open) == Some(TokenKind::OpenParen)).then(|| open.checked_sub(1))?
+        self.tokens.enclosing_open(index)?.checked_sub(1)
     }
 
     /// Whether the `ON` at `index` names what a `GRANT` or `REVOKE` is about.
     fn names_granted_table(&self, index: usize) -> bool {
-        self.is_any_word(0, &["GRANT", "REVOKE"])
-            && !(0..index).any(|before| self.is_word(before, "ON"))
+        self.tokens.is_any(0, &["GRANT", "REVOKE"])
+            && !(0..index).any(|before| self.tokens.is(before, "ON"))
     }
 
     /// Whether the `ON` at `index` names the table of a `CREATE INDEX` or
     /// `CREATE TRIGGER`: the statement's first `ON`, not one in a trigger's body.
     fn names_indexed_table(&self, index: usize) -> bool {
-        self.is_word(0, "CREATE")
-            && (0..index).any(|before| self.is_any_word(before, &["INDEX", "TRIGGER"]))
-            && !(0..index).any(|before| self.is_word(before, "ON"))
+        self.tokens.is(0, "CREATE")
+            && (0..index).any(|before| self.tokens.is_any(before, &["INDEX", "TRIGGER"]))
+            && !(0..index).any(|before| self.tokens.is(before, "ON"))
     }
 
     /// The byte range between the `(` at `open` and the `)` at `close`.
@@ -717,13 +646,13 @@ impl<'a> Reader<'a> {
     /// The table reference starting at token `index`, if there is one.
     fn source_at(&self, mut index: usize) -> Option<Source> {
         let mut lateral = false;
-        while self.is_any_word(index, &["LATERAL", "ONLY", "TABLE"]) {
-            lateral |= self.is_word(index, "LATERAL");
+        while self.tokens.is_any(index, &["LATERAL", "ONLY", "TABLE"]) {
+            lateral |= self.tokens.is(index, "LATERAL");
             index += 1;
         }
         // SQLite's `UPDATE OR IGNORE t`.
-        if self.is_word(index, "OR")
-            && self.is_any_word(
+        if self.tokens.is(index, "OR")
+            && self.tokens.is_any(
                 index + 1,
                 &["REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK"],
             )
@@ -731,7 +660,7 @@ impl<'a> Reader<'a> {
             index += 2;
         }
         let position = self.tokens.get(index)?.range.start;
-        let (relation, after) = if self.kind(index) == Some(TokenKind::OpenParen) {
+        let (relation, after) = if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
             let close = self.matching_paren(index);
             let (columns, origins) = self.select_list_items(index + 1, close).into_iter().unzip();
             let body = self.inside_parens(index, close);
@@ -749,10 +678,10 @@ impl<'a> Reader<'a> {
             if self.is_clause_keyword(index) {
                 return None;
             }
-            let mut parts = vec![self.name(index)?];
+            let mut parts = vec![self.tokens.name(index)?];
             let mut next = index + 1;
-            while self.kind(next) == Some(TokenKind::Dot) {
-                match self.name(next + 1) {
+            while self.tokens.kind(next) == Some(TokenKind::Dot) {
+                match self.tokens.name(next + 1) {
                     Some(part) => parts.push(part),
                     None => break,
                 }
@@ -761,26 +690,28 @@ impl<'a> Reader<'a> {
             let name = parts.pop()?;
             let namespace = parts.pop();
             // A table function's arguments: `generate_series(1, 10) g`.
-            if self.kind(next) == Some(TokenKind::OpenParen) {
+            if self.tokens.kind(next) == Some(TokenKind::OpenParen) {
                 next = self.matching_paren(next) + 1;
             }
             (SourceRelation::Named { namespace, name }, next)
         };
-        let alias_index = if self.is_word(after, "AS") {
+        let alias_index = if self.tokens.is(after, "AS") {
             after + 1
         } else {
             after
         };
-        let alias = match self.kind(alias_index) {
-            Some(TokenKind::QuotedIdentifier) => self.name(alias_index),
-            Some(TokenKind::Word) if !self.is_clause_keyword(alias_index) => self.name(alias_index),
+        let alias = match self.tokens.kind(alias_index) {
+            Some(TokenKind::QuotedIdentifier) => self.tokens.name(alias_index),
+            Some(TokenKind::Word) if !self.is_clause_keyword(alias_index) => {
+                self.tokens.name(alias_index)
+            }
             _ => None,
         };
         // Columns renamed with the alias: `AS x (num, letter)`.
         let mut relation = relation;
-        if alias.is_some() && self.kind(alias_index + 1) == Some(TokenKind::OpenParen) {
+        if alias.is_some() && self.tokens.kind(alias_index + 1) == Some(TokenKind::OpenParen) {
             let close = self.matching_paren(alias_index + 1);
-            let columns = self.names_between(alias_index + 2, close);
+            let columns = self.tokens.names_in(alias_index + 2..close);
             let (body, lateral, origins) = match relation {
                 SourceRelation::Derived {
                     body,
@@ -807,87 +738,59 @@ impl<'a> Reader<'a> {
 
     /// What the cursor at byte `offset` (the start of the word being typed) is about to type.
     fn context_at(&self, offset: usize) -> Context {
-        let before = self
-            .tokens
-            .partition_point(|token| token.range.end <= offset);
+        let before = self.tokens.ending_by(offset);
         let Some(previous) = before.checked_sub(1) else {
             return Context::Statement;
         };
 
-        if self.kind(previous) == Some(TokenKind::Dot) {
-            return match previous.checked_sub(1).and_then(|index| self.name(index)) {
+        if self.tokens.kind(previous) == Some(TokenKind::Dot) {
+            return match previous
+                .checked_sub(1)
+                .and_then(|index| self.tokens.name(index))
+            {
                 Some(qualifier) => Context::Member { qualifier },
                 None => Context::Nothing,
             };
         }
-        if self.is_word(previous, "JOIN") {
+        if self.tokens.is(previous, "JOIN") {
             return Context::JoinedTable;
         }
-        if self.introduces_table(previous) || self.is_word(previous, "TABLE") {
+        if self.introduces_table(previous) || self.tokens.is(previous, "TABLE") {
             return Context::Table;
         }
-        if self.is_word(previous, "ON")
-            || (self.is_word(previous, "AND") && self.in_join_condition(previous))
+        if self.tokens.is(previous, "ON")
+            || (self.tokens.is(previous, "AND") && self.in_join_condition(previous))
         {
             return Context::JoinCondition;
         }
 
-        // Otherwise, look back through this parenthesis group for the clause we're in.
-        let mut depth = 0usize;
+        self.clause_context(previous)
+    }
+
+    /// What the clause the cursor is in takes, looking back through its
+    /// parenthesis group from token `previous`, the last before the cursor.
+    fn clause_context(&self, previous: usize) -> Context {
         let mut since_clause = 0usize;
-        for index in (0..=previous).rev() {
-            match self.kind(index) {
-                Some(TokenKind::CloseParen) => {
-                    depth += 1;
-                    continue;
-                }
-                Some(TokenKind::OpenParen) if depth == 0 => {
-                    let after_using = index > 0 && self.is_word(index - 1, "USING");
-                    return if after_using {
-                        Context::SharedColumns
-                    } else {
-                        Context::Column
-                    };
-                }
-                Some(TokenKind::OpenParen) => {
-                    depth -= 1;
-                    continue;
-                }
-                _ if depth > 0 => continue,
-                _ => {}
-            }
+        for index in self.tokens.same_level_before(previous + 1) {
             if self.introduces_table(index) {
                 // `FROM a, |` wants a table; `FROM orders o |` wants a keyword.
-                return if self.kind(previous) == Some(TokenKind::Comma) {
+                return if self.tokens.kind(previous) == Some(TokenKind::Comma) {
                     Context::Table
                 } else {
                     Context::AfterTable
                 };
             }
-            if self.is_word(index, "ON") {
-                return Context::Column;
-            }
-            if [
-                "SELECT",
-                "WHERE",
-                "AND",
-                "OR",
-                "BY",
-                "HAVING",
-                "SET",
-                "WHEN",
-                "THEN",
-                "ELSE",
-                "USING",
-                "RETURNING",
-                "NOT",
-            ]
-            .iter()
-            .any(|keyword| self.is_word(index, keyword))
-            {
+            if self.tokens.is_any(index, TAKE_COLUMNS) {
                 return Context::Column;
             }
             since_clause += 1;
+        }
+        if let Some(open) = self.tokens.enclosing_open(previous + 1) {
+            return if self.tokens.preceded_by(open, "USING") {
+                Context::SharedColumns
+            } else {
+                Context::Column
+            };
         }
         if since_clause == 0 {
             Context::Statement
@@ -895,68 +798,62 @@ impl<'a> Reader<'a> {
             Context::Column
         }
     }
-}
 
-impl Reader<'_> {
     /// Whether the token at `index` is part of a join's `ON` condition: the
     /// nearest clause keyword before it, at the same nesting, is `ON`.
     fn in_join_condition(&self, index: usize) -> bool {
-        let mut depth = 0usize;
-        for previous in (0..index).rev() {
-            match self.kind(previous) {
-                Some(TokenKind::CloseParen) => depth += 1,
-                Some(TokenKind::OpenParen) if depth == 0 => return false,
-                Some(TokenKind::OpenParen) => depth -= 1,
-                _ if depth > 0 => {}
-                _ if self.is_word(previous, "ON") => return true,
-                _ if self.is_any_word(
+        self.tokens
+            .same_level_before(index)
+            .find(|&previous| {
+                self.tokens.is_any(
                     previous,
-                    &["WHERE", "SELECT", "JOIN", "FROM", "HAVING", "SET"],
-                ) =>
-                {
-                    return false;
-                }
-                _ => {}
-            }
-        }
-        false
+                    &["ON", "WHERE", "SELECT", "JOIN", "FROM", "HAVING", "SET"],
+                )
+            })
+            .is_some_and(|clause| self.tokens.is(clause, "ON"))
     }
 }
 
+/// Keywords whose clause takes columns, read back from the cursor.
+const TAKE_COLUMNS: &[&str] = &[
+    "ON",
+    "SELECT",
+    "WHERE",
+    "AND",
+    "OR",
+    "BY",
+    "HAVING",
+    "SET",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "USING",
+    "RETURNING",
+    "NOT",
+];
+
 /// For each token, the byte range of the innermost parenthesis group around it.
 /// The whole statement is the outermost group.
-fn parenthesis_groups(text: &str, tokens: &[&Token]) -> Vec<Range<usize>> {
+fn parenthesis_groups(tokens: Tokens) -> Vec<Range<usize>> {
+    let whole_statement = 0..tokens.text().len();
+    let group_of = |open: Option<usize>| match open {
+        Some(open) => {
+            let end = tokens
+                .matching(open)
+                .map_or(whole_statement.end, |close| tokens[close].range.start);
+            tokens[open].range.end..end
+        }
+        None => whole_statement.clone(),
+    };
     let mut groups = Vec::with_capacity(tokens.len());
     let mut open: Vec<usize> = Vec::new();
-    // Group ranges need each `(`'s matching `)`, so find those first.
-    let mut close_of = vec![text.len(); tokens.len()];
-    for (index, token) in tokens.iter().enumerate() {
-        match token.kind {
-            TokenKind::OpenParen => open.push(index),
-            TokenKind::CloseParen => {
-                if let Some(opener) = open.pop() {
-                    close_of[opener] = token.range.start;
-                }
-            }
-            _ => {}
+    for index in 0..tokens.len() {
+        if tokens.kind(index) == Some(TokenKind::CloseParen) && tokens.matching(index).is_some() {
+            open.pop();
         }
-    }
-    let whole_statement = 0..text.len();
-    let mut stack: Vec<Range<usize>> = Vec::new();
-    stack.push(whole_statement);
-    for (index, token) in tokens.iter().enumerate() {
-        match token.kind {
-            TokenKind::OpenParen => {
-                groups.push(stack.last().expect("never empty").clone());
-                stack.push(token.range.end..close_of[index]);
-            }
-            TokenKind::CloseParen => {
-                if stack.len() > 1 {
-                    stack.pop();
-                }
-                groups.push(stack.last().expect("never empty").clone());
-            }
-            _ => groups.push(stack.last().expect("never empty").clone()),
+        groups.push(group_of(open.last().copied()));
+        if tokens.kind(index) == Some(TokenKind::OpenParen) {
+            open.push(index);
         }
     }
     groups
@@ -1002,10 +899,13 @@ fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usi
 
 /// Whether the cursor sits right after a number or a parameter (`$1`),
 /// where nothing should pop up.
-fn ends_a_number(tokens: &[Token], cursor: usize) -> bool {
-    tokens.iter().any(|token| {
-        matches!(token.kind, TokenKind::Number | TokenKind::Parameter) && token.range.end == cursor
-    })
+fn ends_a_number(tokens: Tokens, cursor: usize) -> bool {
+    (0..tokens.len())
+        .filter_map(|index| tokens.get(index))
+        .any(|token| {
+            matches!(token.kind, TokenKind::Number | TokenKind::Parameter)
+                && token.range.end == cursor
+        })
 }
 
 /// The words that can lead a `VACUUM` or `ANALYZE` before its table.
@@ -1088,15 +988,6 @@ pub(crate) fn unquote(text: &str) -> String {
         Some('"') => inner.replace("\"\"", "\""),
         Some('`') => inner.replace("``", "`"),
         _ => inner.to_string(),
-    }
-}
-
-/// A name as SQL means it: a quoted one without its quotes, a word as written.
-pub(crate) fn unquote_if_quoted(text: &str, kind: TokenKind) -> String {
-    if kind == TokenKind::QuotedIdentifier {
-        unquote(text)
-    } else {
-        text.to_string()
     }
 }
 

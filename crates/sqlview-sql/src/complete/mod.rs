@@ -23,6 +23,7 @@ use std::ops::Range;
 
 use crate::schema::{Relation, Schema};
 use crate::scope::{Context, Scope, analyze};
+use crate::tokens::TokenList;
 use crate::{Dialect, statement_at};
 use next::Next;
 use rank::rank;
@@ -153,7 +154,8 @@ fn statement_and_trigger(
     dialect: Dialect,
 ) -> (Range<usize>, Option<trigger::Trigger>) {
     let statement = statement_around(text, cursor, dialect);
-    match trigger::read(&text[statement.clone()], cursor - statement.start, dialect) {
+    let tokens = TokenList::new(&text[statement.clone()], dialect);
+    match trigger::read(tokens.all(), cursor - statement.start) {
         Some((trigger, Some(body))) => (
             statement.start + body.start..statement.start + body.end,
             Some(trigger),

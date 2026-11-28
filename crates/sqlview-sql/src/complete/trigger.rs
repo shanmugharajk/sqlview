@@ -6,7 +6,8 @@
 
 use std::ops::Range;
 
-use crate::{Dialect, Token, TokenKind, tokenize};
+use crate::TokenKind;
+use crate::tokens::Tokens;
 
 /// What a trigger's header says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,99 +20,88 @@ pub(super) struct Trigger {
     pub(super) has_old: bool,
 }
 
-/// For a `CREATE TRIGGER` statement: its header, and when `cursor` is in the
-/// body, the byte range of the body statement around it.
-pub(super) fn read(
-    statement: &str,
-    cursor: usize,
-    dialect: Dialect,
-) -> Option<(Trigger, Option<Range<usize>>)> {
-    let tokens: Vec<Token> = tokenize(statement, dialect)
-        .into_iter()
-        .filter(|token| !token.is_trivia())
+/// For a `CREATE TRIGGER` statement, given its `tokens`: its header, and when
+/// `cursor` is in the body, the byte range of the body statement around it.
+pub(super) fn read(tokens: Tokens, cursor: usize) -> Option<(Trigger, Option<Range<usize>>)> {
+    let trigger_at = trigger_keyword(tokens)?;
+    let on = (trigger_at..tokens.len()).find(|&at| tokens.is(at, "ON"))?;
+    let events: Vec<String> = (trigger_at..on)
+        .filter_map(|at| tokens.word(at))
+        .map(str::to_ascii_uppercase)
         .collect();
-    let word = |index: usize| {
-        tokens
-            .get(index)
-            .filter(|token| token.kind == TokenKind::Word)
-            .map(|token| statement[token.range.clone()].to_ascii_uppercase())
-    };
-    let name = |index: usize| {
-        let token = tokens.get(index)?;
-        let text = &statement[token.range.clone()];
-        match token.kind {
-            TokenKind::Word => Some(text.to_string()),
-            TokenKind::QuotedIdentifier => Some(crate::scope::unquote(text)),
-            _ => None,
-        }
-    };
-    let mut index = 1;
-    if word(0).as_deref() != Some("CREATE") {
-        return None;
-    }
-    if matches!(word(index).as_deref(), Some("TEMP" | "TEMPORARY")) {
-        index += 1;
-    }
-    if word(index).as_deref() != Some("TRIGGER") {
-        return None;
-    }
-    let on = (index..tokens.len()).find(|&at| word(at).as_deref() == Some("ON"))?;
-    let events: Vec<String> = (index..on).filter_map(word).collect();
     let has = |event: &str| events.iter().any(|word| word == event);
-    let table = if tokens.get(on + 2).map(|token| token.kind) == Some(TokenKind::Dot) {
-        (name(on + 1), name(on + 3)?)
-    } else {
-        (None, name(on + 1)?)
-    };
     let trigger = Trigger {
-        table,
+        table: table_after(tokens, on)?,
         has_new: has("INSERT") || has("UPDATE"),
         has_old: has("UPDATE") || has("DELETE"),
     };
-
-    let body_start = (on..tokens.len())
-        .find(|&at| word(at).as_deref() == Some("BEGIN"))
-        .map(|at| tokens[at].range.end);
-    let body = body_start.filter(|&start| cursor >= start).map(|start| {
-        let separators = tokens
-            .iter()
-            .filter(|token| token.kind == TokenKind::Semicolon);
-        let from = separators
-            .clone()
-            .filter(|token| token.range.end <= cursor && token.range.start >= start)
-            .map(|token| token.range.end)
-            .next_back()
-            .unwrap_or(start);
-        let to = separators
-            .map(|token| token.range.start)
-            .find(|&at| at >= cursor)
-            .or_else(|| {
-                tokens
-                    .iter()
-                    .rev()
-                    .find(|token| {
-                        token.kind == TokenKind::Word
-                            && statement[token.range.clone()].eq_ignore_ascii_case("END")
-                            && token.range.start >= cursor
-                    })
-                    .map(|token| token.range.start)
-            })
-            .unwrap_or(statement.len());
-        from..to
-    });
+    let body = (on..tokens.len())
+        .find(|&at| tokens.is(at, "BEGIN"))
+        .map(|at| tokens[at].range.end)
+        .filter(|&start| cursor >= start)
+        .map(|start| body_statement_around(tokens, start, cursor));
     Some((trigger, body))
+}
+
+/// Where `CREATE [TEMP] TRIGGER` has its `TRIGGER`, if the statement is one.
+fn trigger_keyword(tokens: Tokens) -> Option<usize> {
+    if !tokens.is(0, "CREATE") {
+        return None;
+    }
+    let at = if tokens.is_any(1, &["TEMP", "TEMPORARY"]) {
+        2
+    } else {
+        1
+    };
+    tokens.is(at, "TRIGGER").then_some(at)
+}
+
+/// The `[schema.]table` after the header's `ON` at `on`.
+fn table_after(tokens: Tokens, on: usize) -> Option<(Option<String>, String)> {
+    if tokens.kind(on + 2) == Some(TokenKind::Dot) {
+        Some((tokens.name(on + 1), tokens.name(on + 3)?))
+    } else {
+        Some((None, tokens.name(on + 1)?))
+    }
+}
+
+/// The body statement around `cursor`, in a body starting at byte `start`:
+/// from the `;` before it to the `;` after it, or to the body's `END`.
+fn body_statement_around(tokens: Tokens, start: usize, cursor: usize) -> Range<usize> {
+    let separators = (0..tokens.len())
+        .filter(|&at| tokens.kind(at) == Some(TokenKind::Semicolon))
+        .map(|at| &tokens[at].range);
+    let from = separators
+        .clone()
+        .filter(|range| range.end <= cursor && range.start >= start)
+        .map(|range| range.end)
+        .next_back()
+        .unwrap_or(start);
+    let to = separators
+        .map(|range| range.start)
+        .find(|&at| at >= cursor)
+        .or_else(|| {
+            (0..tokens.len())
+                .rev()
+                .find(|&at| tokens.is(at, "END") && tokens[at].range.start >= cursor)
+                .map(|at| tokens[at].range.start)
+        })
+        .unwrap_or(tokens.text().len());
+    from..to
 }
 
 #[cfg(test)]
 mod tests {
     use super::read;
     use crate::Dialect;
+    use crate::tokens::TokenList;
 
     #[test]
     fn reads_the_table_events_and_body_statement() {
         let sql = "CREATE TRIGGER t AFTER UPDATE ON main.Track BEGIN UPDATE a SET x = 1; DELETE FROM b WHERE y = 2; END";
         let cursor = sql.find("WHERE").unwrap();
-        let (trigger, body) = read(sql, cursor, Dialect::Sqlite).unwrap();
+        let tokens = TokenList::new(sql, Dialect::Sqlite);
+        let (trigger, body) = read(tokens.all(), cursor).unwrap();
         assert_eq!(trigger.table, (Some("main".into()), "Track".into()));
         assert!(trigger.has_new && trigger.has_old);
         assert_eq!(&sql[body.unwrap()], " DELETE FROM b WHERE y = 2");
@@ -120,7 +110,8 @@ mod tests {
     #[test]
     fn the_header_has_no_body_yet() {
         let sql = "CREATE TRIGGER t BEFORE INSERT ON Listener WHEN NEW.";
-        let (trigger, body) = read(sql, sql.len(), Dialect::Sqlite).unwrap();
+        let tokens = TokenList::new(sql, Dialect::Sqlite);
+        let (trigger, body) = read(tokens.all(), sql.len()).unwrap();
         assert!(trigger.has_new && !trigger.has_old);
         assert_eq!(body, None);
     }

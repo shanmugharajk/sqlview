@@ -15,33 +15,31 @@
 //! two columns don't qualify.
 
 use crate::schema::ColumnInfo;
-use crate::{Dialect, TokenKind, tokenize};
+use crate::tokens::{TokenList, Tokens};
+use crate::{Dialect, TokenKind};
 
 /// The values each `CHECK` in `sql` allows, as (column, values). `sql` is a
 /// whole `CREATE TABLE` or one constraint's definition; `columns` are the
 /// table's column names.
 pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(String, Vec<String>)> {
-    let tokens: Vec<crate::Token> = tokenize(sql, dialect)
-        .into_iter()
-        .filter(|token| !token.is_trivia())
-        .collect();
+    let list = TokenList::new(sql, dialect);
+    let tokens = list.all();
     let mut found = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        let is_check =
-            token.kind == TokenKind::Word && sql[token.range.clone()].eq_ignore_ascii_case("CHECK");
-        if !is_check || tokens.get(index + 1).map(|next| next.kind) != Some(TokenKind::OpenParen) {
+    for index in 0..tokens.len() {
+        if !tokens.is(index, "CHECK") || tokens.kind(index + 1) != Some(TokenKind::OpenParen) {
             continue;
         }
-        let condition = group_after(&tokens, index + 1);
-        if !lists_allowed_values(sql, &tokens[condition.clone()]) {
+        let open = index + 1;
+        let condition = open + 1..tokens.matching(open).unwrap_or(tokens.len());
+        if !lists_allowed_values(tokens, condition.clone()) {
             continue;
         }
         let mut named: Vec<&str> = Vec::new();
         let mut values = Vec::new();
-        for token in &tokens[condition] {
-            let text = &sql[token.range.clone()];
-            match token.kind {
-                TokenKind::Word | TokenKind::QuotedIdentifier => {
+        for at in condition {
+            let text = tokens.text_of(at);
+            match tokens.kind(at) {
+                Some(TokenKind::Word | TokenKind::QuotedIdentifier) => {
                     let name = text.trim_matches(['"', '`', '[', ']']);
                     if let Some(column) = columns
                         .iter()
@@ -51,7 +49,7 @@ pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(Str
                         named.push(column);
                     }
                 }
-                TokenKind::String => {
+                Some(TokenKind::String) => {
                     if let Some(value) = crate::scope::string_value(text)
                         && !values.contains(&value)
                     {
@@ -71,21 +69,19 @@ pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(Str
 /// Whether a condition can only mean "one of these values": built from
 /// `IN (…)`, `= ANY (ARRAY[…])`, `=` and `OR`. `NOT IN`, `<>`, `LIKE`, a
 /// range or a function call means something else.
-fn lists_allowed_values(sql: &str, condition: &[crate::Token]) -> bool {
+fn lists_allowed_values(tokens: Tokens, condition: std::ops::Range<usize>) -> bool {
     const ALLOWED_WORDS: &[&str] = &["IN", "OR", "ANY", "ARRAY"];
-    condition.iter().enumerate().all(|(index, token)| {
-        let text = &sql[token.range.clone()];
-        match token.kind {
-            TokenKind::Operator => matches!(text, "=" | "::"),
-            TokenKind::Word if crate::is_keyword(text, crate::Dialect::Postgres) => {
-                ALLOWED_WORDS
-                    .iter()
-                    .any(|word| word.eq_ignore_ascii_case(text))
-                    || is_type_after_cast(sql, condition, index)
+    let end = condition.end;
+    condition.into_iter().all(|index| {
+        let text = tokens.text_of(index);
+        match tokens.kind(index) {
+            Some(TokenKind::Operator) => matches!(text, "=" | "::"),
+            Some(TokenKind::Word) if crate::is_keyword(text, crate::Dialect::Postgres) => {
+                tokens.is_any(index, ALLOWED_WORDS) || is_type_after_cast(tokens, index)
             }
             // A name followed by `(` is a function call.
-            TokenKind::Word => {
-                condition.get(index + 1).map(|next| next.kind) != Some(TokenKind::OpenParen)
+            Some(TokenKind::Word) => {
+                index + 1 >= end || tokens.kind(index + 1) != Some(TokenKind::OpenParen)
             }
             _ => true,
         }
@@ -93,8 +89,8 @@ fn lists_allowed_values(sql: &str, condition: &[crate::Token]) -> bool {
 }
 
 /// Whether the word at `index` is the type in `'x'::text`.
-fn is_type_after_cast(sql: &str, condition: &[crate::Token], index: usize) -> bool {
-    index > 0 && &sql[condition[index - 1].range.clone()] == "::"
+fn is_type_after_cast(tokens: Tokens, index: usize) -> bool {
+    index > 0 && tokens.text_of(index - 1) == "::"
 }
 
 /// Records on `columns` the values each `CHECK` in `sql` allows, leaving
@@ -108,24 +104,6 @@ pub fn fill_allowed_values(columns: &mut [ColumnInfo], sql: &str, dialect: Diale
             column.values = values;
         }
     }
-}
-
-/// The token indexes inside the parentheses that open at `open`.
-fn group_after(tokens: &[crate::Token], open: usize) -> std::ops::Range<usize> {
-    let mut depth = 0usize;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        match token.kind {
-            TokenKind::OpenParen => depth += 1,
-            TokenKind::CloseParen => {
-                depth -= 1;
-                if depth == 0 {
-                    return open + 1..index;
-                }
-            }
-            _ => {}
-        }
-    }
-    open + 1..tokens.len()
 }
 
 #[cfg(test)]
