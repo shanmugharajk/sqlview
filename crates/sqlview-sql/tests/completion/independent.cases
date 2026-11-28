@@ -230,7 +230,6 @@ first: e.id = t.assignee_id
 has: e.id = t.reporter_id
 SELECT * FROM tasks t JOIN employees a ON a.id = t.assignee_id JOIN employees r ON |
 first: r.id = t.reporter_id
-gap: open, from the independent review
 SELECT * FROM projects p JOIN project_members pm ON pm.project_id = p.id JOIN employees e ON |
 first: e.id = pm.employee_id
 has: e.id = p.owner_id

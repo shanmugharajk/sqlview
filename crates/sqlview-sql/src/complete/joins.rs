@@ -128,6 +128,10 @@ impl<'a> Completer<'a> {
         else {
             return Vec::new();
         };
+        // A table with several keys to the newest one, one of them used
+        // already (`t.assignee_id`), most likely joins along another
+        // (`t.reporter_id`): those come first.
+        let mut siblings = Vec::new();
         let mut fresh = Vec::new();
         let mut reused = Vec::new();
         for source in earlier.iter().rev() {
@@ -136,6 +140,20 @@ impl<'a> Completer<'a> {
             else {
                 continue;
             };
+            let keys_to_newest: Vec<&ForeignKey> = relation
+                .foreign_keys
+                .iter()
+                .filter(|key| {
+                    key.referenced_namespace
+                        .eq_ignore_ascii_case(newest_namespace)
+                        && key
+                            .referenced_relation
+                            .eq_ignore_ascii_case(&newest_relation.name)
+                })
+                .collect();
+            let a_key_is_used = keys_to_newest
+                .iter()
+                .any(|key| self.mentions_all(name, key.columns.iter().map(String::as_str)));
             // `links_between` lists the newest table's own keys first; the
             // other way round reads better, so take them in reverse groups.
             let (mine, theirs): (Vec<Link>, Vec<Link>) = {
@@ -164,15 +182,26 @@ impl<'a> Completer<'a> {
                 };
                 let other_side_used = self.mentions_all(name, link.second_columns())
                     || self.mentions_all(newest_name, link.first_columns());
+                let sibling_key = a_key_is_used
+                    && keys_to_newest.len() > 1
+                    && keys_to_newest.iter().any(|key| {
+                        key.columns
+                            .iter()
+                            .map(String::as_str)
+                            .eq(link.second_columns())
+                    });
                 if other_side_used {
                     reused.push(suggestion);
+                } else if sibling_key {
+                    siblings.push(suggestion);
                 } else {
                     fresh.push(suggestion);
                 }
             }
         }
-        fresh.extend(reused);
-        fresh
+        siblings.extend(fresh);
+        siblings.extend(reused);
+        siblings
     }
 
     /// Right after `t.fk_column =`: the column the key points at, in the
