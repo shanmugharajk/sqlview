@@ -191,15 +191,19 @@ fn run_worker(
     };
     canceller.set_session(session.cancel_handle());
     let _ = connected.send(Ok(session.dialect()));
-    let mut was_in_transaction = false;
+    // A drop noticed while a transaction was open, not yet reported to the user.
+    let mut lost_transaction = false;
 
     for request in incoming.iter() {
-        // A connection that dropped while idle is only noticed when used. If
-        // we already know, reconnect before running anything.
+        // Mark the request running first, so a cancel during a reconnect still counts.
+        if let Request::Execute { id, .. } = &request {
+            canceller.set_running(Some(*id));
+        }
         if !session.is_connected() {
             match reconnect(&config, password.as_deref(), &canceller) {
                 Ok(fresh) => session = fresh,
                 Err(error) => {
+                    canceller.set_running(None);
                     answer_with_error(request, error);
                     continue;
                 }
@@ -207,36 +211,54 @@ fn run_worker(
         }
         match request {
             Request::Execute {
-                id,
                 sql,
                 result_byte_cap,
                 updates,
+                ..
             } => {
-                canceller.set_running(Some(id));
-                let mut outcome = execute(
-                    session.as_mut(),
-                    &sql,
-                    result_byte_cap,
-                    &updates,
-                    &canceller,
-                );
-                canceller.set_running(None);
+                let mut outcome = if std::mem::take(&mut lost_transaction) {
+                    // Never carry on as if the lost transaction were still open.
+                    Err(ExecutionError::Session(connection_lost(true)))
+                } else if canceller.is_cancelled() {
+                    Err(ExecutionError::Cancelled)
+                } else {
+                    execute(
+                        session.as_mut(),
+                        &sql,
+                        result_byte_cap,
+                        &updates,
+                        &canceller,
+                    )
+                };
                 if !session.is_connected() {
                     // This run found the connection gone. Say what was lost, and
                     // reconnect now so the next run works. Never retry the SQL:
                     // it may already have reached the server.
-                    outcome = Err(ExecutionError::Session(connection_lost(was_in_transaction)));
+                    outcome = Err(ExecutionError::Session(connection_lost(
+                        session.in_transaction(),
+                    )));
                     if let Ok(fresh) = reconnect(&config, password.as_deref(), &canceller) {
                         session = fresh;
                     }
                 }
+                canceller.set_running(None);
                 let _ = updates.send(ExecutionUpdate::Finished(outcome));
             }
             Request::LoadSchema { reply } => {
-                let _ = reply.send(session.load_schema());
+                let mut schema = session.load_schema();
+                if !session.is_connected() {
+                    lost_transaction = session.in_transaction();
+                    schema = reconnect(&config, password.as_deref(), &canceller).and_then(
+                        |mut fresh| {
+                            let reloaded = fresh.load_schema();
+                            session = fresh;
+                            reloaded
+                        },
+                    );
+                }
+                let _ = reply.send(schema);
             }
         }
-        was_in_transaction = session.in_transaction();
     }
 }
 
@@ -481,6 +503,37 @@ mod tests {
             error.message
         );
         after_reconnect.unwrap();
+    }
+
+    #[test]
+    fn a_drop_found_by_a_schema_reload_still_reports_the_lost_transaction() {
+        let Some((mut session, mut admin)) = two_dev_postgres_sessions() else {
+            return;
+        };
+        finish(&session.execute("BEGIN".into(), usize::MAX))
+            .1
+            .unwrap();
+        let pid = backend_pid(&mut session);
+        finish(&admin.execute(format!("SELECT pg_terminate_backend({pid})"), usize::MAX))
+            .1
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        // The reload notices the drop, reconnects, and still returns the schema.
+        session.load_schema().recv().unwrap().unwrap();
+        let Err(ExecutionError::Session(error)) =
+            finish(&session.execute("UPDATE x SET y = 1".into(), usize::MAX)).1
+        else {
+            panic!("the next run must report the rollback, not run on a new connection");
+        };
+        assert!(
+            error.message.contains("rolled it back"),
+            "{}",
+            error.message
+        );
+        finish(&session.execute("SELECT 1".into(), usize::MAX))
+            .1
+            .unwrap();
     }
 
     /// Two sessions on the dev Postgres: one to test, one to act on it from outside.
