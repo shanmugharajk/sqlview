@@ -24,9 +24,9 @@ use crate::connection::{Connection, State};
 pub struct Sidebar {
     /// Narrows the tree to names containing its text, in any case.
     filter: Entity<InputState>,
-    /// The groups (functions, indexes, …) showing their members, as
-    /// "connection key|namespace|group".
-    expanded_groups: HashSet<String>,
+    /// The groups the user opened or closed, as "connection key|namespace|
+    /// group": Tables and Views start open, the others closed.
+    toggled_groups: HashSet<String>,
     connections: Vec<Entity<Connection>>,
     /// The connections showing their tables, by key.
     expanded_connections: HashSet<String>,
@@ -84,7 +84,7 @@ impl Sidebar {
         .detach();
         Self {
             filter,
-            expanded_groups: HashSet::new(),
+            toggled_groups: HashSet::new(),
             connections: Vec::new(),
             expanded_connections: HashSet::new(),
             expanded_relations: HashSet::new(),
@@ -263,7 +263,14 @@ impl Render for Sidebar {
                     .px(px(12.))
                     .pt(px(12.))
                     .pb(px(2.))
-                    .child(Input::new(&self.filter).small()),
+                    // A soft fill, no border: the brightest line in the
+                    // sidebar shouldn't be a field you rarely use.
+                    .child(
+                        div()
+                            .rounded(theme.radius)
+                            .bg(theme.muted.opacity(0.6))
+                            .child(Input::new(&self.filter).small().appearance(false)),
+                    ),
             )
             .child(
                 div()
@@ -394,30 +401,39 @@ impl Sidebar {
                     heading.to_string()
                 }
             };
-            for (heading, kinds) in [
+            // Tables and Views: groups like the rest, but open to begin with.
+            for (label, kinds) in [
                 ("Tables", &[RelationKind::Table][..]),
                 (
                     "Views",
                     &[RelationKind::View, RelationKind::MaterializedView][..],
                 ),
             ] {
-                let mut relations = namespace
+                let relations: Vec<(usize, &Relation)> = namespace
                     .relations
                     .iter()
                     .enumerate()
                     .filter(|(_, relation)| {
                         kinds.contains(&relation.kind) && passes(&relation.name, &filter)
                     })
-                    .peekable();
-                if relations.peek().is_none() {
+                    .collect();
+                if relations.is_empty() {
                     continue;
                 }
-                elements.push(
-                    div()
-                        .pl(px(12.))
-                        .child(section_heading(heading_for(heading), cx))
-                        .into_any_element(),
-                );
+                let group_key = format!("{connection_key}|{}|{label}", namespace.name);
+                let id = format!("{connection_index}:{:?}:{label}", namespace.name);
+                let open = !filter.is_empty() || !self.toggled_groups.contains(&group_key);
+                elements.push(self.render_group_heading(
+                    &group_key,
+                    &id,
+                    heading_for(label),
+                    relations.len(),
+                    open,
+                    cx,
+                ));
+                if !open {
+                    continue;
+                }
                 for (relation_index, relation) in relations {
                     let expanded = self.expanded_relations.contains(&(
                         connection_key.to_string(),
@@ -457,7 +473,7 @@ impl Sidebar {
                 // place, like tables, so ids stay short and predictable.
                 let group_key = format!("{connection_key}|{}|{label}", namespace.name);
                 let id = format!("{connection_index}:{:?}:{label}", namespace.name);
-                let open = !filter.is_empty() || self.expanded_groups.contains(&group_key);
+                let open = !filter.is_empty() || self.toggled_groups.contains(&group_key);
                 elements.push(self.render_group_heading(
                     &group_key,
                     &id,
@@ -745,8 +761,8 @@ impl Sidebar {
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.expanded_groups.remove(&toggled) {
-                    this.expanded_groups.insert(toggled.clone());
+                if !this.toggled_groups.remove(&toggled) {
+                    this.toggled_groups.insert(toggled.clone());
                 }
                 cx.notify();
             }))
