@@ -83,7 +83,7 @@ Known costs to keep off the startup path:
 | Budget | Target | Measured by |
 |---|---|---|
 | App size | ≤ 50 MB | Size of the release `.app` bundle on disk |
-| Startup | First frame ≤ 20 ms after an empty AppKit window's | `main()` → first frame presented, median of 10 runs. The app and a minimal AppKit + Metal window run back to back, so the platform's own launch cost cancels out. Background: [how fast can a Mac window open](../experiments/2026-11-27-how-fast-can-a-mac-window-open.md). |
+| Startup | First frame ≤ 20 ms after an empty AppKit window's | `main()` → first frame presented, median of 10 runs. The app and a minimal AppKit + Metal window run back to back, so the platform's own launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). |
 | Connection ready → usable | ≤ 30 ms | From the driver reporting "connected" to the tab's schema, completion and Run button being live, traced in-process against a SQLite file |
 | Idle memory | measured in the first milestone, then fixed as a budget | Physical footprint (`footprint`) with the welcome screen open |
 

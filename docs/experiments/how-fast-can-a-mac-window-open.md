@@ -1,6 +1,6 @@
 # How fast can a Mac window open?
 
-*November 2026 · the first measurement behind sqlview's startup budget*
+*Date: 2026-11-27*
 
 We want sqlview to open about as fast as a Mac app can. Before promising a number, we needed to know what the number is made of. How much of opening a window is our code, how much is GPUI (the UI framework we build on), and how much is macOS itself?
 
