@@ -123,7 +123,7 @@ Known costs we keep off the startup path:
 
 | Budget | Target | How it's measured | Latest |
 |---|---|---|---|
-| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen, median of 20 runs. Both sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) run as app bundles, alternately, so the platform's launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | 6.8 ms over |
+| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen. Each round launches sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) back to back as app bundles, in alternating order; the budget is the median of the per-round differences, so machine load cancels out ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)). Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | **25 ms over: over budget** (restoring a tab: 34–40 ms) |
 | App size | ≤ 50 MB | The shipping `.app` bundle on disk | 21.0 MB |
 | Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open, median of 3 launches | 56 MB |
 | Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle, with the pointer outside it (hover redraws are real work), median of 3 launches: one launch swings with whatever else the machine is doing | 0.01 s |
