@@ -10,7 +10,7 @@ crates/
   sqlview-driver/     the driver abstraction: sessions, execution events, values, schema
   sqlview-sqlite/     the SQLite driver (rusqlite, bundled SQLite)
   sqlview-postgres/   the Postgres driver (tokio-postgres, TLS through macOS Security.framework)
-  sqlview-sql/        SQL language tools: lexer, statement splitting and classification; (planned) completion, formatting
+  sqlview-sql/        SQL language tools: lexer, statement splitting and classification, completion, formatting
   sqlview-store/      (planned) what we remember between launches: tabs, workspaces, recents, history, schema cache
 xtask/                developer tasks: `cargo xtask icon`, `cargo xtask bundle`
 assets/brand/         the icon and palette
@@ -91,7 +91,7 @@ Row editing works on a **table data view** (opening a table shows its rows), whe
 
 - **Highlighting** comes from the lexer. We skip tree-sitter SQL grammars; one was ~13 MB of parse tables.
 - **Statement kinds** (query, data change, schema change, transaction) come from leading keywords, including past `WITH`. The UI uses them to reload the sidebar only after DDL.
-- **Completion** builds the scope around the cursor: tables, aliases, CTEs and subqueries in the current statement. It suggests columns per alias and `JOIN … ON` conditions from foreign keys. Foreign keys for a whole schema load in one query, so join suggestions work on tables you haven't opened.
+- **Completion** builds the scope around the cursor: tables, aliases, CTEs and subqueries in the current statement, each query in its own scope. A small grammar (`complete/next`) says which words can come next; the scope says which tables and columns are visible. Suggestions come from the schema (columns, foreign keys, the values an enum or `CHECK` allows, the database's own functions), from tables the script itself creates, and from SQLite's catalog. Subqueries, CTEs and views carry the keys of the tables they read, so they join like tables. The schema loads in one round trip, so all of this works on tables you haven't opened. A case corpus, much of it written blind, measures it (`tests/completion/`).
 - **Formatting** runs behind our own `format(sql, dialect)` function. It starts on the `sqlformat` crate; if that falls short on Postgres specifics, we replace it without touching callers.
 
 ## Persistence

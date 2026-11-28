@@ -49,12 +49,27 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - ✅ Measured: 0.08 ms per keystroke on a typical script, 0.5 ms on 2,400 lines (`cargo run --release -p sqlview-sql --example lex_speed`)
 - ✅ Independent review of completion, and fixes ([review](../discussions/completion-review.md))
 
+## Completion, the flagship 🚧
+
+The feature sqlview has to win on, measured by blind reviewers ([how](../experiments/testing-completion-blind.md), [rulings](../discussions/completion-rulings.md)).
+
+- ✅ A published case corpus with a scorecard (`cargo test -p sqlview-sql --test corpus -- --nocapture`); known gaps stay in it, marked
+- ✅ Two blind rounds: Postgres 206 → 327 of 327, SQLite 199 → 336 of 337
+- ✅ What comes next: keywords after a finished clause, `CASE`, windows, `INSERT … ON CONFLICT`, DDL, `PRAGMA`, triggers
+- ✅ Each query in its own scope: subqueries, CTE bodies, both sides of a `UNION`, trigger body statements
+- ✅ Joins the way people write them, through subqueries, CTEs (recursive too) and views
+- ✅ Values an enum or `CHECK` allows, in every comparison and `VALUES` row
+- ✅ The database's own functions with their signatures; tables a script creates; SQLite's catalog
+- ⬜ A third blind round on ranking quality
+- ⬜ Keystroke-to-menu time measured in the running app
+
 ## Next · Design pass 🚧
 
 - A sleek dark theme and an equally good light one: palette, contrast, borders
 - Crisp type: a deliberate scale, weights and spacing
-- Toolbar: a green Run icon and a Format icon, hover shows the action and its hotkey
-- A resizable split between editor and results; a refined grid and sidebar
+- ✅ Toolbar: a green Run icon and a Format icon, hover shows the action and its hotkey
+- ✅ A resizable split between editor and results; denser grid rows; one surface for editor and gutter
+- A refined sidebar
 - Icons that read as a database tool
 - Checked side by side, in both themes, against the apps people call sleek
 

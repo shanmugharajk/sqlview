@@ -1,0 +1,33 @@
+# Completion rulings
+
+*Date: 2026-11-28*
+
+## Question
+
+Two blind reviewers wrote 664 completion cases ([how](../experiments/testing-completion-blind.md)). Some of their expectations were judgement calls, and some contradicted each other. Which behaviour does sqlview choose, and why?
+
+## Decisions
+
+| Situation | Ruling | Why |
+|---|---|---|
+| `ins|`, `del|`, `rep|` | `insert into`, `delete from`, `replace into` | The next word is certain; one accept writes both. |
+| Keyword case | The case being typed, or else the case the statement already uses (`WITH rec|` → `recursive`). | Matches what you're writing; no shouting into lowercase SQL. |
+| Functions | Labelled with parentheses: `count()` | Tells a function from a column at a glance. |
+| Columns in a subquery | Its own columns bare. Outer columns appear, qualified, only when the subquery is correlated: after `EXISTS` or `LATERAL`, or already naming an outer alias. | SQL resolves an unqualified name to the innermost query; an uncorrelated `IN (SELECT …)` rarely wants the outer table. |
+| `GROUP BY |` | The selected, non-aggregated columns first. | They're what `GROUP BY` needs. (Changed an earlier case of ours that expected schema order.) |
+| `ON CONFLICT (key) DO UPDATE SET |` | The key's columns last. | They rarely change. |
+| `x IN (SELECT |` | The column named like `x` first. | It's almost always the one being matched. |
+| After `t.a = NEW.|` | The column named like `a` first, but not in `SET a = NEW.|` | A comparison usually matches like names; an assignment doesn't. |
+| Values already in an `IN` list | Not offered again. | They can't be wanted twice. |
+| SQLite's unaliased expression columns | Named as written (`count(*)`); Postgres names them after the function (`count`). | That's what each database calls them. |
+| `rowid` | Offered once its name is being typed, not in every list. | Rarely wanted, and it would crowd every alias's columns. |
+| Right after a bare table, nothing typed | No menu. | You're about to type an alias, and a menu would take Enter. |
+| A space opens the menu | Only after words whose next word is all but certain (`FROM`, `JOIN`, `GROUP`, `LEFT`, `IS`, …) or where the best suggestion is an allowed value or a key's partner. | An open menu takes Enter; a newline must stay a newline. |
+| Inside a quoted name (`"Us|`) | Complete it. (Reverses our first review's ruling.) | Completing `"UserAccounts"` is what a good client does. |
+| A select list's menu | Columns first, but functions and names too; tests say `first:`, not `exactly:`. | You may want `count(` there as much as a column. |
+| Joins guessed from column names alone (no key declared) | Not offered. | A confident wrong join is worse than none. Declared keys, and keys inherited through views, CTEs and subqueries, are offered. |
+| A view in the corpus | Given the definition a real database would have. | Joins through a view follow its definition; the corpus format needed a way to say it. |
+
+## Open questions
+
+- When several suggestions are right, which ranks first is still mostly table order. A third blind round should test ranking quality on its own.
