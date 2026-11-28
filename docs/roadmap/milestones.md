@@ -38,16 +38,18 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - ✅ Reconnect after a dropped connection, saying so when a transaction was lost
 - ✅ Local Postgres for development: Docker Compose with a sample schema (`dev/`)
 - ✅ The connection-ready → usable budget, for SQLite and Postgres
-- ⬜ Independent code review of M2, and fixes
+- ✅ Independent code review of M2, and fixes ([review](../discussions/m2-code-review.md))
 
-## Next · Completion that understands joins (was M5) 🚧
+## Completion that understands joins (was M5) ✅
 
-- Tables, aliases, CTEs and subqueries in scope; columns per alias
-- `JOIN … ON` suggestions from foreign keys, both directions, composite keys
-- Dialect keywords and functions; nothing inside strings or comments
-- Fast enough to never be noticed: measured per keystroke on large scripts
+- ✅ Tables, aliases, CTEs and subqueries in scope; columns per alias, in table order
+- ✅ `JOIN …` suggests whole `table alias ON …` clauses from foreign keys, both directions; `ON` suggests the conditions; composite keys
+- ✅ Shared column names are offered qualified; fuzzy matching (`ordln` → `order_lines`); keywords follow your case
+- ✅ Nothing inside strings or comments
+- ✅ Measured: 0.08 ms per keystroke on a typical script, 0.5 ms on 2,400 lines (`cargo run --release -p sqlview-sql --example lex_speed`)
+- ⬜ Independent review of completion, and fixes
 
-## Then · Design pass ⬜
+## Next · Design pass 🚧
 
 - A sleek dark theme and an equally good light one: palette, contrast, borders
 - Crisp type: a deliberate scale, weights and spacing
