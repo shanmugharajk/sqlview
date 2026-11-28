@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use sqlview_sql::Dialect;
+
 /// Everything needed to open a session. Passwords are never part of it; they
 /// come from the Keychain when connecting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +18,13 @@ pub struct SqliteConfig {
 }
 
 impl ConnectionConfig {
+    /// The dialect sessions for this connection speak, known before connecting.
+    pub fn dialect(&self) -> Dialect {
+        match self {
+            ConnectionConfig::Sqlite(_) => Dialect::Sqlite,
+        }
+    }
+
     /// A short name for the connection, for tabs and titles.
     pub fn display_name(&self) -> String {
         match self {

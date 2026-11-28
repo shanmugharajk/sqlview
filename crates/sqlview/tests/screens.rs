@@ -1,63 +1,150 @@
 //! Renders sqlview's screens offscreen, in light and dark, to
 //! `target/screens/<screen>-<theme>.png`.
 //!
-//! It uses GPUI's real Metal renderer without showing a window, so it needs no
-//! screen-recording permission. Run it with:
+//! It drives the real views with GPUI's real Metal renderer, without showing a
+//! window, so it needs no screen-recording permission. Run it with:
 //!
 //! ```sh
 //! cargo test --release -p sqlview --test screens
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::assets::Assets;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
 use sqlview::main_window::MainWindow;
+use sqlview_driver::{Flow, Session, SqliteConfig};
 
 const WINDOW_SIZE: Size<Pixels> = size(px(1080.), px(720.));
+
+const SAMPLE_DATABASE: &str = "
+    CREATE TABLE customers (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, country TEXT, joined DATE
+    );
+    CREATE TABLE orders (
+        id INTEGER PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        total NUMERIC, status TEXT, placed_at DATETIME
+    );
+    CREATE VIEW recent_orders AS SELECT * FROM orders WHERE placed_at > '2026-06-01';
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 60)
+    INSERT INTO customers
+    SELECT i, 'Customer ' || i, 'customer' || i || '@example.com',
+           CASE i % 4 WHEN 0 THEN 'India' WHEN 1 THEN 'Germany' WHEN 2 THEN 'Brazil' ELSE NULL END,
+           date('2024-01-01', '+' || (i * 9) || ' days')
+    FROM n;
+";
 
 fn main() {
     let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screens");
     std::fs::create_dir_all(&output_dir).expect("create target/screens");
+    let database_dir = tempfile::tempdir().expect("temp dir");
+    let database = create_sample_database(database_dir.path());
 
-    for (mode, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        let path = output_dir.join(format!("welcome-{name}.png"));
-        render_main_window(mode)
-            .save(&path)
-            .expect("write screenshot");
-        println!("wrote {}", path.display());
+    for (mode, theme_name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let mut screen = Screen::open(mode);
+        screen.save(&output_dir.join(format!("welcome-{theme_name}.png")));
+
+        screen.open_database(&database);
+        screen.save(&output_dir.join(format!("opened-{theme_name}.png")));
+        screen.click("relation-main-customers");
+        screen.save(&output_dir.join(format!("table-{theme_name}.png")));
     }
+    println!("wrote screenshots to {}", output_dir.display());
 }
 
-fn render_main_window(mode: ThemeMode) -> image::RgbaImage {
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        sqlview::init(cx);
-        Theme::change(mode, None, cx);
-    });
-    let (window, _) = cx
-        .update(|cx| {
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
-                    size: WINDOW_SIZE,
-                })),
-                focus: false,
-                show: false,
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(MainWindow::new))
-        })
-        .expect("open an offscreen window");
-    cx.update_window(window, |_, window, cx| window.render_frame(cx))
-        .expect("render the window");
-    cx.capture_screenshot(window)
-        .expect("Metal offscreen rendering")
+fn create_sample_database(dir: &Path) -> PathBuf {
+    let path = dir.join("shop.db");
+    std::fs::File::create(&path).expect("create sample database");
+    let mut session = sqlview_sqlite::open(&SqliteConfig {
+        path: path.clone(),
+        read_only: false,
+    })
+    .expect("open sample database");
+    session
+        .execute(SAMPLE_DATABASE, &mut |_| Flow::Continue)
+        .expect("fill sample database");
+    path
+}
+
+/// An offscreen sqlview window.
+struct Screen {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    main: Entity<MainWindow>,
+}
+
+impl Screen {
+    fn open(mode: ThemeMode) -> Self {
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        // Sessions run on real worker threads; let the executor wait for them.
+        cx.allow_parking();
+        cx.update(|cx| {
+            sqlview::init(cx);
+            Theme::change(mode, None, cx);
+        });
+        let (window, main) = cx
+            .update(|cx| {
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: WINDOW_SIZE,
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                };
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(MainWindow::new))
+            })
+            .expect("open an offscreen window");
+        let mut screen = Self { cx, window, main };
+        screen.settle();
+        screen
+    }
+
+    fn open_database(&mut self, path: &Path) {
+        let main = self.main.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                main.update(cx, |main, cx| {
+                    main.open_sqlite(path.to_path_buf(), window, cx)
+                });
+            })
+            .expect("open the database");
+        self.settle();
+    }
+
+    fn click(&mut self, id: &'static str) {
+        self.cx
+            .update_window(self.window, |_, window, cx| window.click(id, cx))
+            .expect("click");
+        self.settle();
+    }
+
+    /// Lets background work (the session's worker thread) finish and the UI catch up.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.cx.run_until_parked();
+            self.cx
+                .update_window(self.window, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn save(&mut self, path: &Path) {
+        self.cx
+            .capture_screenshot(self.window)
+            .expect("Metal offscreen rendering")
+            .save(path)
+            .expect("write screenshot");
+    }
 }

@@ -1,8 +1,14 @@
-//! The main window and what it shows.
+//! The main window and what it shows: the welcome screen, or an open database.
+
+use std::path::PathBuf;
 
 use gpui_kit::component::theme::ActiveTheme;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use sqlview_driver::{ConnectionConfig, SqliteConfig};
 
+use crate::actions::OpenSqliteFile;
+use crate::database_view::DatabaseView;
 use crate::welcome::Welcome;
 use crate::{startup_trace, theme};
 
@@ -10,14 +16,63 @@ use crate::{startup_trace, theme};
 const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
 
 pub struct MainWindow {
-    welcome: Entity<Welcome>,
+    screen: Screen,
+}
+
+enum Screen {
+    Welcome(Entity<Welcome>),
+    Database(Entity<DatabaseView>),
 }
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            welcome: cx.new(|_| Welcome),
+            screen: Screen::Welcome(cx.new(|_| Welcome)),
         }
+    }
+
+    /// ⌘O: asks for a SQLite file, then opens it.
+    fn open_sqlite_file(
+        &mut self,
+        _: &OpenSqliteFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = this.update_in(cx, |this, window, cx| this.open_sqlite(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn open_dropped_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = paths.paths().first() {
+            self.open_sqlite(path.clone(), window, cx);
+        }
+    }
+
+    pub fn open_sqlite(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let config = ConnectionConfig::Sqlite(SqliteConfig {
+            path,
+            read_only: false,
+        });
+        self.screen = Screen::Database(cx.new(|cx| DatabaseView::new(config, window, cx)));
+        cx.notify();
     }
 }
 
@@ -52,11 +107,19 @@ pub fn open(cx: &mut App) {
 
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let drop_highlight = theme.drop_target;
         div()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .font_family(cx.theme().font_family.clone())
-            .child(self.welcome.clone())
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .on_action(cx.listener(Self::open_sqlite_file))
+            .on_drop(cx.listener(Self::open_dropped_paths))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_highlight))
+            .map(|root| match &self.screen {
+                Screen::Welcome(welcome) => root.child(welcome.clone()),
+                Screen::Database(database) => root.child(database.clone()),
+            })
     }
 }

@@ -1,9 +1,13 @@
 //! sqlview: a fast, native macOS client for SQLite and Postgres.
 
 pub mod actions;
+pub mod database_view;
 pub mod drivers;
 pub mod main_window;
+pub mod result_set;
+pub mod results_table;
 pub mod session_worker;
+pub mod sql_highlighter;
 pub mod startup_trace;
 pub mod theme;
 pub mod welcome;

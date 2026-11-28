@@ -9,6 +9,10 @@ actions!(
         OpenSqliteFile,
         /// Open the dialog for a new Postgres connection.
         ConnectToPostgres,
+        /// Run the selection, or the statement under the cursor.
+        RunQuery,
+        /// Stop the running query.
+        CancelQuery,
         /// Quit sqlview.
         Quit,
     ]
@@ -19,6 +23,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenSqliteFile, None),
         KeyBinding::new("cmd-n", ConnectToPostgres, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView")),
+        // The editor binds ⌘↩ itself; ours is registered later, so it wins in the editor too.
+        KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView > Input")),
+        KeyBinding::new("cmd-.", CancelQuery, Some("DatabaseView")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
