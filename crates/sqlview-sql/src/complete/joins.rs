@@ -124,7 +124,54 @@ impl<'a> Completer<'a> {
         }
         recursive.extend(fresh);
         recursive.extend(reused);
+        // An alias the query already uses but hasn't defined says which table
+        // is coming: `SELECT c.body FROM issues i JOIN |` → `comments c`.
+        let awaited = self.awaited_aliases();
+        recursive.sort_by_key(|suggestion| {
+            let alias = suggestion.label.split(' ').nth(1).unwrap_or_default();
+            !awaited
+                .iter()
+                .any(|awaited| awaited.eq_ignore_ascii_case(alias))
+        });
         recursive
+    }
+
+    /// Qualifiers the statement uses (`c.body`) that no table in it defines.
+    fn awaited_aliases(&self) -> Vec<String> {
+        let defined: Vec<&str> = self
+            .scope
+            .all_sources
+            .iter()
+            .filter_map(|source| source.reference_name())
+            .collect();
+        let mut awaited: Vec<String> = Vec::new();
+        let text = self.statement;
+        for (at, _) in text.match_indices('.') {
+            let qualifier: String = text[..at]
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let is_schema = self
+                .schema
+                .namespaces
+                .iter()
+                .any(|namespace| namespace.name.eq_ignore_ascii_case(&qualifier));
+            if !qualifier.is_empty()
+                && !qualifier.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && !is_schema
+                && !defined
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&qualifier))
+                && !awaited.contains(&qualifier)
+            {
+                awaited.push(qualifier);
+            }
+        }
+        awaited
     }
 
     /// The tables `relation` joins to along a foreign key, as (namespace,
@@ -265,6 +312,18 @@ impl<'a> Completer<'a> {
         }
         siblings.extend(fresh);
         siblings.extend(reused);
+        // The alias can name the key: `JOIN users assignee ON |` → `assignee_id`,
+        // `JOIN users a ON |` → `assignee_id` too, `inviter` → `invited_by`.
+        let alias = newest_name.to_ascii_lowercase();
+        siblings.sort_by_key(|suggestion| {
+            !suggestion
+                .label
+                .split([' ', '=', '.'])
+                .filter(|part| {
+                    !part.is_empty() && *part != "id" && !part.eq_ignore_ascii_case(&alias)
+                })
+                .any(|column| names_a_key(&alias, &column.to_ascii_lowercase()))
+        });
         siblings
     }
 
@@ -502,6 +561,18 @@ impl<'a> Completer<'a> {
             .iter()
             .filter(move |source| source.position < typing_at)
     }
+}
+
+/// Whether an alias points at a key column: the column starts with the whole
+/// alias (`a`, `assignee`), or they share a stem of four letters or more
+/// (`inviter`, `invited_by`).
+fn names_a_key(alias: &str, column: &str) -> bool {
+    let shared = alias
+        .chars()
+        .zip(column.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    shared == alias.len() || shared >= 4
 }
 
 /// How two tables join along one foreign key: pairs of (column in the first

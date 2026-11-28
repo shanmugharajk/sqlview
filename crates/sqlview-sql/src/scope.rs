@@ -637,7 +637,14 @@ impl<'a> Reader<'a> {
             let is_distinct_from = previous_is("DISTINCT")
                 && index >= 2
                 && self.is_any_word(index - 2, &["IS", "NOT"]);
-            !is_distinct_from
+            // Nor the `FROM` of `extract(year FROM …)`, `substring(… FROM …)`, …
+            let in_a_call = self.opener_of(index).is_some_and(|opener| {
+                self.is_any_word(
+                    opener,
+                    &["EXTRACT", "SUBSTRING", "TRIM", "OVERLAY", "POSITION"],
+                )
+            });
+            !is_distinct_from && !in_a_call
         } else if self.is_word(index, "UPDATE") {
             // Not `DO UPDATE`, `FOR UPDATE`, or a trigger's event (`AFTER UPDATE OF …`).
             !previous_is("DO")
@@ -659,6 +666,17 @@ impl<'a> Reader<'a> {
         } else {
             self.is_any_word(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES", "COPY"])
         }
+    }
+
+    /// The word just before the `(` whose group holds token `index`, if any.
+    fn opener_of(&self, index: usize) -> Option<usize> {
+        // The group starts right after its `(`: find that token by position.
+        let group_start = self.groups.get(index)?.start;
+        let open = self
+            .tokens
+            .partition_point(|token| token.range.end <= group_start)
+            .checked_sub(1)?;
+        (self.kind(open) == Some(TokenKind::OpenParen)).then(|| open.checked_sub(1))?
     }
 
     /// Whether the `ON` at `index` names what a `GRANT` or `REVOKE` is about.

@@ -184,34 +184,25 @@ top: organizations o ON o.id = i.organization_id
 SELECT i.title, u.name FROM issues i JOIN |
 top: users u ON u.id = i.assignee_id
 top: users u ON u.id = i.reporter_id
-gap: open, from the ranking review
 SELECT i.title, c.body FROM issues i JOIN |
 first: comments c ON c.issue_id = i.id
-gap: open, from the ranking review
 SELECT c.body, u.name FROM comments c JOIN |
 first: users u ON u.id = c.author_id
-gap: open, from the ranking review
 SELECT i.title, m.name FROM issues i JOIN |
 first: milestones m ON m.id = i.milestone_id
-gap: open, from the ranking review
 SELECT o.name, s.status FROM organizations o JOIN |
 first: billing.subscriptions s ON s.organization_id = o.id
-gap: open, from the ranking review
 SELECT o.name, p.name FROM organizations o JOIN |
 first: projects p ON p.organization_id = o.id
-gap: open, from the ranking review
 SELECT p.name, count(i.id) FROM projects p LEFT JOIN |
 first: issues i ON i.project_id = p.id
-gap: open, from the ranking review
 # The alias is used after the cursor.
 SELECT * FROM issues i JOIN | WHERE m.due_date < now()
 first: milestones m ON m.id = i.milestone_id
-gap: open, from the ranking review
 SELECT o.name, count(*) FROM projects p JOIN | GROUP BY o.name
 first: organizations o ON o.id = p.organization_id
 SELECT * FROM issues i JOIN | ORDER BY c.created_at DESC
 first: comments c ON c.issue_id = i.id
-gap: open, from the ranking review
 
 == Join conditions: the alias names the key
 # Two keys reach users; the alias says which one.
@@ -219,15 +210,12 @@ SELECT * FROM issues i JOIN users reporter ON |
 first: reporter.id = i.reporter_id
 SELECT * FROM issues i JOIN users assignee ON |
 first: assignee.id = i.assignee_id
-gap: open, from the ranking review
 SELECT * FROM issues i JOIN users r ON |
 first: r.id = i.reporter_id
 SELECT * FROM issues i JOIN users a ON |
 first: a.id = i.assignee_id
-gap: open, from the ranking review
 SELECT * FROM memberships m JOIN users inviter ON |
 first: inviter.id = m.invited_by
-gap: open, from the ranking review
 SELECT * FROM projects p JOIN users lead ON |
 first: lead.id = p.lead_id
 SELECT * FROM organizations o JOIN users owner ON |
@@ -391,7 +379,6 @@ SELECT date_trunc('day', |) FROM comments
 first: created_at
 SELECT extract(year FROM |) FROM comments
 first: created_at
-gap: open, from the ranking review
 SELECT age(|) FROM users
 first: last_login_at
 SELECT lower(|) FROM users
