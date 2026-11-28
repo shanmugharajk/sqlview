@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use sqlview_sql::StatementKind;
+
 use crate::RowBatch;
 
 /// A column of a result set.
@@ -49,8 +51,10 @@ pub enum ExecutionEvent {
 }
 
 /// How a statement finished.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementSummary {
+    /// What kind of statement it was, so the UI knows whether to reload the schema.
+    pub kind: StatementKind,
     /// Rows inserted, updated or deleted, when the statement changed data.
     pub rows_affected: Option<u64>,
     /// Whether the result was cut off because the caller asked to stop.

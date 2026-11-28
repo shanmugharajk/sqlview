@@ -8,7 +8,8 @@
 
 use futures_util::{StreamExt, pin_mut};
 use sqlview_driver::{
-    Column, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementSummary, TypeKind,
+    Column, Dialect, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementKind,
+    StatementSummary, TypeKind,
 };
 use tokio_postgres::error::{ErrorPosition, SqlState};
 use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow, Statement};
@@ -31,6 +32,7 @@ pub async fn run_statement(
     cancel: impl Fn(),
 ) -> Result<(), ExecutionError> {
     let range = offset..offset + statement.len();
+    let kind = StatementKind::of(statement, Dialect::Postgres);
     let (prepared, running) = futures_util::join!(
         client.prepare(statement),
         client.simple_query_raw(statement)
@@ -71,7 +73,7 @@ pub async fn run_statement(
             }
             SimpleQueryMessage::Row(_) => {} // Rows still in flight after we asked to stop.
             SimpleQueryMessage::CommandComplete(count) => {
-                rows_affected = changes_data(statement).then_some(count);
+                rows_affected = (kind == StatementKind::DataChange).then_some(count);
             }
             _ => {}
         }
@@ -83,14 +85,18 @@ pub async fn run_statement(
     {
         on_event(ExecutionEvent::Rows(result.take()));
     }
-    on_event(ExecutionEvent::StatementDone {
+    let flow = on_event(ExecutionEvent::StatementDone {
         statement: range,
         summary: StatementSummary {
+            kind,
             rows_affected,
             stopped_early,
         },
     });
-    Ok(())
+    match flow {
+        Flow::Continue => Ok(()),
+        Flow::Stop => Err(ExecutionError::Cancelled),
+    }
 }
 
 /// A result's rows being collected into batches.
@@ -167,17 +173,6 @@ fn cell_kind_for(column: &Column) -> CellKind {
         TypeKind::Text => CellKind::Text,
         _ => CellKind::Other,
     }
-}
-
-/// Whether the statement changes rows, so its row count means "rows changed".
-fn changes_data(statement: &str) -> bool {
-    let first_word = statement
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .find(|word| !word.is_empty())
-        .unwrap_or_default();
-    ["INSERT", "UPDATE", "DELETE", "MERGE", "COPY"]
-        .iter()
-        .any(|keyword| keyword.eq_ignore_ascii_case(first_word))
 }
 
 fn is_cancelled(error: &tokio_postgres::Error) -> bool {

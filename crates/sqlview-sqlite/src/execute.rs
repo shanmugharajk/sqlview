@@ -5,7 +5,7 @@ use std::ops::Range;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, Row, Statement};
 use sqlview_driver::{Column, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementSummary};
-use sqlview_sql::{Dialect, split_statements};
+use sqlview_sql::{Dialect, StatementKind, split_statements};
 
 use crate::types::type_kind;
 
@@ -45,15 +45,21 @@ fn run_statement(
     }
     let stopped_early = stream_rows(&mut statement, on_event).map_err(to_error)?;
 
-    let rows_affected = changes_data(&sql[range.clone()]).then(|| connection.changes());
-    on_event(ExecutionEvent::StatementDone {
+    // SQLite's change counter isn't reset by other statements, so only read it after a data change.
+    let kind = StatementKind::of(&sql[range.clone()], Dialect::Sqlite);
+    let rows_affected = (kind == StatementKind::DataChange).then(|| connection.changes());
+    let flow = on_event(ExecutionEvent::StatementDone {
         statement: range,
         summary: StatementSummary {
+            kind,
             rows_affected,
             stopped_early,
         },
     });
-    Ok(())
+    match flow {
+        Flow::Continue => Ok(()),
+        Flow::Stop => Err(ExecutionError::Cancelled),
+    }
 }
 
 /// Steps through the statement, sending rows in batches. Returns whether the
@@ -112,18 +118,6 @@ fn columns_of(statement: &Statement<'_>) -> Vec<Column> {
             }
         })
         .collect()
-}
-
-/// Whether the statement inserts, updates or deletes rows, so its row count
-/// means something. SQLite's change counter isn't reset by other statements.
-fn changes_data(statement: &str) -> bool {
-    let first_word = statement
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .find(|word| !word.is_empty())
-        .unwrap_or_default();
-    ["INSERT", "UPDATE", "DELETE", "REPLACE"]
-        .iter()
-        .any(|keyword| keyword.eq_ignore_ascii_case(first_word))
 }
 
 /// Turns a rusqlite error into one the UI can show, with the error's position

@@ -132,10 +132,10 @@ pub async fn load(client: &Client) -> Result<Schema, tokio_postgres::Error> {
     })
 }
 
-fn relation_mut<'a>(
-    namespaces: &'a mut BTreeMap<String, BTreeMap<String, Relation>>,
+fn relation_mut(
+    namespaces: &mut BTreeMap<String, BTreeMap<String, Relation>>,
     namespace: String,
     name: String,
-) -> Option<&'a mut Relation> {
+) -> Option<&mut Relation> {
     namespaces.get_mut(&namespace)?.get_mut(&name)
 }

@@ -28,7 +28,9 @@ pub enum ExecutionError {
     /// The database rejected a statement.
     Statement {
         message: String,
-        /// Byte offset in the submitted SQL where the database located the problem, if it said.
+        /// Byte offset in the submitted SQL where the database located the problem,
+        /// if it said. Drivers convert the database's own counting (Postgres
+        /// counts characters from 1) into this.
         position: Option<usize>,
     },
     /// The user cancelled.

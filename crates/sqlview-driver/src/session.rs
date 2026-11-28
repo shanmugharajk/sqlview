@@ -12,8 +12,9 @@ pub trait Session: Send {
     /// Runs every statement in `sql` in order, reporting each event to
     /// `on_event`. Stops at the first failing statement.
     ///
-    /// `on_event` answers [`Flow::Stop`] to cut a result short; the statement
-    /// is closed and the session moves on to the next one.
+    /// `on_event` answers [`Flow::Stop`] to a batch of rows to cut that result
+    /// short; the statement is closed and the session moves on. Answering
+    /// `Stop` to `StatementDone` ends the whole script there, as cancelled.
     fn execute(
         &mut self,
         sql: &str,
