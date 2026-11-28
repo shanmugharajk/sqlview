@@ -317,17 +317,23 @@ impl DatabaseView {
         let Some((sql, start)) = self.sql_to_run(cx) else {
             return;
         };
-        // ⌘↩ again on the same SQL is the confirmation.
-        let confirmed = self
-            .unconfirmed
-            .take()
-            .is_some_and(|unconfirmed| unconfirmed.sql == sql);
+        // ⌘↩ again on the same SQL is the confirmation, once there's been
+        // time to read the warning: a double-tap or a held key isn't a decision.
+        if let Some(unconfirmed) = &self.unconfirmed
+            && unconfirmed.sql == sql
+        {
+            if unconfirmed.shown_at.elapsed() >= READ_BEFORE_CONFIRMING {
+                self.start_run(sql, Some(start), cx);
+            }
+            return;
+        }
         let dangers = self.dangers_in(&sql);
-        if !confirmed && !dangers.is_empty() && !self.read_only {
+        if !dangers.is_empty() && !self.read_only {
             self.unconfirmed = Some(UnconfirmedRun {
                 sql,
                 start,
                 dangers,
+                shown_at: Instant::now(),
             });
             cx.notify();
             return;
@@ -417,6 +423,8 @@ impl DatabaseView {
         }
         self.export_note = None;
         self.history = None;
+        // Whatever was waiting for confirmation is moot: something else runs.
+        self.unconfirmed = None;
         let execution = self.session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
         self.run = RunState::Running(Run {
@@ -1128,7 +1136,11 @@ struct UnconfirmedRun {
     /// Where `sql` starts in the editor, as `start_run` takes it.
     start: (usize, usize),
     dangers: Vec<String>,
+    shown_at: Instant,
 }
+
+/// How long the warning shows before ⌘↩ again confirms it.
+const READ_BEFORE_CONFIRMING: Duration = Duration::from_millis(600);
 
 /// An open transaction, in amber: changes aren't visible to anyone else, and
 /// locks may be held, until it's committed or rolled back.
