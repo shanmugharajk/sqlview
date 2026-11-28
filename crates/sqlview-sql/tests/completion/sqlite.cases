@@ -1,0 +1,1125 @@
+# A second independent, adversarial completion corpus, this one for SQLite, run by tests/corpus.rs.
+# Written blind, without reading the implementation: each case is what a demanding user
+# expects a flagship client to offer at that cursor, not what ours offers today.
+# The runner takes the first `|` as the cursor, so no case can put the cursor after a `||`.
+
+dialect sqlite
+table main.Artist: ArtistId integer pk, Name text, Country text, FormedYear integer
+table main.Album: AlbumId integer pk, Title text, ArtistId integer -> main.Artist(ArtistId), ReleaseDate text, Format text in(vinyl|cd|digital|cassette), Price real
+table main.Genre: GenreId integer pk, Name text, ParentGenreId integer -> main.Genre(GenreId)
+table main.Track: TrackId integer pk, AlbumId integer -> main.Album(AlbumId), GenreId integer -> main.Genre(GenreId), Title text, Milliseconds integer, Bytes integer, UnitPrice real, Composer text, Meta text
+table main.Listener: ListenerId integer pk, Email text, DisplayName text, Plan text in(free|premium|family), ReferredBy integer -> main.Listener(ListenerId), JoinedAt text
+table main.Playlist: PlaylistId integer pk, Name text, OwnerId integer -> main.Listener(ListenerId), IsPublic integer, CreatedAt text
+table main.PlaylistTrack: PlaylistId integer pk -> main.Playlist(PlaylistId), TrackId integer pk -> main.Track(TrackId), Position integer, AddedAt text
+# Vote points at PlaylistTrack through the composite key (PlaylistId, TrackId).
+table main.Vote: VoteId integer pk, PlaylistId integer -> main.PlaylistTrack(PlaylistId), TrackId integer -> main.PlaylistTrack(TrackId), ListenerId integer -> main.Listener(ListenerId), Score integer, VotedAt text
+table main.Play: PlayId integer pk, ListenerId integer -> main.Listener(ListenerId), TrackId integer -> main.Track(TrackId), PlayedAt text, Device text in(phone|desktop|web|speaker), Seconds integer
+table main.Order: OrderId integer pk, ListenerId integer -> main.Listener(ListenerId), Total real, Status text in(open|paid|void), PlacedAt text
+table main.OrderLine: OrderId integer pk -> main.Order(OrderId), TrackId integer pk -> main.Track(TrackId), Quantity integer, UnitPrice real
+# An attached database. SQLite has no foreign keys across databases, so these carry none.
+table archive.Play: PlayId integer pk, ListenerId integer, TrackId integer, PlayedAt text, Device text
+table archive.DeletedTrack: TrackId integer pk, Title text, DeletedAt text
+view main.TrackDetail: TrackId integer, Title text, AlbumTitle text, ArtistName text, GenreName text := SELECT t.TrackId, t.Title, al.Title AS AlbumTitle, ar.Name AS ArtistName, g.Name AS GenreName FROM Track t JOIN Album al ON al.AlbumId = t.AlbumId JOIN Artist ar ON ar.ArtistId = al.ArtistId LEFT JOIN Genre g ON g.GenreId = t.GenreId
+
+== SQLite statement starts
+rep|
+first: replace into
+gap: open, from the second independent review
+REPLACE INTO |
+has: Track
+has: Listener
+REPLACE INTO Track (|
+first: TrackId
+has: Composer
+PRA|
+first: PRAGMA
+gap: open, from the second independent review
+VAC|
+first: VACUUM
+gap: open, from the second independent review
+ATT|
+first: ATTACH
+gap: open, from the second independent review
+ATTACH DATABASE 'old.db' |
+first: AS
+gap: open, from the second independent review
+DETACH DATABASE |
+exactly: archive
+gap: open, from the second independent review
+# main can't be detached.
+DETACH |
+has: archive
+not: main
+not: Track
+gap: open, from the second independent review
+# SQLite has EXPLAIN QUERY PLAN, not EXPLAIN ANALYZE.
+EXPLAIN |
+has: QUERY PLAN
+has: SELECT
+not: ANALYZE
+gap: open, from the second independent review
+EXPLAIN QUERY |
+first: PLAN
+gap: open, from the second independent review
+EXPLAIN QUERY PLAN |
+first: SELECT
+gap: open, from the second independent review
+explain query plan sel|
+first: select
+BEGIN |
+has: IMMEDIATE
+has: EXCLUSIVE
+has: DEFERRED
+has: TRANSACTION
+not: SELECT
+gap: open, from the second independent review
+BEGIN IMM|
+first: IMMEDIATE
+gap: open, from the second independent review
+# Postgres statements SQLite doesn't have.
+TRU|
+not: TRUNCATE
+CREATE |
+has: TABLE
+has: INDEX
+has: VIEW
+has: TRIGGER
+has: VIRTUAL TABLE
+not: SCHEMA
+not: FUNCTION
+not: EXTENSION
+not: MATERIALIZED VIEW
+gap: open, from the second independent review
+CREATE TEMP |
+has: TABLE
+has: VIEW
+has: TRIGGER
+not: INDEX
+gap: open, from the second independent review
+CREATE VIRTUAL TABLE TrackSearch USING |
+has: fts5
+not: Track
+gap: open, from the second independent review
+
+== Conflict clauses: INSERT OR, UPDATE OR
+INSERT |
+first: INTO
+has: OR
+not: VALUES
+gap: open, from the second independent review
+INSERT OR |
+has: REPLACE
+has: IGNORE
+has: ABORT
+has: ROLLBACK
+has: FAIL
+not: INTO
+not: Track
+gap: open, from the second independent review
+INSERT OR REP|
+first: REPLACE
+gap: open, from the second independent review
+insert or ig|
+first: ignore
+gap: open, from the second independent review
+INSERT OR REPLACE |
+first: INTO
+gap: open, from the second independent review
+INSERT OR REPLACE INTO |
+has: Track
+has: archive
+not: TrackId
+INSERT OR REPLACE INTO Listener (|
+exactly: ListenerId, Email, DisplayName, Plan, ReferredBy, JoinedAt
+INSERT OR IGNORE INTO Genre (Name) VALUES ('Jazz') |
+has: RETURNING
+not: WHERE
+gap: open, from the second independent review
+UPDATE OR |
+has: REPLACE
+has: IGNORE
+not: Track
+gap: open, from the second independent review
+UPDATE OR IGNORE |
+has: Track
+has: Listener
+gap: open, from the second independent review
+UPDATE OR IGNORE Track SET |
+first: TrackId
+has: UnitPrice
+gap: open, from the second independent review
+INSERT INTO Genre DEF|
+first: DEFAULT VALUES
+
+== PRAGMA
+PRAGMA |
+has: foreign_keys
+has: journal_mode
+has: table_info
+has: user_version
+not: SELECT
+not: Track
+gap: open, from the second independent review
+pragma for|
+first: foreign_keys
+has: foreign_key_list
+has: foreign_key_check
+gap: open, from the second independent review
+PRAGMA jou|
+first: journal_mode
+gap: open, from the second independent review
+PRAGMA foreign_keys = |
+has: ON
+has: OFF
+not: Track
+gap: open, from the second independent review
+PRAGMA journal_mode = |
+has: WAL
+has: DELETE
+has: MEMORY
+not: Track
+gap: open, from the second independent review
+PRAGMA synchronous = |
+has: NORMAL
+has: FULL
+has: OFF
+gap: open, from the second independent review
+PRAGMA table_info(|
+has: Track
+has: Listener
+not: TrackId
+gap: open, from the second independent review
+PRAGMA table_info(Lis|
+first: Listener
+gap: open, from the second independent review
+PRAGMA foreign_key_list(Vo|
+first: Vote
+gap: open, from the second independent review
+PRAGMA index_list(plt|
+first: PlaylistTrack
+gap: open, from the second independent review
+# A pragma can be scoped to one database.
+PRAGMA archive.|
+has: table_info
+has: journal_mode
+not: Play
+gap: open, from the second independent review
+
+== Tables and attached databases
+SELECT * FROM |
+has: Track
+has: TrackDetail
+has: archive
+SELECT * FROM archive.|
+exactly: Play, DeletedTrack
+SELECT * FROM main.|
+has: Track
+has: Play
+has: TrackDetail
+not: DeletedTrack
+SELECT * FROM arc|
+first: archive
+# SQLite resolves an unqualified name across every attached database.
+SELECT * FROM del|
+first: DeletedTrack
+SELECT * FROM tr|
+first: Track
+has: TrackDetail
+SELECT * FROM pla|
+top: Play
+top: Playlist
+has: PlaylistTrack
+SELECT * FROM plt|
+first: PlaylistTrack
+gap: open, from the second independent review
+SELECT * FROM playlisttrack|
+first: PlaylistTrack
+SELECT * FROM lsitener|
+first: Listener
+SELECT * FROM ord|
+first: Order
+has: OrderLine
+SELECT * FROM archive.pl|
+exactly: Play
+SELECT * FROM sqlite_|
+has: sqlite_master
+has: sqlite_schema
+gap: open, from the second independent review
+SELECT * FROM sqlite_master WHERE |
+has: type
+has: name
+has: tbl_name
+has: sql
+gap: open, from the second independent review
+SELECT * FROM sqlite_master WHERE type = '|
+has: table
+has: index
+has: view
+has: trigger
+gap: open, from the second independent review
+SELECT * FROM pragma_ta|
+first: pragma_table_info()
+gap: open, from the second independent review
+SELECT * FROM Track t, json_each(t.|
+first: TrackId
+has: Meta
+SELECT j.| FROM Track t, json_each(t.Meta) j
+has: key
+has: value
+not: TrackId
+gap: open, from the second independent review
+SELECT * FROM Track IND|
+first: INDEXED BY
+gap: open, from the second independent review
+# No LATERAL in SQLite.
+SELECT * FROM Track t, LAT|
+not: LATERAL
+
+== Join clauses: composite and self-referencing keys
+SELECT * FROM Track t JOIN |
+first: Album a ON a.AlbumId = t.AlbumId
+has: Genre g ON g.GenreId = t.GenreId
+has: PlaylistTrack pt ON pt.TrackId = t.TrackId
+has: Play p ON p.TrackId = t.TrackId
+has: OrderLine ol ON ol.TrackId = t.TrackId
+# Both columns of the composite key, in one clause; never half of it.
+SELECT * FROM Vote v JOIN |
+has: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
+has: Listener l ON l.ListenerId = v.ListenerId
+not: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId
+not: PlaylistTrack pt ON pt.TrackId = v.TrackId
+gap: open, from the second independent review
+SELECT * FROM PlaylistTrack pt JOIN |
+has: Vote v ON v.PlaylistId = pt.PlaylistId AND v.TrackId = pt.TrackId
+has: Track t ON t.TrackId = pt.TrackId
+has: Playlist p ON p.PlaylistId = pt.PlaylistId
+not: Vote v ON v.TrackId = pt.TrackId
+gap: open, from the second independent review
+SELECT * FROM Vote v JOIN pl|
+first: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
+gap: open, from the second independent review
+SELECT * FROM Vote v JOIN PlaylistTrack pt ON |
+first: pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
+gap: open, from the second independent review
+# Half the key is written: the other half is what's left.
+SELECT * FROM Vote v JOIN PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND |
+first: pt.TrackId = v.TrackId
+not: pt.PlaylistId = v.PlaylistId
+SELECT * FROM Vote v JOIN PlaylistTrack pt USING (|
+exactly: PlaylistId, TrackId
+SELECT * FROM Vote v JOIN PlaylistTrack pt USING (PlaylistId, |
+exactly: TrackId
+gap: open, from the second independent review
+SELECT * FROM Genre g JOIN |
+has: Genre g2 ON g2.GenreId = g.ParentGenreId
+has: Track t ON t.GenreId = g.GenreId
+not: Genre g ON g.GenreId = g.ParentGenreId
+SELECT * FROM Genre child JOIN Genre parent ON |
+first: parent.GenreId = child.ParentGenreId
+SELECT * FROM Listener l JOIN Listener r ON |
+first: r.ListenerId = l.ReferredBy
+has: r.ReferredBy = l.ListenerId
+SELECT * FROM Listener l LEFT JOIN Listener ref ON ref.ListenerId = l.|
+first: ReferredBy
+# Artist would get alias a, which Album already holds.
+SELECT * FROM Album a JOIN |
+first: Artist a2 ON a2.ArtistId = a.ArtistId
+has: Track t ON t.AlbumId = a.AlbumId
+not: Artist a ON a.ArtistId = a.ArtistId
+SELECT * FROM Listener l JOIN |
+has: Play p ON p.ListenerId = l.ListenerId
+has: Playlist p ON p.OwnerId = l.ListenerId
+has: "Order" o ON o.ListenerId = l.ListenerId
+has: Vote v ON v.ListenerId = l.ListenerId
+has: Listener l2 ON l2.ListenerId = l.ReferredBy
+SELECT * FROM Listener l JOIN ord|
+first: "Order" o ON o.ListenerId = l.ListenerId
+SELECT * FROM "Order" o JOIN |
+has: OrderLine ol ON ol.OrderId = o.OrderId
+has: Listener l ON l.ListenerId = o.ListenerId
+# SQLite also quotes names with brackets and backticks.
+SELECT * FROM [Order] o JOIN |
+has: OrderLine ol ON ol.OrderId = o.OrderId
+SELECT * FROM `Order` o JOIN OrderLine ol ON |
+first: ol.OrderId = o.OrderId
+SELECT * FROM "Order" o JOIN OrderLine ol ON ol.OrderId = o.OrderId JOIN |
+first: Track t ON t.TrackId = ol.TrackId
+SELECT * FROM Playlist p JOIN PlaylistTrack pt ON pt.PlaylistId = p.PlaylistId JOIN |
+first: Track t ON t.TrackId = pt.TrackId
+not: Playlist p ON p.PlaylistId = pt.PlaylistId
+# SQLite compares names without case: the key is used even when typed in lowercase.
+select * from playlist p join playlisttrack pt on pt.playlistid = p.playlistid join |
+first: Track t on t.TrackId = pt.TrackId
+not: Playlist p on p.PlaylistId = pt.PlaylistId
+SELECT * FROM Play p JOIN Track t ON t.TrackId = p.TrackId JOIN Album al ON al.AlbumId = t.AlbumId JOIN |
+first: Artist a ON a.ArtistId = al.ArtistId
+SELECT * FROM Track JOIN |
+first: Album a ON a.AlbumId = Track.AlbumId
+SELECT * FROM main.Track t JOIN main.|
+first: Album a ON a.AlbumId = t.AlbumId
+gap: open, from the second independent review
+SELECT * FROM Track t JOIN gnre|
+first: Genre g ON g.GenreId = t.GenreId
+SELECT * FROM Track t JOIN pt|
+first: PlaylistTrack pt ON pt.TrackId = t.TrackId
+# The view reads Track.TrackId, which Play references.
+SELECT * FROM TrackDetail td JOIN |
+has: Play p ON p.TrackId = td.TrackId
+has: PlaylistTrack pt ON pt.TrackId = td.TrackId
+gap: open, from the second independent review
+# The archive copy has no declared keys, but its columns plainly name the main tables' keys.
+SELECT * FROM archive.Play ap JOIN |
+has: Track t ON t.TrackId = ap.TrackId
+has: Listener l ON l.ListenerId = ap.ListenerId
+gap: open, from the second independent review
+SELECT * FROM Track t NAT|
+first: NATURAL JOIN
+gap: open, from the second independent review
+# A natural join takes no condition.
+SELECT * FROM Track t NATURAL JOIN |
+has: Album
+not: Album a ON a.AlbumId = t.AlbumId
+
+== Alias members, rowid and quoting
+SELECT t.| FROM Track t
+exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
+SELECT td.| FROM TrackDetail td
+exactly: TrackId, Title, AlbumTitle, ArtistName, GenreName
+SELECT ap.| FROM archive.Play ap
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device
+SELECT archive.Play.| FROM archive.Play
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device
+# Two tables called Play: each alias gets its own columns.
+SELECT p.| FROM main.Play p JOIN archive.Play old ON old.PlayId = p.PlayId
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device, Seconds
+SELECT old.| FROM main.Play p JOIN archive.Play old ON old.PlayId = p.PlayId
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device
+SELECT o.| FROM `Order` o
+exactly: OrderId, ListenerId, Total, Status, PlacedAt
+SELECT [Order].| FROM [Order]
+exactly: OrderId, ListenerId, Total, Status, PlacedAt
+SELECT T.| FROM Track t
+first: TrackId
+SELECT t.trackid| FROM Track t
+first: TrackId
+# rowid is hidden until asked for.
+SELECT t.row| FROM Track t
+first: rowid
+gap: open, from the second independent review
+SELECT * FROM Track WHERE rowi|
+first: rowid
+gap: open, from the second independent review
+SELECT row| FROM Track
+top: rowid
+gap: open, from the second independent review
+SELECT rowid, | FROM Track
+first: TrackId
+has: Title
+SELECT [Tit| FROM Album
+first: Title
+SELECT `Tit| FROM Album
+first: Title
+SELECT "Tit| FROM Album
+first: Title
+select * from track where compo|
+first: Composer
+SELECT | FROM Track t JOIN Album a ON a.AlbumId = t.AlbumId
+has: t.AlbumId
+has: a.AlbumId
+has: t.Title
+has: a.Title
+has: Milliseconds
+has: Format
+not: Title
+not: AlbumId
+SELECT * FROM Artist a JOIN Album al ON al.ArtistId = a.ArtistId JOIN Genre g WHERE nam|
+top: a.Name
+top: g.Name
+not: Name
+SELECT * FROM Track t JOIN Genre g ON g.GenreId = t.GenreId WHERE na|
+first: Name
+# The cursor sits before a `||` chain.
+SELECT Disp| || ' <' || Email || '>' FROM Listener
+first: DisplayName
+SELECT l.| || ' <' || l.Email FROM Listener l
+first: ListenerId
+has: DisplayName
+not: Title
+
+== SQLite functions and operators
+SELECT strf| FROM Play
+first: strftime()
+SELECT strftime('%Y', |) FROM Play
+has: PlayedAt
+not: Email
+SELECT json_ex|
+first: json_extract()
+SELECT json_extract(|) FROM Track
+has: Meta
+not: Email
+SELECT json_extract(t.|, '$.bpm') FROM Track t
+has: Meta
+not: bpm
+SELECT group_c| FROM Track
+first: group_concat()
+SELECT ifn|
+first: ifnull()
+SELECT last_ins|
+first: last_insert_rowid()
+gap: open, from the second independent review
+SELECT total_ch|
+first: total_changes()
+gap: open, from the second independent review
+SELECT typeo|
+first: typeof()
+SELECT unixe|
+first: unixepoch()
+gap: open, from the second independent review
+SELECT julian|
+first: julianday()
+SELECT prin|
+first: printf()
+SELECT rand|
+first: random()
+has: randomblob()
+gap: open, from the second independent review
+# Postgres functions SQLite doesn't have.
+SELECT now|
+not: now()
+SELECT to_ch|
+not: to_char()
+SELECT array_a|
+not: array_agg()
+SELECT gen_ran|
+not: gen_random_uuid()
+SELECT count(DISTINCT |) FROM Play
+first: PlayId
+has: ListenerId
+SELECT coalesce(Composer, |) FROM Track
+has: Title
+not: Email
+SELECT * FROM Track WHERE Title GL|
+first: GLOB
+gap: open, from the second independent review
+SELECT * FROM Track WHERE Title |
+has: LIKE
+has: GLOB
+has: IN
+not: ILIKE
+not: TrackId
+gap: open, from the second independent review
+SELECT * FROM Track WHERE Title NOT |
+has: GLOB
+has: LIKE
+not: ILIKE
+gap: open, from the second independent review
+SELECT * FROM Listener WHERE Email IL|
+not: ILIKE
+SELECT * FROM Track WHERE Title REG|
+first: REGEXP
+gap: open, from the second independent review
+SELECT * FROM Track WHERE Title LIKE 'a!%%' ESC|
+first: ESCAPE
+gap: open, from the second independent review
+SELECT * FROM Track ORDER BY Title COLL|
+first: COLLATE
+gap: open, from the second independent review
+SELECT * FROM Track ORDER BY Title COLLATE |
+has: NOCASE
+has: BINARY
+has: RTRIM
+not: Title
+gap: open, from the second independent review
+SELECT * FROM Track ORDER BY Title COLLATE no|
+first: nocase
+gap: open, from the second independent review
+# SQLite has no row locking.
+SELECT * FROM Track FOR |
+not: UPDATE
+gap: open, from the second independent review
+SELECT CAST(Milliseconds AS |) FROM Track
+has: INTEGER
+has: REAL
+has: TEXT
+not: timestamptz
+not: jsonb
+not: Milliseconds
+
+== Values a column allows
+SELECT * FROM Album WHERE Format = |
+first: vinyl
+has: digital
+SELECT * FROM Album WHERE Format = '|
+exactly: vinyl, cd, digital, cassette
+SELECT * FROM Album WHERE Format = 'ca|
+exactly: cassette
+select * from album where format = 'V|
+first: vinyl
+# SQLite's other spellings of equality.
+SELECT * FROM Album WHERE Format == '|
+exactly: vinyl, cd, digital, cassette
+gap: open, from the second independent review
+SELECT * FROM Album WHERE Format IS '|
+exactly: vinyl, cd, digital, cassette
+gap: open, from the second independent review
+SELECT * FROM Album WHERE Format IS NOT '|
+exactly: vinyl, cd, digital, cassette
+gap: open, from the second independent review
+SELECT * FROM Album WHERE Format != '|
+exactly: vinyl, cd, digital, cassette
+# A value already in the list isn't offered again.
+SELECT * FROM Album WHERE Format IN ('vinyl', '|
+exactly: cd, digital, cassette
+gap: open, from the second independent review
+SELECT * FROM Album WHERE Format IN ('cd', '|', 'vinyl')
+exactly: digital, cassette
+gap: open, from the second independent review
+SELECT * FROM Album WHERE Format NOT IN (|
+first: vinyl
+has: cassette
+gap: open, from the second independent review
+SELECT * FROM Album a JOIN Track t ON t.AlbumId = a.AlbumId WHERE a.Format = 'd|
+exactly: digital
+SELECT * FROM Listener WHERE Plan = 'pre|' AND JoinedAt > '2024'
+exactly: premium
+SELECT * FROM Listener l JOIN Play p ON p.ListenerId = l.ListenerId WHERE p.Device = '|
+exactly: phone, desktop, web, speaker
+# The nearest column decides, not the first one in the clause.
+SELECT * FROM Listener l JOIN Play p ON p.ListenerId = l.ListenerId WHERE l.Plan = 'free' AND p.Device = '|
+exactly: phone, desktop, web, speaker
+SELECT * FROM Listener l JOIN Play p ON p.ListenerId = l.ListenerId WHERE Device = 'web' OR Plan = '|
+exactly: free, premium, family
+UPDATE Listener SET Plan = '|
+exactly: free, premium, family
+UPDATE Listener SET DisplayName = 'x', Plan = |
+first: free
+has: family
+UPDATE "Order" SET Status = '|' WHERE OrderId = 1
+exactly: open, paid, void
+UPDATE [Order] SET Total = 0 WHERE Status = '|
+exactly: open, paid, void
+# The value's position in VALUES matches the column list.
+INSERT INTO Listener (Email, Plan) VALUES ('a@b.c', '|
+exactly: free, premium, family
+gap: open, from the second independent review
+INSERT INTO Listener (Email, Plan) VALUES ('|
+none
+INSERT INTO Play (ListenerId, TrackId, Device) VALUES (1, 2, |
+first: phone
+gap: open, from the second independent review
+INSERT INTO Play (ListenerId, TrackId, Device) VALUES (1, 2, 'web'), (1, 3, '|
+exactly: phone, desktop, web, speaker
+gap: open, from the second independent review
+SELECT CASE Plan WHEN '| FROM Listener
+exactly: free, premium, family
+gap: open, from the second independent review
+SELECT CASE WHEN Device = 'phone' THEN 1 WHEN Device = '|' THEN 2 END FROM Play
+has: desktop
+has: speaker
+# Allowed values follow the column through a CTE, a subquery and a rename.
+WITH paying AS (SELECT * FROM Listener WHERE Plan <> 'free') SELECT * FROM paying WHERE Plan = '|
+exactly: free, premium, family
+SELECT * FROM (SELECT Device AS d FROM Play) x WHERE x.d = '|
+exactly: phone, desktop, web, speaker
+gap: open, from the second independent review
+INSERT INTO Listener (Email, Plan) VALUES ('a@b.c', 'free') ON CONFLICT (Email) DO UPDATE SET Plan = '|
+exactly: free, premium, family
+CREATE INDEX idx_album_vinyl ON Album (ArtistId) WHERE Format = '|
+exactly: vinyl, cd, digital, cassette
+DELETE FROM Play WHERE Device IN (|
+first: phone
+SELECT * FROM Play WHERE Seconds = |
+not: phone
+SELECT * FROM Listener WHERE Email = '|
+none
+# Another column's values never leak into a free-text one.
+SELECT * FROM Listener WHERE Plan = 'free' AND Email = 'pre|'
+none
+
+== UPSERT and RETURNING
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (|
+first: PlaylistId
+has: TrackId
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, |
+first: TrackId
+not: PlaylistId
+insert into genre (name) values ('x') on conflict (name) do no|
+first: nothing
+INSERT INTO Genre (Name) VALUES ('x') ON CONFLICT (Name) DO UP|
+first: UPDATE SET
+# The conflict target is the key: the columns worth updating are the others.
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET |
+first: Position
+has: AddedAt
+gap: open, from the second independent review
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.|
+exactly: PlaylistId, TrackId, Position, AddedAt
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = exc|
+first: excluded
+gap: open, from the second independent review
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.Position |
+has: WHERE
+has: RETURNING
+not: FROM
+gap: open, from the second independent review
+INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.Position WHERE excluded.Pos|
+first: Position
+INSERT INTO Play (ListenerId, TrackId) VALUES (1, 2) RETURNING |
+first: PlayId
+has: PlayedAt
+not: Email
+DELETE FROM Play WHERE PlayedAt < '2020' RETURNING Pl|
+top: PlayId
+top: PlayedAt
+UPDATE Track SET UnitPrice = UnitPrice * 2 WHERE AlbumId = 1 RETURNING TrackId, |
+has: UnitPrice
+not: Email
+INSERT INTO archive.Play SELECT | FROM main.Play
+first: PlayId
+has: Seconds
+gap: open, from the second independent review
+INSERT INTO archive.Play (PlayId, ListenerId) SELECT p.| FROM Play p WHERE p.PlayedAt < '2020'
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device, Seconds
+UPDATE Track AS t SET UnitPrice = a.Price FROM Album a WHERE a.AlbumId = t.|
+first: AlbumId
+UPDATE Track SET UnitPrice = (SELECT Price FROM Album a WHERE a.AlbumId = Track.|
+first: AlbumId
+has: UnitPrice
+not: Price
+# The subquery has to return what the left side is compared with.
+DELETE FROM Track WHERE TrackId NOT IN (SELECT | FROM PlaylistTrack)
+first: TrackId
+gap: open, from the second independent review
+
+== Triggers
+CREATE TRIGGER trg_play |
+has: BEFORE
+has: AFTER
+has: INSTEAD OF
+gap: open, from the second independent review
+CREATE TRIGGER trg_play AFTER |
+has: INSERT
+has: UPDATE
+has: DELETE
+not: SELECT
+gap: open, from the second independent review
+CREATE TRIGGER trg_play AFTER INSERT |
+first: ON
+gap: open, from the second independent review
+CREATE TRIGGER trg_play AFTER INSERT ON |
+has: Play
+has: Track
+not: PlayId
+CREATE TRIGGER trg_price AFTER UPDATE OF | ON Track
+first: TrackId
+has: UnitPrice
+gap: open, from the second independent review
+CREATE TRIGGER trg_price AFTER UPDATE OF UnitPrice ON Track |
+has: BEGIN
+has: FOR EACH ROW
+has: WHEN
+gap: open, from the second independent review
+CREATE TRIGGER trg_price AFTER UPDATE ON Track FOR EACH ROW WHEN NEW.|
+exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
+gap: open, from the second independent review
+CREATE TRIGGER trg_price AFTER UPDATE ON Track WHEN OLD.UnitPrice <> NEW.Un|
+first: UnitPrice
+gap: open, from the second independent review
+# NEW is the row of the trigger's table, not of the statement inside the body.
+CREATE TRIGGER trg_play AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = Bytes + 1 WHERE TrackId = NEW.|
+first: TrackId
+has: Seconds
+not: Bytes
+gap: open, from the second independent review
+create trigger trg_price after update on Track begin update Album set Price = new.|
+exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
+gap: open, from the second independent review
+CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN INSERT INTO archive.DeletedTrack (TrackId, Title) VALUES (OLD.|
+first: TrackId
+has: Title
+not: DeletedAt
+gap: open, from the second independent review
+CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN DELETE FROM PlaylistTrack WHERE |
+first: PlaylistId
+has: TrackId
+not: Composer
+gap: open, from the second independent review
+CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN DELETE FROM PlaylistTrack WHERE TrackId = OLD.TrackId; DELETE FROM |
+has: Play
+has: Vote
+CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN DELETE FROM PlaylistTrack WHERE TrackId = OLD.TrackId; |
+has: END
+has: SELECT
+CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN DELETE FROM PlaylistTrack WHERE TrackId = OLD.TrackId; EN|
+first: END
+# An INSERT trigger has no OLD row, a DELETE trigger no NEW row.
+CREATE TRIGGER trg_new BEFORE INSERT ON Listener BEGIN SELECT |
+has: NEW
+not: OLD
+gap: open, from the second independent review
+CREATE TRIGGER trg_gone BEFORE DELETE ON Listener BEGIN SELECT |
+has: OLD
+not: NEW
+gap: open, from the second independent review
+CREATE TRIGGER trg_new BEFORE INSERT ON Listener BEGIN SELECT RAISE(|
+has: ABORT
+has: IGNORE
+has: ROLLBACK
+has: FAIL
+not: Email
+gap: open, from the second independent review
+CREATE TRIGGER trg_status AFTER UPDATE ON "Order" WHEN NEW.Status = '|
+exactly: open, paid, void
+gap: open, from the second independent review
+# On a view, NEW carries the view's columns.
+CREATE TRIGGER trg_detail INSTEAD OF UPDATE ON TrackDetail BEGIN UPDATE Track SET Title = NEW.|
+exactly: TrackId, Title, AlbumTitle, ArtistName, GenreName
+gap: open, from the second independent review
+CREATE TRIGGER trg_play AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 1; END;\nSELECT | FROM Genre
+first: GenreId
+has: Name
+not: Bytes
+not: NEW
+# Outside a trigger NEW means nothing.
+SELECT NEW.| FROM Track
+none
+
+== Indexes, tables and views
+CREATE INDEX idx_track_album ON |
+has: Track
+has: Album
+not: TrackDetail
+gap: open, from the second independent review
+CREATE INDEX idx_track_album ON Track (|
+first: TrackId
+has: AlbumId
+CREATE INDEX idx_track_album ON Track (AlbumId, |
+has: GenreId
+not: AlbumId
+gap: open, from the second independent review
+CREATE UNIQUE INDEX IF NOT EXISTS idx_listener_email ON Listener (Em|
+first: Email
+CREATE INDEX idx_listener_email ON Listener (Email COLL|
+first: COLLATE
+gap: open, from the second independent review
+CREATE INDEX IF |
+first: NOT EXISTS
+gap: open, from the second independent review
+# A partial index.
+CREATE INDEX idx_track_album ON Track (AlbumId) |
+exactly: WHERE
+gap: open, from the second independent review
+CREATE INDEX idx_track_album ON Track (AlbumId) WHERE |
+first: TrackId
+has: Composer
+CREATE INDEX idx_track_title ON Track (lower(|
+has: Title
+not: Email
+# An index lives in the database of its table: only archive's tables fit here.
+CREATE INDEX archive.idx_play_track ON |
+exactly: Play, DeletedTrack
+gap: open, from the second independent review
+CREATE TABLE IF |
+first: NOT EXISTS
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId |
+first: INTEGER
+has: TEXT
+not: MoodId
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY AUTO|
+first: AUTOINCREMENT
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT) |
+has: WITHOUT ROWID
+has: STRICT
+not: WHERE
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT) WITH|
+first: WITHOUT ROWID
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, TrackId INTEGER REFERENCES |
+has: Track
+not: TrackDetail
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, TrackId INTEGER REFERENCES Track (|
+first: TrackId
+CREATE TABLE Mood (TrackId INTEGER, FOREIGN KEY (TrackId) REFERENCES tr|
+first: Track
+CREATE TABLE Mood (TrackId INTEGER REFERENCES Track (TrackId) ON DELETE |
+has: CASCADE
+has: SET NULL
+has: RESTRICT
+gap: open, from the second independent review
+CREATE TABLE TrackCopy AS SELECT * FROM |
+has: Track
+ALTER TABLE Track |
+has: ADD COLUMN
+has: RENAME TO
+has: RENAME COLUMN
+has: DROP COLUMN
+not: ALTER COLUMN
+not: SET
+gap: open, from the second independent review
+ALTER TABLE Track RENAME COLUMN Comp|
+first: Composer
+CREATE VIEW LongTracks AS SELECT * FROM Track WHERE Mil|
+first: Milliseconds
+DROP VIEW |
+first: TrackDetail
+not: Track
+gap: open, from the second independent review
+DROP TABLE IF EXISTS |
+has: Track
+not: TrackDetail
+gap: open, from the second independent review
+ANALYZE |
+has: Track
+has: archive
+REINDEX |
+has: Track
+gap: open, from the second independent review
+
+== CTEs, recursive and otherwise
+# The recursive CTE reads Genre, so it joins back along Genre's own key.
+WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.Depth + 1 FROM Genre g JOIN tree ON |
+first: tree.GenreId = g.ParentGenreId
+gap: open, from the second independent review
+WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.| FROM Genre g JOIN tree ON tree.GenreId = g.ParentGenreId) SELECT * FROM tree
+exactly: GenreId, Name, ParentGenreId, Depth
+WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.Depth + 1 FROM Genre g JOIN tree ON tree.GenreId = g.ParentGenreId) SELECT t.| FROM tree t
+exactly: GenreId, Name, ParentGenreId, Depth
+WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.Depth + 1 FROM Genre g JOIN tree ON tree.GenreId = g.ParentGenreId) SELECT * FROM tree ORDER BY de|
+first: Depth
+WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cnt WHERE |
+first: n
+WITH RECURSIVE cnt(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM cnt LIMIT 10) SELECT | FROM cnt
+first: n
+# The recursive term has to read the CTE itself.
+WITH RECURSIVE refs AS (SELECT ListenerId, ReferredBy FROM Listener WHERE ListenerId = 1 UNION SELECT l.ListenerId, l.ReferredBy FROM Listener l JOIN |
+has: refs r ON r.ListenerId = l.ReferredBy
+gap: open, from the second independent review
+WITH RECURSIVE refs AS (SELECT ListenerId, ReferredBy FROM Listener WHERE ListenerId = 1 UNION SELECT l.ListenerId, l.ReferredBy FROM Listener l JOIN re|
+first: refs r ON r.ListenerId = l.ReferredBy
+gap: open, from the second independent review
+WITH top AS (SELECT TrackId, count(*) AS Plays FROM Play GROUP BY TrackId) SELECT * FROM top JOIN |
+first: Track t ON t.TrackId = top.TrackId
+WITH top AS (SELECT TrackId, count(*) AS Plays FROM Play GROUP BY TrackId) SELECT * FROM Track t JOIN top ON |
+first: top.TrackId = t.TrackId
+WITH top AS (SELECT TrackId, count(*) AS Plays FROM Play GROUP BY TrackId) SELECT * FROM top ORDER BY pl|
+first: Plays
+# SQLite names an unaliased expression after its text.
+WITH x AS (SELECT count(*) FROM Play) SELECT x.| FROM x
+exactly: count(*)
+gap: open, from the second independent review
+WITH old AS (SELECT * FROM archive.Play) SELECT o.| FROM old o
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device
+# A CTE shadows the table of the same name, unless the database is spelled out.
+WITH Track AS (SELECT TrackId AS Id FROM main.Track) SELECT t.| FROM Track t
+exactly: Id
+WITH Track AS (SELECT TrackId AS Id FROM main.Track) SELECT t.| FROM main.Track t
+first: TrackId
+has: Title
+not: Id
+WITH doomed AS (SELECT TrackId FROM Track WHERE Bytes = 0) DELETE FROM Play WHERE TrackId IN (SELECT | FROM doomed)
+exactly: TrackId
+gap: open, from the second independent review
+WITH fresh AS (SELECT 1) INSERT INTO |
+has: Track
+has: fresh
+WITH x AS NOT MAT|
+first: MATERIALIZED
+gap: open, from the second independent review
+
+== Window functions
+SELECT row_n|
+first: row_number()
+gap: open, from the second independent review
+SELECT dense|
+first: dense_rank()
+gap: open, from the second independent review
+SELECT nti|
+first: ntile()
+gap: open, from the second independent review
+SELECT first_v|
+first: first_value()
+gap: open, from the second independent review
+SELECT row_number() OVER (PARTITION BY p.| ORDER BY p.PlayedAt) FROM Play p
+exactly: PlayId, ListenerId, TrackId, PlayedAt, Device, Seconds
+SELECT lag(|) OVER (ORDER BY PlayedAt) FROM Play
+first: PlayId
+has: Seconds
+SELECT sum(Seconds) OVER (PARTITION BY ListenerId ORDER BY PlayedAt |) FROM Play
+has: ROWS
+has: RANGE
+has: GROUPS
+has: DESC
+not: PlayId
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt GROUPS |) FROM Play
+has: BETWEEN
+not: PlayId
+# A frame can't end before it starts.
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt ROWS BETWEEN 1 PRECEDING AND |) FROM Play
+has: CURRENT ROW
+has: UNBOUNDED FOLLOWING
+not: UNBOUNDED PRECEDING
+not: PlayId
+gap: open, from the second independent review
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCL|) FROM Play
+first: EXCLUDE
+gap: open, from the second independent review
+SELECT rank() OVER win FROM Play WINDOW win AS (|)
+first: PARTITION BY
+has: ORDER BY
+gap: open, from the second independent review
+SELECT rank() OVER w| FROM Play WINDOW win AS (ORDER BY Seconds)
+first: win
+SELECT count(*) FILTER (WHERE Device = '|') OVER (PARTITION BY ListenerId) FROM Play
+exactly: phone, desktop, web, speaker
+SELECT ListenerId, rank() OVER (ORDER BY count(*) DESC) AS rnk FROM Play GROUP BY ListenerId ORDER BY rn|
+first: rnk
+SELECT * FROM (SELECT TrackId, row_number() OVER (PARTITION BY AlbumId ORDER BY Milliseconds DESC) AS rn FROM Track) x WHERE x.|
+exactly: TrackId, rn
+
+== Typos, initials and mid-word edits
+SELECT * FROM Track WHERE milisec|
+first: Milliseconds
+SELECT * FROM Track WHERE compsoer|
+first: Composer
+# upper() matches by prefix, but the column in scope matters as much.
+SELECT up| FROM Track
+top: UnitPrice
+SELECT * FROM Listener WHERE dn|
+first: DisplayName
+SELECT pgi| FROM Genre
+first: ParentGenreId
+SELECT * FROM Listener l WHERE l.refby|
+first: ReferredBy
+selct|
+first: select
+SELECT * FROM Track ORDER BY Mill|iseconds DESC
+first: Milliseconds
+SELECT * FROM Play|list
+top: Playlist
+has: Play
+SELECT t.Tit|le, t.Bytes FROM Track t
+first: Title
+INSERT INTO Play (ListenerId, Tr|, Device) VALUES (1, 2, 'web')
+first: TrackId
+# The alias and ON already follow the cursor.
+SELECT * FROM Vote v JOIN Playl|istTrack pt ON pt.PlaylistId = v.PlaylistId
+first: PlaylistTrack
+not: PlaylistTrack pt ON pt.PlaylistId = v.PlaylistId AND pt.TrackId = v.TrackId
+UPDATE Album SET Format = 'v|' WHERE AlbumId = 3
+exactly: vinyl
+PRAGMA foreign_|keys = ON
+first: foreign_keys
+gap: open, from the second independent review
+CREATE TRIGGER trg_price AFTER UPDATE ON Track BEGIN UPDATE Album SET Price = NEW.Unit| WHERE AlbumId = NEW.AlbumId; END
+first: UnitPrice
+gap: open, from the second independent review
+SELECT str|ftime('%Y', PlayedAt) FROM Play
+first: strftime()
+INSERT OR REP|LACE INTO Genre (Name) VALUES ('x')
+first: REPLACE
+gap: open, from the second independent review
+
+== Multi-statement scripts
+PRAGMA foreign_keys = ON;\nSELECT | FROM Genre
+first: GenreId
+has: Name
+not: Title
+# A table created earlier in the script is as real as one in the database.
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT);\nSELECT m.| FROM Mood m
+exactly: MoodId, Label
+gap: open, from the second independent review
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT);\nINSERT INTO Mo|
+first: Mood
+gap: open, from the second independent review
+CREATE TEMP TABLE Recent AS SELECT TrackId, PlayedAt FROM Play;\nSELECT r.| FROM Recent r
+exactly: TrackId, PlayedAt
+gap: open, from the second independent review
+# A database attached by the script: its tables aren't known, so nothing is made up.
+ATTACH DATABASE 'old.db' AS old;\nSELECT * FROM old.|
+none
+BEGIN IMMEDIATE;\nDELETE FROM Play WHERE Device = '|';\nCOMMIT;
+exactly: phone, desktop, web, speaker
+SELECT * FROM Album a;\nSELECT a.| FROM Artist a
+exactly: ArtistId, Name, Country, FormedYear
+SELECT * FROM Track WHERE Title = 'a;b' AND |
+first: TrackId
+has: Composer
+# The semicolons inside a trigger body don't end the CREATE TRIGGER.
+CREATE TRIGGER t1 AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 0 WHERE TrackId = NEW.TrackId; END;\nUPDATE Listener SET |
+first: ListenerId
+has: Plan
+not: Bytes
+CREATE TRIGGER t1 AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 0; END;\nCREATE TRIGGER t2 AFTER DELETE ON Genre BEGIN DELETE FROM Track WHERE GenreId = OLD.|
+exactly: GenreId, Name, ParentGenreId
+gap: open, from the second independent review
+INSERT INTO Genre (Name) VALUES ('a');\nSELECT last_insert_r|
+first: last_insert_rowid()
+gap: open, from the second independent review
+SELECT 1;\nins|
+first: insert into
+PRAGMA journal_mode = WAL;\nVACUUM;\nSELECT * FROM Vote v JOIN |
+has: Listener l ON l.ListenerId = v.ListenerId
+
+== Staying quiet
+SELECT * FROM Album WHERE Title GLOB '*Li|'
+none
+SELECT * FROM Album WHERE Title LIKE 'A!%' ESCAPE '|
+none
+SELECT strftime('%Y-%m|', PlayedAt) FROM Play
+none
+SELECT json_extract(Meta, '$.bp|') FROM Track
+none
+SELECT x'53|
+none
+SELECT 0x1F|
+none
+SELECT * FROM Track WHERE TrackId = ?|
+none
+SELECT * FROM Track WHERE TrackId = ?1|
+none
+SELECT * FROM Track WHERE TrackId = :tr|
+none
+SELECT * FROM Track WHERE TrackId = @tr|
+none
+ATTACH DATABASE 'ol|
+none
+ATTACH DATABASE 'old.db' AS |
+none
+ATTACH DATABASE 'old.db' AS arc|
+none
+CREATE TRIGGER trg_|
+none
+CREATE VIEW Lo|
+none
+CREATE VIRTUAL TABLE Tr|
+none
+CREATE INDEX idx_tr|
+none
+CREATE INDEX archive.idx_|
+none
+CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, La|
+none
+ALTER TABLE Track RENAME COLUMN Composer TO Wr|
+none
+SAVEPOINT |
+none
+gap: open, from the second independent review
+PRAGMA user_version = 4|
+none
+SELECT * FROM Track LIMIT 10, 2|
+none
+SELECT Title AS [My Ti|
+none
+SELECT 1 AS `al|
+none
+WITH RECURSIVE tr|
+none
+SELECT * FROM Track t JOIN Album al|
+none
+INSERT INTO Genre (Name) VALUES ('Ro|')
+none
