@@ -621,7 +621,7 @@ fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usi
 }
 
 /// Whether the cursor sits inside a string, a quoted name or a comment.
-fn inside_text_or_comment(tokens: &[Token], cursor: usize) -> bool {
+pub(crate) fn inside_text_or_comment(tokens: &[Token], cursor: usize) -> bool {
     tokens.iter().any(|token| {
         let quoted = matches!(
             token.kind,

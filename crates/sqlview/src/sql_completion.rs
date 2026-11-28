@@ -43,10 +43,13 @@ impl SqlCompletionProvider {
 /// pop the menu up mid-sentence.
 fn space_opens_menu(text: &str, offset: usize) -> bool {
     let before = text.get(..offset).unwrap_or_default().trim_end();
-    let word_start = before
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .map_or(0, |index| index + 1);
-    let word = &before[word_start..];
+    let word_len: usize = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .map(char::len_utf8)
+        .sum();
+    let word = &before[before.len() - word_len..];
     OPENS_ON_SPACE
         .iter()
         .any(|keyword| keyword.eq_ignore_ascii_case(word))
@@ -70,7 +73,10 @@ impl CompletionProvider for SqlCompletionProvider {
         let schema = self.schema.borrow().clone();
         let completions = complete(&text_string, offset, &schema, self.dialect);
         // The menu highlights as many leading characters as the filter text is long.
-        let typed = text_string[completions.replace.clone()].to_string();
+        let typed = text_string
+            .get(completions.replace.clone())
+            .unwrap_or_default()
+            .to_string();
         let start = text.offset_to_position(completions.replace.start);
         let end = text.offset_to_position(completions.replace.end);
         let items = completions

@@ -53,6 +53,12 @@ const MAX_SUGGESTIONS: usize = 200;
 /// Suggestions for the cursor at byte `cursor` of `text`.
 pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let cursor = cursor.min(text.len());
+    if crate::scope::inside_text_or_comment(&crate::tokenize(text, dialect), cursor) {
+        return Completions {
+            replace: cursor..cursor,
+            suggestions: Vec::new(),
+        };
+    }
     let statement = statement_around(text, cursor, dialect);
     let scope = analyze(&text[statement.clone()], cursor - statement.start, dialect);
     let completer = Completer {
@@ -73,6 +79,8 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
 /// the statement's last token. Empty, at the cursor, when a `;` lies between.
 fn statement_around(text: &str, cursor: usize, dialect: Dialect) -> Range<usize> {
     match statement_at(text, cursor, dialect) {
+        // The cursor is above the first statement (in a leading comment, say).
+        Some(statement) if statement.start > cursor => cursor..cursor,
         Some(statement) if statement.end >= cursor => statement,
         Some(statement) if !text[statement.end..cursor].contains(';') => statement.start..cursor,
         _ => cursor..cursor,
@@ -966,8 +974,26 @@ mod tests {
     }
 
     #[test]
+    fn nothing_inside_a_comment_after_a_statement() {
+        assert!(labels("SELECT 1;\n-- comm|ent").is_empty());
+    }
+
+    #[test]
     fn nothing_inside_strings() {
         assert!(labels("SELECT * FROM customers WHERE name = 'ab|'").is_empty());
+    }
+
+    #[test]
+    fn a_cursor_above_the_first_statement_is_safe() {
+        assert!(
+            labels("-- my no|te\nSELECT 1").is_empty(),
+            "nothing inside a comment"
+        );
+        assert_eq!(
+            labels("  |  SELECT 1")[0],
+            "SELECT",
+            "a statement can start here"
+        );
     }
 
     #[test]
