@@ -8,11 +8,10 @@ We want sqlview to open about as fast as a Mac app can. Before promising a numbe
 
 One number: the time from the moment our program starts running (`main()`) to the moment the first frame is actually on screen.
 
-We built three tiny programs and timed each one five times on the same MacBook Pro (Apple Silicon, macOS 27):
+We built tiny programs and timed each one five times on the same MacBook Pro (M1 Pro class, macOS 27):
 
 1. **An empty AppKit window.** A few dozen lines of Swift that open a standard Mac window and paint it one color with Metal, the GPU API. Nothing else. This is the fastest any Mac app with a GPU-drawn window can reasonably be, so we call it **the floor**.
 2. **A bare GPUI window.** The same idea in GPUI: one window with one line of text.
-3. **The same, with gpui-component.** GPUI plus its widget library, whose setup we know is slow.
 
 ## What we found
 
@@ -41,7 +40,7 @@ That's strict: GPUI's own ~15 ms already uses most of it. It's honest, because i
 
 - **Measure the floor before setting a target.** Without the AppKit baseline, "GPUI takes 155 ms" sounds like a framework problem. With it, almost all of that is the platform.
 - **Wall time isn't CPU time.** A third of startup is waiting, so making our code faster won't remove it. Doing less before the first frame will.
-- **Widget-library setup is where earlier attempts lost time.** gpui-component checks every installed font when it starts, which cost a previous prototype about 130 ms. We have to set it up so that check never runs.
+- **Widget-library setup is where earlier attempts lost time.** gpui-component checks every installed font when it starts, which costs about 190 ms. We have to set it up so that check never runs.
 
 ## Where we can still improve
 
@@ -51,3 +50,14 @@ These are candidates for the dedicated optimization pass, not things we're doing
 - Move the keyboard-layout lookup after the first frame (~9 ms).
 - Measure a real `.app` launch from the Dock or Finder, not only from a terminal. macOS takes a different path there.
 - Check whether parts of the floor itself can be overlapped, for example creating the GPU device while macOS finishes launching.
+
+## Update: the first real screen
+
+*2026-11-27, later the same day.*
+
+The first sqlview window (the welcome screen, with gpui-component) now runs through `scripts/check-budgets.sh`. Two things changed how we measure:
+
+- **Both apps run from an app bundle.** Launching a binary from inside a `.app` costs about 30 ms more than launching the bare binary, because macOS does extra work for apps. Comparing a bundled sqlview against an unbundled floor would have blamed us for that, so the floor is bundled too.
+- **20 runs each, alternating,** so both see the same machine conditions, reported as a median with the spread.
+
+Result: **sqlview's first frame lands 12.7 ms after the empty window's** (median 168 ms against 155 ms), inside the 20 ms budget. Naming the fonts in our themes took gpui-component's setup from about 190 ms to about 1 ms.

@@ -8,7 +8,7 @@
 
 ---
 
-sqlview opens in milliseconds, stays light on memory, and still has the features you reach for every day: completion that understands joins, formatting on a hotkey, workspaces and saved queries, row editing with a clear commit step, and full Postgres schema browsing.
+sqlview aims to be quick to open, light on memory, and still have the features you reach for every day: completion that understands joins, formatting on a hotkey, workspaces and saved queries, row editing with a clear commit step, and full Postgres schema browsing.
 
 Built in Rust with [GPUI](https://www.gpui.rs). Early development.
 

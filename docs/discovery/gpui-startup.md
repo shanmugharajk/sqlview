@@ -120,7 +120,7 @@ Ranked by expected savings on top of the floor:
    - Spawn update checks after the window, like Zed's `authenticate`.
 6. **Keep SVG assets free of `<text>`.** Otherwise the first such icon triggers `fontdb::load_system_fonts()`, an unmeasured system-wide font scan ([svg_renderer.rs:140-145][gpui-svg]).
 7. **For cold launches only: an `MTLBinaryArchive` for GPUI's 9 pipelines, upstream.** This only pays off once item 2 is done; there is no warm-launch gain.
-8. **Measure "our time" separately from the floor.** Use in-process marks at our `run` callback, after `open_window` returns, and in `on_next_frame`, as in the harness used here. Gate the budget on the delta against the bare-GPUI baseline, because absolute `main()` → frame time cannot reach 20 ms with AppKit and Metal.
+8. **Measure "our time" separately from the floor.** Use in-process marks at our `run` callback, after `open_window` returns, and in `on_next_frame`, as in the harness used here. Gate the budget on the delta against a baseline, because absolute `main()` → frame time cannot reach 20 ms with AppKit and Metal. *(Resolved: the budget is measured against an empty AppKit window; see [foundation decisions](../discussions/foundation-decisions.md).)*
 
 ## Open questions
 
@@ -153,4 +153,5 @@ Ranked by expected savings on top of the floor:
 - [apple-toolchain]: https://developer.apple.com/forums/thread/787221 and https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components
 - [wwdc20]: https://developer.apple.com/videos/play/wwdc2020/10615/ (Metal binary archives)
 - [wwdc22]: https://developer.apple.com/videos/play/wwdc2022/10102/ (offline pipeline compilation)
-- Measurements in this note: throwaway Rust harnesses (a headless `MetalRenderer` and `AppleTextSystem` micro-benchmark, and a minimal `gpui-pre` app with phase timestamps), run on this machine 2026-11-27. They are not committed.
+- Prior measurements from an earlier, unpublished prototype on the same machine.
+- Measurements in this note: throwaway Rust harnesses (a headless `MetalRenderer` and `AppleTextSystem` micro-benchmark, and a minimal `gpui-pre` app with phase timestamps), run on this machine 2026-11-27. They were throwaway; the measurement that matters is now repeatable with `scripts/check-budgets.sh`.
