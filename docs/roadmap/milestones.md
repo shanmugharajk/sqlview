@@ -102,7 +102,7 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 - Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition from the server's `pg_get_*def` functions
 - SQLite: tables, views, indexes, triggers, with their definitions
 - Filter the tree; extension-owned objects hidden by default
-- Schema cache on disk, so a reopened tab completes before it reconnects
+- ✅ Schema cache on disk, so a reopened tab completes before it connects
 
 ## M6 · Workspaces ⬜
 
