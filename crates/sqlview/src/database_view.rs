@@ -33,6 +33,8 @@ use crate::sql_highlighter::SqlHighlighter;
 const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
 const SIDEBAR_WIDTH: Pixels = px(240.);
 const TITLE_BAR_HEIGHT: Pixels = px(40.);
+/// Dense enough for data, roomy enough to read.
+const GRID_ROW_HEIGHT: f32 = 24.;
 
 /// A Postgres password the user typed, and what to do with the Keychain.
 #[derive(Default)]
@@ -487,7 +489,13 @@ impl Render for DatabaseView {
                                     resizable_panel()
                                         .size(px(260.))
                                         .size_range(px(80.)..px(2000.))
-                                        .child(Editor::new(&self.editor).h_full().bordered(false)),
+                                        .child(
+                                            // Full-bleed: no field styling of its own.
+                                            Editor::new(&self.editor)
+                                                .h_full()
+                                                .bordered(false)
+                                                .appearance(false),
+                                        ),
                                 )
                                 .child(resizable_panel().child(self.render_results_area(cx))),
                         ),
@@ -585,10 +593,11 @@ impl DatabaseView {
         if has_columns {
             let switcher = (table.result_count() > 1).then(|| self.render_result_switcher(cx));
             return area.children(switcher).child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(DataTable::new(&self.results).bordered(false).xsmall()),
+                div().flex_1().min_h_0().child(
+                    DataTable::new(&self.results)
+                        .bordered(false)
+                        .with_size(px(GRID_ROW_HEIGHT)),
+                ),
             );
         }
         let theme = cx.theme();
