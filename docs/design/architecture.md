@@ -1,90 +1,130 @@
 # Architecture
 
+*Status: in progress. Parts marked **(planned)** describe code that doesn't exist yet.*
+
 sqlview is a Cargo workspace. The app crate is the only one that knows about GPUI; everything else is plain Rust that can be tested without a window.
 
 ```
 crates/
   sqlview/            the macOS app: windows, views, actions, themes (GPUI + gpui-component)
-  sqlview-driver/     the driver abstraction: connections, queries, values, schema, row edits
-  sqlview-sqlite/     the SQLite driver (rusqlite, bundled SQLite)
-  sqlview-postgres/   the Postgres driver (postgres crate, TLS through macOS Security.framework)
-  sqlview-sql/        SQL language tools: lexer, highlighting, scope analysis, completion, formatting
-  sqlview-store/      what we remember between launches: workspaces, saved queries, open tabs, recents
-xtask/                developer tasks (`cargo xtask icon`, `cargo xtask bundle`)
+  sqlview-driver/     (planned) the driver abstraction: sessions, execution events, values, schema, row edits
+  sqlview-sqlite/     (planned) the SQLite driver (rusqlite, bundled SQLite)
+  sqlview-postgres/   (planned) the Postgres driver (tokio-postgres, TLS through macOS Security.framework)
+  sqlview-sql/        (planned) SQL language tools: lexer, statement splitting, scope, completion, formatting
+  sqlview-store/      (planned) what we remember between launches: tabs, workspaces, recents, history, schema cache
+xtask/                developer tasks: `cargo xtask icon`, `cargo xtask bundle`
 assets/brand/         the icon and palette
 scripts/              budget checks
-docs/                 this file, the roadmap, the decision log and notes
+docs/                 this file, the roadmap, research, the decision log and experiments
 ```
 
 Dependencies point one way: `sqlview` → `sqlview-{sqlite,postgres,sql,store}` → `sqlview-driver`. The UI receives a `Box<dyn Driver>` and never names SQLite or Postgres.
 
 ## The driver abstraction
 
-Everything a dialect knows lives behind three traits in `sqlview-driver`:
+Everything a dialect knows lives behind traits in `sqlview-driver`:
 
-- **`Driver`** opens a `Connection` from a `ConnectionConfig` (a SQLite path, or Postgres host, port, user and database). It also describes the dialect: its name, how to quote an identifier, its keywords and functions, and what it can do (schemas, materialized views, sequences, and so on).
-- **`Connection`** runs SQL and returns a `QueryResult`: columns, then rows arriving in batches. It loads a `Schema` snapshot. It applies a `RowEditBatch`. It hands out a `CancelHandle` that works from any thread.
-- **`Schema`** is plain data: namespaces, then tables, views, materialized views, functions, triggers, indexes and sequences, each with columns, keys and foreign keys. Its definitions are fetched on demand as source text.
+- **`Driver`** opens sessions from a `ConnectionConfig` and describes its dialect: name, identifier quoting, keywords, functions, statement splitting, and what it supports (schemas, materialized views, sequences, and so on). Statement splitting belongs to the dialect because only it knows about `$tag$` bodies in Postgres or `;` inside SQLite trigger bodies.
+- **`Session`** is one live database session. It executes SQL, reports whether a transaction is open, loads schema, and applies row edits. It hands out a `CancelHandle`.
+- **`ConnectionConfig`** covers everything needed to connect: a SQLite path (or `:memory:`), or a Postgres host, port, Unix socket, user, database, `sslmode` and certificates, connect timeout and options. Passwords are never stored in it; they come from the Keychain or `.pgpass` at connect time.
 
-Values cross the boundary as a small `Value` enum (null, integer, float, text, bytes, and so on) plus the column's declared type name. The grid formats them; it never interprets dialect types.
+The traits are synchronous. Each session runs on its own worker thread (below), so blocking there is fine, and each driver can use its library's natural API.
 
-The traits are synchronous and blocking. That keeps each driver simple and lets it use its library's natural API, with no async runtime in the driver code.
+### Execution is a stream of events
 
-## The connection model: one thread per connection
+Real SQL doesn't return "a result". A script can return several result sets, command tags ("UPDATE 3"), notices and an error with a position. So executing SQL pushes events to a sink:
 
-Each open connection lives on its own worker thread. The app talks to it through a `ConnectionHandle`, which sends a request over a channel and gets back a future that GPUI awaits on the main thread. So:
+```
+ResultStarted { columns }   rows are coming for one statement
+Rows { batch }              a batch of rows; the sink answers "continue" or "stop"
+StatementDone { tag, rows_affected }
+Notice { message }
+Failed { message, position }
+```
+
+The sink's answer gives back-pressure: the UI can stop a huge result without the driver buffering it.
+
+### Values
+
+Values cross the boundary as a small `Value` enum: null, bool, integer, float, **exact decimal (kept as text, never a float)**, text, bytes, and a raw fallback that holds the server's text form for types we don't decode (ranges, geometry, extension types). Each column carries a type-kind hint (numeric, text, temporal, boolean, binary, JSON, array, other) so the grid can align and format without knowing the dialect. SQLite values are tagged per cell, since a SQLite column can hold mixed types.
+
+Postgres type mapping gets its own spike before the driver is finished: render every built-in type and round-trip edits on each.
+
+## Sessions and threads
+
+**One session per query tab, opened lazily** when the tab first runs something. A tab's session state (open transaction, `search_path`, temp tables, `SET ROLE`) belongs to that tab, as it does in psql.
+
+Each session lives on its own worker thread. The app talks to it through a `SessionHandle`, which sends a request over a channel and returns a future that GPUI awaits on the main thread:
 
 - **The UI thread never touches a database.** A slow server cannot freeze a frame.
-- **Requests to one connection run in order.** This matches how a database session behaves anyway: a transaction, `SET search_path`, temp tables.
-- **Cancel goes around the queue.** `CancelHandle` calls `sqlite3_interrupt` or sends a Postgres cancel request directly, so Esc works even while a query is running.
-- **Schema loading uses a second connection,** so introspection never waits behind a long query.
+- **Requests to one session run in order.**
+- **Cancel goes around the queue.** A `CancelHandle` calls `sqlite3_interrupt`, or sends a Postgres cancel request, which opens its own network connection, so it runs on a background thread. Every cancel is tied to a request id, so it can never hit the next query by mistake. Connecting can be cancelled too.
 
-Connecting starts after the first frame. The tab shows "Connecting…" right away, and the editor, saved queries and completion work while it connects (see the schema cache below).
+**Schema loading uses one shared introspection session per database**, which closes itself when idle, so browsing the schema never waits behind a long query. Some things only the tab's own session can see: temp tables, uncommitted DDL, its `search_path`, and for SQLite, `:memory:` and attached databases. For those, introspection runs on the tab's session.
+
+**Reconnecting:** when a session's connection drops (the laptop slept, the server restarted), the tab says so and reconnects on the next run, never silently mid-transaction.
+
+**Postgres:** `tokio-postgres` runs inside the worker thread on a small single-threaded Tokio runtime. That gives us connect timeouts, cancellation, notices and streaming without buffering. The runtime is created on the first Postgres connection, so SQLite users and startup never pay for it.
 
 ## Results
 
-Rows stream in batches. The grid shows the first batch the moment it arrives, while the rest keeps loading on the worker. Results are held in compact column-oriented blocks, not as one allocation per cell. Each result has a memory cap; past it, loading pauses and the status bar offers "load more". Long text and blobs are kept in full but displayed truncated.
+Rows arrive in batches and the grid shows the first batch the moment it lands. Results are held in compact column-oriented blocks, not one allocation per cell.
+
+**Result lifecycle:** *streaming* → *complete*, or *streaming* → *capped* → *closed*. Each result has a memory cap counted in bytes, not rows, because one wide row can be large. When it's reached, sqlview stops reading, closes the statement and says so ("showing the first 48 MB of rows"). Nothing stays paused holding a cursor, a snapshot or a lock, so the session is immediately free for the next query or a row-edit commit. Fetching more re-runs with a bigger cap; exporting streams the full result straight to disk.
+
+Large values (long text, big `bytea`) are stored in full up to a per-value limit, displayed truncated, and fetched in full on demand.
+
+We never rewrite the user's SQL: no appended `LIMIT`.
+
+## Row editing
+
+Row editing works on a **table data view** (opening a table shows its rows), where every column's origin is known. Editing arbitrary query results comes later, once column-origin metadata is in place.
+
+- A row is identified by its primary key, or by `rowid` for SQLite rowid tables. Without one, the view is read-only and says why.
+- Edits are staged: changed cells are tinted, new and deleted rows are marked, and the generated SQL can be reviewed before committing.
+- **Commit** runs every change in one transaction. If the user's session already has a transaction open, the changes go inside a `SAVEPOINT` and the user's transaction stays theirs to commit. Each `UPDATE` and `DELETE` matches the primary key **and the original values of the edited cells**, so it also catches someone else's change since the rows were read. Every statement must affect exactly one row, or everything rolls back and the row is named. Postgres commits set a `lock_timeout`, so a commit can't hang on a lock.
 
 ## SQL language tools
 
 `sqlview-sql` works on a forgiving lexer, not a full parser, because the text in an editor is half-written most of the time.
 
-- **Highlighting** comes from the lexer. We skip a tree-sitter SQL grammar: one of them was ~13 MB of parse tables, more than a quarter of our size budget.
-- **Completion** builds the scope around the cursor: the tables, aliases, CTEs and subqueries in the current statement. It suggests columns per alias and `JOIN … ON` conditions from foreign keys, using the schema snapshot.
-- **Formatting** runs behind our own `format(sql, dialect)` function. It starts on the `sqlformat` crate (MIT/Apache-2.0); if that falls short on dialect details, we replace it without touching callers.
-
-The dialect comes from the driver's description, so this crate never depends on a driver.
+- **Highlighting** comes from the lexer. We skip tree-sitter SQL grammars; one was ~13 MB of parse tables.
+- **Completion** builds the scope around the cursor: tables, aliases, CTEs and subqueries in the current statement. It suggests columns per alias and `JOIN … ON` conditions from foreign keys. Foreign keys for a whole schema load in one query, so join suggestions work on tables you haven't opened.
+- **Formatting** runs behind our own `format(sql, dialect)` function. It starts on the `sqlformat` crate; if that falls short on Postgres specifics, we replace it without touching callers.
 
 ## Persistence
 
 `sqlview-store` keeps everything under `~/Library/Application Support/sqlview/`:
 
-- **Open tabs (hot exit).** Every tab, including Untitled ones, is saved a moment after you stop typing, and on quit. On launch they come back with their text, cursor and connection. Nothing ever forces a save.
-- **Workspaces.** A workspace is a named set of connections and saved queries. Saved queries are plain `.sql` files in the workspace's folder, so they work with git and any editor. The workspace's own settings sit next to them in a small JSON file.
-- **Recents** feed the welcome screen.
-- **Schema cache.** The last schema snapshot for each connection is saved, so completion works the instant a tab reopens, before the connection is even back.
+- **Open tabs (hot exit).** A small manifest lists the open tabs, and each tab's text lives in its own file, so saving one tab never rewrites the others. A tab is saved half a second after you stop typing, and on quit. Untitled tabs come back as Untitled-N with their text, cursor and connection. Nothing ever forces a save. Writes go to a temp file, are flushed to disk, then renamed into place.
+- **Workspaces.** A workspace is a folder with your saved queries as plain `.sql` files (they work with git and any editor) and a small settings file listing its connections by host, port, database and user. Passwords are never in it.
+- **History, recents and the schema cache** live in a SQLite database opened after the first frame. The schema cache is keyed by connection and invalidated after DDL, so a reopened tab completes instantly, before it has even reconnected.
+- **One instance at a time:** a lock file stops two copies of sqlview from writing the same files.
 
-Passwords never touch these files. They live in the macOS Keychain.
-
-Writes are atomic (write a temp file, then rename), so a crash never leaves a half-written file.
+Passwords live in the macOS Keychain. Keychain prompts are tied to the app's code signature, so they only stop repeating once releases are signed with a stable identity (see the roadmap).
 
 ## Startup
 
-The rule: **nothing runs before the first frame unless it's needed to draw it.** Before the first frame we read one small file (the open tabs) and build the window. After it we connect, load schema caches, warm fonts, and so on.
+The rule: **nothing runs before the first frame unless it's needed to draw it.** Before the first frame we read the tab manifest and build the window. After it we open the store, connect, load schema caches and so on.
 
-Known costs to keep off the startup path:
+Known costs we keep off the startup path:
 
-- gpui-component checks every installed font unless the theme names its fonts explicitly. We always name them.
-- We don't load syntax-highlighting grammars.
-- Keychain access happens only when connecting, on the worker thread.
+- gpui-component scans every installed font unless the theme names its fonts. Our themes always name them, which took its setup from about 190 ms to about 1 ms.
+- No syntax grammars to load.
+- Keychain access only when connecting, on the worker thread.
+- gpui-kit compiles GPUI's shaders at runtime. That's about 1 ms with a warm cache but about 200 ms on the first launch after an install or update. It's on the optimization list.
 
 ## Budgets and how they're measured
 
-| Budget | Target | Measured by |
-|---|---|---|
-| App size | ≤ 50 MB | Size of the release `.app` bundle on disk |
-| Startup | First frame ≤ 20 ms after an empty AppKit window's | `main()` → first frame presented, median of 10 runs. The app and a minimal AppKit + Metal window run back to back, so the platform's own launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). |
-| Connection ready → usable | ≤ 30 ms | From the driver reporting "connected" to the tab's schema, completion and Run button being live, traced in-process against a SQLite file |
-| Idle memory | measured in the first milestone, then fixed as a budget | Physical footprint (`footprint`) with the welcome screen open |
+`scripts/check-budgets.sh` builds the shipping app, runs every measurement and fails if one is over. Each run is a fresh process, measured with a warm cache.
 
-`scripts/check-budgets.sh` builds the release app, runs each measurement and fails if one is over.
+| Budget | Target | How it's measured | Latest |
+|---|---|---|---|
+| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen, median of 20 runs. Both sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) run as app bundles, alternately, so the platform's launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | 12.7 ms over (168 vs 155 ms) |
+| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 13.4 MB |
+| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open | 51 MB |
+| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle | 0.01 s |
+| Connection ready → usable | ≤ 30 ms **(planned)** | From the driver reporting "connected" to the tab's schema, completion and Run button being live, for SQLite and Postgres | — |
+| Memory with a large result | to be set in M1 **(planned)** | Footprint after loading a 1M-row result | — |
+
+*Latest: 2026-11-27, Apple Silicon (M1 Pro class) laptop, macOS 27.*
