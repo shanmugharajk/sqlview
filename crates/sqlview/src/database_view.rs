@@ -106,6 +106,8 @@ impl DatabaseView {
             );
             editor
         });
+        // The cursor waits in the editor, ready to type.
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
         let results = cx.new(|cx| TableState::new(ResultsTable::default(), window, cx));
 
         Self {
@@ -313,13 +315,7 @@ impl Render for DatabaseView {
                             .border_color(cx.theme().border)
                             .child(Editor::new(&self.editor).h_full().bordered(false)),
                     )
-                    .child(div().flex_1().min_h_0().map(|area| {
-                        if matches!(self.run, RunState::Idle) {
-                            area.child(results_placeholder(cx))
-                        } else {
-                            area.child(DataTable::new(&self.results).bordered(false).small())
-                        }
-                    }))
+                    .child(self.render_results_area(cx))
                     .child(self.render_status(cx)),
             )
     }
@@ -492,6 +488,56 @@ impl DatabaseView {
             })
     }
 
+    /// The grid when there are columns to show; otherwise a message that says what happened.
+    fn render_results_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_columns = !self.results.read(cx).delegate().result().columns.is_empty();
+        let area = div().flex_1().min_h_0();
+        if has_columns {
+            return area.child(DataTable::new(&self.results).bordered(false).small());
+        }
+        let theme = cx.theme();
+        let (message, detail, color) = match &self.run {
+            RunState::Idle => (
+                "Run a query, or pick a table on the left, to see rows here.".to_string(),
+                None,
+                theme.muted_foreground,
+            ),
+            RunState::Running(_) => ("Running…".to_string(), None, theme.muted_foreground),
+            RunState::Finished(run, RunOutcome::Succeeded { elapsed }) => (
+                if run.rows_affected > 0 {
+                    format!("{} rows changed", format_count(run.rows_affected as usize))
+                } else {
+                    "Done".to_string()
+                },
+                Some(format!("in {}", format_duration(*elapsed))),
+                theme.muted_foreground,
+            ),
+            RunState::Finished(_, RunOutcome::Cancelled) => {
+                ("Cancelled".to_string(), None, theme.muted_foreground)
+            }
+            RunState::Finished(_, RunOutcome::Failed { message, location }) => {
+                (message.clone(), location.clone(), theme.danger)
+            }
+        };
+        area.child(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .px(px(24.))
+                .child(div().text_sm().text_color(color).child(message))
+                .children(detail.map(|detail| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(detail)
+                })),
+        )
+    }
+
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rows = self.results.read(cx).delegate().result().row_count();
@@ -578,17 +624,6 @@ fn format_count(count: usize) -> String {
         grouped.push(digit);
     }
     grouped
-}
-
-fn results_placeholder(cx: &App) -> impl IntoElement {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child("Run a query, or pick a table on the left, to see rows here.")
 }
 
 fn sidebar_heading(text: String, cx: &App) -> impl IntoElement {
