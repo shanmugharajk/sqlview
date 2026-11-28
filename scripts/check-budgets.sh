@@ -14,6 +14,8 @@ SIZE_BUDGET_MB=50
 IDLE_MEMORY_BUDGET_MB=60  # provisional, measured on the welcome screen
 IDLE_CPU_BUDGET_SECONDS=0.05  # CPU time used over 10 idle seconds
 LARGE_RESULT_BUDGET_MB=96  # memory growth for 1M rows x 5 columns
+CONNECT_BUDGET_MS=30       # connection ready -> tables on screen
+DEV_POSTGRES_URL="postgres://sqlview:sqlview@localhost:54329/shop?sslmode=disable"
 
 APP=target/dist/sqlview.app
 BINARY="$APP/Contents/MacOS/sqlview"
@@ -107,6 +109,24 @@ is_within "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" && ok=1 || ok=0
 report "idle memory" "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" MB "$ok"
 is_within "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" && ok=1 || ok=0
 report "idle CPU (10 s)" "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" s "$ok"
+
+# Connection ready -> usable: median of 10 runs for SQLite, and for the dev
+# Postgres when it's running. The app connects once its window has settled.
+connect_median() {
+    for _ in $(seq 10); do
+        SQLVIEW_TRACE=connect "$BINARY" "$1" 2>&1 | awk '/usable/ { print $2 }'
+    done | stats | awk '{ print $1 }'
+}
+sqlite_connect_ms=$(connect_median target/bench/bench.db)
+is_within "$sqlite_connect_ms" "$CONNECT_BUDGET_MS" && ok=1 || ok=0
+report "SQLite ready -> usable" "$sqlite_connect_ms" "$CONNECT_BUDGET_MS" ms "$ok"
+if nc -z localhost 54329 2>/dev/null; then
+    postgres_connect_ms=$(connect_median "$DEV_POSTGRES_URL")
+    is_within "$postgres_connect_ms" "$CONNECT_BUDGET_MS" && ok=1 || ok=0
+    report "Postgres ready -> usable" "$postgres_connect_ms" "$CONNECT_BUDGET_MS" ms "$ok"
+else
+    echo "Postgres ready -> usable: skipped (start it with docker compose -f dev/compose.yaml up -d)"
+fi
 
 # A large result: every row of 1M orders, loaded the way the app loads them.
 large_result_mb=$(target/release/examples/result_memory target/bench/bench.db | awk '/footprint growth/ { print $3 }')
