@@ -11,7 +11,7 @@ use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
 
 use crate::actions::{CopyRow, DeleteRow, SetNull};
-use crate::grid_edits::{GridEdits, Shown};
+use crate::grid_edits::{GridEdits, Shown, value_text};
 use crate::result_set::{ResultSet, copy_text, display_text};
 use sqlview_sql::row_edits::Value;
 
@@ -50,6 +50,8 @@ pub struct CellEditing {
     pub row: usize,
     pub column: usize,
     pub input: Entity<InputState>,
+    /// What the field started with, to tell whether anything was typed.
+    pub opened_with: String,
 }
 
 #[derive(Default)]
@@ -110,8 +112,10 @@ impl ResultsTable {
             .map_or(Shown::Original, |edits| edits.shown(result, row, column));
         match shown {
             Shown::Original => copy_text(result.cell(row, column)),
-            Shown::Changed(Value::Text(text)) | Shown::New(Some(Value::Text(text))) => text,
-            Shown::Changed(Value::Null) | Shown::New(_) => String::new(),
+            Shown::Changed(value) | Shown::New(Some(value)) => {
+                value_text(&value).unwrap_or_default()
+            }
+            Shown::New(None) => String::new(),
         }
     }
 
@@ -218,10 +222,16 @@ impl ResultsTable {
 }
 
 /// A cell whose value was edited, in `color`.
-fn edited_cell(value: Value, color: Hsla, theme: &gpui_kit::component::theme::Theme) -> AnyElement {
-    match value {
-        Value::Null => muted_cell("NULL", theme),
-        Value::Text(text) => div()
+fn edited_cell(value: Value, color: Hsla) -> AnyElement {
+    match value_text(&value) {
+        // A NULL staged by an edit is tinted too, unlike one already there.
+        None => div()
+            .text_size(px(NULL_TEXT_SIZE))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color.opacity(0.8))
+            .child("NULL")
+            .into_any_element(),
+        Some(text) => div()
             .text_size(px(CELL_TEXT_SIZE))
             .truncate()
             .text_color(color)
@@ -316,10 +326,10 @@ impl TableDelegate for ResultsTable {
                 None
             };
             match edits.shown(result, row, column) {
-                Shown::Changed(value) => return edited_cell(value, theme.warning, theme),
+                Shown::Changed(value) => return edited_cell(value, theme.warning),
                 Shown::New(value) => {
                     return match value {
-                        Some(value) => edited_cell(value, theme.success, theme),
+                        Some(value) => edited_cell(value, theme.success),
                         None => muted_cell("DEFAULT", theme),
                     };
                 }

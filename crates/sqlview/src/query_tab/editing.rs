@@ -8,12 +8,12 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::Column;
+use sqlview_driver::{Column, TypeKind};
 use sqlview_sql::row_edits::{self, Value};
 
-use super::{QueryTab, TableView};
+use super::{QueryTab, RunState, TableView};
 use crate::actions::{AddRow, CancelCellEdit, CommitEdits, DeleteRow, DiscardEdits, SetNull};
-use crate::grid_edits::{EditTarget, GridEdits};
+use crate::grid_edits::{EditTarget, GridEdits, typed_value, value_of};
 use crate::results_table::CellEditing;
 
 /// Staged edits for a table shown whole, if every key column came back.
@@ -31,7 +31,9 @@ pub(super) fn edits_for(view: TableView, columns: &[Column]) -> Option<GridEdits
 }
 
 impl QueryTab {
-    /// Double-click: types into the cell, in place.
+    /// Double-click: types into the cell, in place. Only once the table has
+    /// loaded, and never while a commit is under way: the rows mustn't shift
+    /// under an edit.
     pub fn begin_cell_edit(
         &mut self,
         row: usize,
@@ -40,31 +42,66 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.finish_cell_edit(true, cx);
+        if self.committing || !matches!(self.run, RunState::Finished(..)) {
+            return;
+        }
         let text = {
             let table = self.results.read(cx).delegate();
             if table.edits().is_none() {
                 return;
             }
+            let is_binary = table
+                .result()
+                .columns
+                .get(column)
+                .is_some_and(|info| info.kind == TypeKind::Binary);
+            if is_binary {
+                self.note = Some("Binary values can't be edited in the grid.".into());
+                cx.notify();
+                return;
+            }
             table.editable_text(row, column)
         };
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        self.cell_input = Some(cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.finish_cell_edit(true, cx);
-            }
-        }));
+        // The grid's field holds one line: editing in it would flatten the value.
+        if text.contains(['\n', '\r', '\t']) {
+            self.note =
+                Some("Values with line breaks or tabs can't be edited in the grid yet.".into());
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text.clone()));
+        self.cell_input =
+            Some(
+                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        // ↩ keeps the value and goes back to the grid, where ⌘S commits.
+                        InputEvent::PressEnter { .. } => {
+                            this.finish_cell_edit(true, cx);
+                            let grid = this.results.focus_handle(cx);
+                            window.focus(&grid, cx);
+                        }
+                        InputEvent::Blur => this.finish_cell_edit(true, cx),
+                        _ => {}
+                    }
+                }),
+            );
         input.update(cx, |input, cx| input.focus(window, cx));
         self.results.update(cx, |table, cx| {
-            table
-                .delegate_mut()
-                .set_editing(Some(CellEditing { row, column, input }));
+            table.delegate_mut().set_editing(Some(CellEditing {
+                row,
+                column,
+                input,
+                opened_with: text,
+            }));
             // The cell's field only exists while its row is drawn.
             table.scroll_to_row(row, cx);
             cx.notify();
         });
     }
 
-    /// Ends typing in a cell, keeping what was typed or not.
+    /// Ends typing in a cell. What was typed is staged only if it differs
+    /// from what the cell showed: opening a cell and leaving it changes
+    /// nothing (a NULL stays NULL, a DEFAULT stays DEFAULT).
     pub(super) fn finish_cell_edit(&mut self, keep: bool, cx: &mut Context<Self>) {
         self.cell_input = None;
         self.results.update(cx, |table, cx| {
@@ -73,10 +110,19 @@ impl QueryTab {
             };
             let (row, column) = (editing.row, editing.column);
             let text = editing.input.read(cx).value().to_string();
+            let changed = text != editing.opened_with;
             let delegate = table.delegate_mut();
             delegate.set_editing(None);
-            if keep && let Some((edits, result)) = delegate.edits_mut() {
-                edits.set(result, row, column, Value::Text(text));
+            if keep
+                && changed
+                && let Some((edits, result)) = delegate.edits_mut()
+            {
+                let value = if edits.is_new(result, row) {
+                    Value::Text(text)
+                } else {
+                    typed_value(&text, &value_of(result.cell(row, column)))
+                };
+                edits.set(result, row, column, value);
             }
             cx.notify();
         });
@@ -94,14 +140,17 @@ impl QueryTab {
 
     /// The row and column the context menu (or the selection) points at.
     fn menu_target(&mut self, cx: &mut Context<Self>) -> Option<(usize, Option<usize>)> {
+        // The cell right-clicked, not whatever happens to be selected.
+        let clicked = self.menu_cell.take();
         self.results.update(cx, |table, _| {
             let selection = table.selection();
-            let column = match selection {
-                gpui_kit::component::table::TableSelection::Cell(_, column) => Some(column),
-                _ => None,
-            };
             let row = table.delegate_mut().take_menu_row(selection)?;
-            Some((row, column))
+            Some((
+                row,
+                clicked
+                    .filter(|(clicked_row, _)| *clicked_row == row)
+                    .map(|(_, column)| column),
+            ))
         })
     }
 
@@ -180,6 +229,15 @@ impl QueryTab {
             .collect()
     }
 
+    /// Whether edits are staged and not yet committed.
+    pub fn has_staged_edits(&self, cx: &App) -> bool {
+        self.results
+            .read(cx)
+            .delegate()
+            .edits()
+            .is_some_and(|edits| !edits.is_empty())
+    }
+
     /// ⌘S in the grid: commits every staged edit, or none. Then the table is
     /// shown again, as the database now has it.
     pub(super) fn commit_edits(&mut self, _: &CommitEdits, _: &mut Window, cx: &mut Context<Self>) {
@@ -196,6 +254,11 @@ impl QueryTab {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let Ok(done) = reply.recv_async().await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.committing = false;
+                    this.note = Some("The session stopped before the commit finished.".into());
+                    cx.notify();
+                });
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -204,6 +267,9 @@ impl QueryTab {
                 match done.outcome {
                     Ok(()) => {
                         this.reviewing = false;
+                        // They're in the database now; the reload shows them.
+                        this.results
+                            .update(cx, |table, _| table.delegate_mut().set_edits(None));
                         if let Some(view) = this.shown_table.clone() {
                             this.show_table(view.sql.clone(), Some(view), cx);
                         }

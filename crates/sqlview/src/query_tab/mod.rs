@@ -78,6 +78,8 @@ pub struct QueryTab {
     committing: bool,
     /// The table the grid shows whole, to show again after a commit.
     shown_table: Option<TableView>,
+    /// The grid cell last right-clicked, which its menu acts on.
+    menu_cell: Option<(usize, usize)>,
 }
 
 /// SQL waiting to run, and where it starts in the editor.
@@ -196,10 +198,12 @@ impl QueryTab {
         cx.subscribe_in(
             &results,
             window,
-            |this, _, event: &TableEvent, window, cx| {
-                if let TableEvent::DoubleClickedCell(row, column) = event {
-                    this.begin_cell_edit(*row, *column, window, cx);
+            |this, _, event: &TableEvent, window, cx| match event {
+                TableEvent::DoubleClickedCell(row, column) => {
+                    this.begin_cell_edit(*row, *column, window, cx)
                 }
+                TableEvent::RightClickedCell(row, column) => this.menu_cell = Some((*row, *column)),
+                _ => {}
             },
         )
         .detach();
@@ -220,6 +224,7 @@ impl QueryTab {
             reviewing: false,
             committing: false,
             shown_table: None,
+            menu_cell: None,
         }
     }
 
@@ -376,20 +381,26 @@ impl QueryTab {
         // A table's rows can be edited when they can be found again: by the
         // primary key, or else by SQLite's rowid, selected for the purpose.
         let is_table = relation.kind == sqlview_driver::RelationKind::Table;
-        let (sql, key) = if !is_table {
-            (format!("SELECT * FROM {name}"), Vec::new())
-        } else if !relation.primary_key.is_empty() {
-            (
+        let read_only = self.connection.read(cx).read_only();
+        // SQLite's rowid goes by three names; a table can use one or two of
+        // them for columns of its own.
+        let rowid_name = ["rowid", "_rowid_", "oid"].into_iter().find(|name| {
+            !relation
+                .columns
+                .iter()
+                .any(|column| column.name.eq_ignore_ascii_case(name))
+        });
+        let (sql, key) = match rowid_name {
+            _ if !is_table || read_only => (format!("SELECT * FROM {name}"), Vec::new()),
+            _ if !relation.primary_key.is_empty() => (
                 format!("SELECT * FROM {name}"),
                 relation.primary_key.clone(),
-            )
-        } else if self.dialect == Dialect::Sqlite {
-            (
-                format!("SELECT rowid, * FROM {name}"),
-                vec!["rowid".to_string()],
-            )
-        } else {
-            (format!("SELECT * FROM {name}"), Vec::new())
+            ),
+            Some(rowid) if self.dialect == Dialect::Sqlite => (
+                format!("SELECT {rowid}, * FROM {name}"),
+                vec![rowid.to_string()],
+            ),
+            _ => (format!("SELECT * FROM {name}"), Vec::new()),
         };
         let table_view = (!key.is_empty()).then(|| TableView {
             namespace: namespace.name.clone(),
@@ -397,12 +408,15 @@ impl QueryTab {
             key,
             sql: sql.clone(),
         });
+        let no_key = is_table && table_view.is_none() && !read_only;
         self.show_table(sql, table_view, cx);
-        if is_table && relation.primary_key.is_empty() && self.dialect != Dialect::Sqlite {
+        if no_key {
             self.note = Some(format!(
                 "Read-only: {} has no primary key to find its rows by.",
                 relation.name
             ));
+        } else if is_table && read_only {
+            self.note = Some("Read-only: the connection was opened read-only.".into());
         }
     }
 
@@ -456,6 +470,13 @@ impl QueryTab {
         editor_start: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) {
+        // Staged edits would be lost to a new run: they're committed or
+        // discarded first.
+        if self.has_staged_edits(cx) {
+            self.note = Some("Commit (⌘S) or discard the staged changes first.".into());
+            cx.notify();
+            return;
+        }
         // Whatever was waiting for confirmation is moot: something else runs.
         self.unconfirmed = None;
         self.shown_table = None;

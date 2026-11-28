@@ -6,38 +6,86 @@
 //! so a row someone else changed since it was read isn't overwritten: the
 //! statement affects no rows, and the whole commit rolls back.
 //!
-//! Values are written as quoted literals. Both SQLite and Postgres turn
-//! `'42'` into the column's own type, so typed text works for numbers, dates,
-//! booleans and JSON alike.
+//! Values keep their type: a number is written as a number, bytes as bytes,
+//! text as text. In a SQLite column with no declared type, `1` and `'1'` are
+//! different values, so writing everything as text could find (or change)
+//! the wrong row. Text typed into a typed column is still turned into the
+//! column's type by the database.
 
 use crate::Dialect;
 
-/// A cell's value, as the grid holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A cell's value, typed as the database gave it (or as typed by the user).
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Null,
+    /// An integer, as its digits.
+    Integer(i64),
+    /// A real or decimal number, as written: `12.50`, `1e-7`.
+    Number(String),
+    Boolean(bool),
+    Bytes(Vec<u8>),
     Text(String),
 }
 
 impl Value {
-    fn literal(&self) -> String {
+    fn literal(&self, dialect: Dialect) -> String {
         match self {
             Value::Null => "NULL".to_string(),
-            Value::Text(text) => format!("'{}'", text.replace('\'', "''")),
+            Value::Integer(value) => value.to_string(),
+            Value::Number(text) if is_plain_number(text) => text.clone(),
+            Value::Number(text) | Value::Text(text) => string_literal(text, dialect),
+            Value::Boolean(value) => match dialect {
+                Dialect::Postgres => value.to_string(),
+                Dialect::Sqlite => u8::from(*value).to_string(),
+            },
+            Value::Bytes(bytes) => {
+                let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                match dialect {
+                    Dialect::Sqlite => format!("x'{hex}'"),
+                    // No backslashes, so it reads the same whatever the server's
+                    // `standard_conforming_strings`.
+                    Dialect::Postgres => format!("decode('{hex}', 'hex')"),
+                }
+            }
         }
     }
 }
 
+/// A quoted string. Postgres with `standard_conforming_strings` off reads a
+/// backslash in `'…'` as an escape, so text with one is written as `E'…'`,
+/// which means the same in either setting.
+fn string_literal(text: &str, dialect: Dialect) -> String {
+    let quoted = text.replace('\'', "''");
+    if dialect == Dialect::Postgres && text.contains('\\') {
+        format!("E'{}'", quoted.replace('\\', "\\\\"))
+    } else {
+        format!("'{quoted}'")
+    }
+}
+
+/// Whether `text` can be written as a bare number: digits, an optional sign,
+/// point and exponent. Anything else (`NaN`, `Infinity`) is quoted.
+fn is_plain_number(text: &str) -> bool {
+    !text.is_empty()
+        && text.parse::<f64>().is_ok_and(f64::is_finite)
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+}
+
 /// One cell changed: from what it was to what it's to be.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CellChange {
     pub column: String,
     pub original: Value,
     pub new: Value,
+    /// Compare the original as text: for Postgres types with no equality
+    /// operator (`json`, `xml`, the geometric types).
+    pub compare_as_text: bool,
 }
 
 /// A change to one row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     /// Cells changed in the row with this key (column and value per key column).
     Update {
@@ -56,20 +104,23 @@ pub struct Table<'a> {
     pub name: &'a str,
 }
 
-/// The statement that makes `change` to `table`.
+/// The statement that makes `change` to `table`. The table is always named
+/// with its schema, so a temporary table or the search path can't send the
+/// change elsewhere.
 pub fn statement(table: &Table, change: &Change, dialect: Dialect) -> String {
-    let target = dialect.qualified_name(table.namespace, table.name);
+    let target = format!(
+        "{}.{}",
+        dialect.quote_identifier(table.namespace),
+        dialect.quote_identifier(table.name)
+    );
     let column = |name: &str| dialect.quote_identifier(name);
     match change {
         Change::Update { key, cells } => {
             let assignments: Vec<String> = cells
                 .iter()
-                .map(|cell| format!("{} = {}", column(&cell.column), cell.new.literal()))
+                .map(|cell| format!("{} = {}", column(&cell.column), cell.new.literal(dialect)))
                 .collect();
-            let originals = cells
-                .iter()
-                .map(|cell| (cell.column.as_str(), &cell.original));
-            let conditions = where_clause(key, originals, dialect);
+            let conditions = where_clause(key, cells, dialect);
             format!(
                 "UPDATE {target} SET {} WHERE {conditions}",
                 assignments.join(", ")
@@ -80,7 +131,10 @@ pub fn statement(table: &Table, change: &Change, dialect: Dialect) -> String {
         }
         Change::Insert { values } => {
             let columns: Vec<String> = values.iter().map(|(name, _)| column(name)).collect();
-            let literals: Vec<String> = values.iter().map(|(_, value)| value.literal()).collect();
+            let literals: Vec<String> = values
+                .iter()
+                .map(|(_, value)| value.literal(dialect))
+                .collect();
             format!(
                 "INSERT INTO {target} ({}) VALUES ({})",
                 columns.join(", "),
@@ -88,34 +142,42 @@ pub fn statement(table: &Table, change: &Change, dialect: Dialect) -> String {
             )
         }
         Change::Delete { key } => {
-            let conditions = where_clause(key, std::iter::empty(), dialect);
+            let conditions = where_clause(key, &[], dialect);
             format!("DELETE FROM {target} WHERE {conditions}")
         }
     }
 }
 
-/// `key = value AND …`, then each original value, matched so that NULL
-/// matches NULL.
-fn where_clause<'a>(
-    key: &[(String, Value)],
-    originals: impl Iterator<Item = (&'a str, &'a Value)>,
-    dialect: Dialect,
-) -> String {
+/// The key's columns, then each changed cell's original value, matched so
+/// that NULL matches NULL.
+fn where_clause(key: &[(String, Value)], cells: &[CellChange], dialect: Dialect) -> String {
     let same_as = match dialect {
         Dialect::Postgres => "IS NOT DISTINCT FROM",
         Dialect::Sqlite => "IS",
     };
-    let key_conditions = key
+    // `=` lets the database use the key's index; only a NULL needs `IS`.
+    let key_conditions = key.iter().map(|(name, value)| {
+        let name = dialect.quote_identifier(name);
+        match value {
+            Value::Null => format!("{name} IS NULL"),
+            value => format!("{name} = {}", value.literal(dialect)),
+        }
+    });
+    let original_conditions = cells
         .iter()
-        .map(|(name, value)| format!("{} = {}", dialect.quote_identifier(name), value.literal()));
-    let original_conditions = originals
-        .filter(|(name, _)| !key.iter().any(|(key_name, _)| key_name == name))
-        .map(|(name, value)| {
-            format!(
-                "{} {same_as} {}",
-                dialect.quote_identifier(name),
-                value.literal()
-            )
+        .filter(|cell| !key.iter().any(|(name, _)| *name == cell.column))
+        .map(|cell| {
+            let name = dialect.quote_identifier(&cell.column);
+            if cell.compare_as_text && dialect == Dialect::Postgres {
+                let text = match &cell.original {
+                    Value::Null => "NULL".to_string(),
+                    Value::Text(text) | Value::Number(text) => string_literal(text, dialect),
+                    other => other.literal(dialect),
+                };
+                format!("{name}::text {same_as} {text}")
+            } else {
+                format!("{name} {same_as} {}", cell.original.literal(dialect))
+            }
         });
     key_conditions
         .chain(original_conditions)
@@ -134,16 +196,25 @@ pub struct Wrapping {
 
 /// The savepoint used inside a transaction the user has open.
 const SAVEPOINT: &str = "sqlview_edits";
+/// How long a Postgres commit waits for someone else's lock.
+const LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'";
 
 /// Wraps a commit in a transaction of its own or, when the user's session
 /// already has one open, in a savepoint inside it, so their transaction stays
-/// theirs to commit. On Postgres a transaction of our own also sets a lock
-/// timeout, so a commit can't hang on someone else's lock.
+/// theirs to commit. On Postgres a lock timeout is set either way, so a
+/// commit can't hang on someone else's lock; inside the user's transaction
+/// the commit puts their own timeout back afterwards ([`restore_lock_timeout`]).
 pub fn wrapping(in_transaction: bool, dialect: Dialect) -> Wrapping {
+    let postgres = dialect == Dialect::Postgres;
     if in_transaction {
+        let mut begin = vec![format!("SAVEPOINT {SAVEPOINT}")];
+        if postgres {
+            begin.push(LOCK_TIMEOUT.to_string());
+        }
         return Wrapping {
-            begin: vec![format!("SAVEPOINT {SAVEPOINT}")],
+            begin,
             finish: vec![format!("RELEASE SAVEPOINT {SAVEPOINT}")],
+            // Rolling back to the savepoint also undoes the lock timeout.
             undo: vec![
                 format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}"),
                 format!("RELEASE SAVEPOINT {SAVEPOINT}"),
@@ -151,14 +222,23 @@ pub fn wrapping(in_transaction: bool, dialect: Dialect) -> Wrapping {
         };
     }
     let mut begin = vec!["BEGIN".to_string()];
-    if dialect == Dialect::Postgres {
-        begin.push("SET LOCAL lock_timeout = '5s'".to_string());
+    if postgres {
+        begin.push(LOCK_TIMEOUT.to_string());
     }
     Wrapping {
         begin,
         finish: vec!["COMMIT".to_string()],
         undo: vec!["ROLLBACK".to_string()],
     }
+}
+
+/// Puts the user's own lock timeout back, after a commit inside their
+/// transaction: `previous` is what `SHOW lock_timeout` said before.
+pub fn restore_lock_timeout(previous: &str) -> String {
+    format!(
+        "SET LOCAL lock_timeout = {}",
+        string_literal(previous, Dialect::Postgres)
+    )
 }
 
 #[cfg(test)]
@@ -174,92 +254,125 @@ mod tests {
         name: "orders",
     };
 
+    fn change_to(column: &str, original: Value, new: Value) -> CellChange {
+        CellChange {
+            column: column.into(),
+            original,
+            new,
+            compare_as_text: false,
+        }
+    }
+
     #[test]
     fn an_update_matches_the_key_and_the_original_values() {
         let change = Change::Update {
-            key: vec![("id".into(), text("7"))],
+            key: vec![("id".into(), Value::Integer(7))],
             cells: vec![
-                CellChange {
-                    column: "status".into(),
-                    original: text("paid"),
-                    new: text("it's shipped"),
-                },
-                CellChange {
-                    column: "note".into(),
-                    original: Value::Null,
-                    new: Value::Null,
-                },
+                change_to("status", text("paid"), text("it's shipped")),
+                change_to("note", Value::Null, Value::Null),
             ],
         };
         assert_eq!(
             statement(&ORDERS, &change, Dialect::Postgres),
-            r#"UPDATE "orders" SET "status" = 'it''s shipped', "note" = NULL WHERE "id" = '7' AND "status" IS NOT DISTINCT FROM 'paid' AND "note" IS NOT DISTINCT FROM NULL"#
+            r#"UPDATE "public"."orders" SET "status" = 'it''s shipped', "note" = NULL WHERE "id" = 7 AND "status" IS NOT DISTINCT FROM 'paid' AND "note" IS NOT DISTINCT FROM NULL"#
         );
     }
 
     #[test]
-    fn sqlite_matches_null_with_is() {
-        let change = Change::Update {
-            key: vec![("rowid".into(), text("3"))],
-            cells: vec![CellChange {
-                column: "note".into(),
-                original: Value::Null,
-                new: text("x"),
-            }],
-        };
+    fn values_keep_their_type() {
         let table = Table {
             namespace: "main",
-            name: "notes",
+            name: "t",
+        };
+        let change = Change::Delete {
+            key: vec![("k".into(), Value::Integer(1))],
         };
         assert!(
-            statement(&table, &change, Dialect::Sqlite)
-                .ends_with(r#"WHERE "rowid" = '3' AND "note" IS NULL"#)
+            statement(&table, &change, Dialect::Sqlite).ends_with(r#"WHERE "k" = 1"#),
+            "the integer 1, not the text '1'"
+        );
+        let insert = Change::Insert {
+            values: vec![
+                ("price".into(), Value::Number("12.50".into())),
+                ("ok".into(), Value::Boolean(true)),
+                ("data".into(), Value::Bytes(vec![0xde, 0xad])),
+            ],
+        };
+        assert!(
+            statement(&table, &insert, Dialect::Sqlite).ends_with("VALUES (12.50, 1, x'dead')")
+        );
+        assert!(
+            statement(&ORDERS, &insert, Dialect::Postgres)
+                .ends_with("VALUES (12.50, true, decode('dead', 'hex'))")
+        );
+    }
+
+    #[test]
+    fn backslashes_mean_the_same_whatever_the_server_setting() {
+        let insert = Change::Insert {
+            values: vec![("path".into(), text(r"C:\temp\"))],
+        };
+        assert!(
+            statement(&ORDERS, &insert, Dialect::Postgres).ends_with(r"VALUES (E'C:\\temp\\')")
+        );
+        assert!(statement(&ORDERS, &insert, Dialect::Sqlite).ends_with(r"VALUES ('C:\temp\')"));
+    }
+
+    #[test]
+    fn a_null_key_and_a_json_original() {
+        let change = Change::Update {
+            key: vec![("k".into(), Value::Null)],
+            cells: vec![CellChange {
+                column: "doc".into(),
+                original: text(r#"{"a": 1}"#),
+                new: text(r#"{"a": 2}"#),
+                compare_as_text: true,
+            }],
+        };
+        assert!(
+            statement(&ORDERS, &change, Dialect::Postgres)
+                .ends_with(r#"WHERE "k" IS NULL AND "doc"::text IS NOT DISTINCT FROM '{"a": 1}'"#)
         );
     }
 
     #[test]
     fn a_changed_key_is_matched_once() {
         let change = Change::Update {
-            key: vec![("id".into(), text("7"))],
-            cells: vec![CellChange {
-                column: "id".into(),
-                original: text("7"),
-                new: text("8"),
-            }],
+            key: vec![("id".into(), Value::Integer(7))],
+            cells: vec![change_to("id", Value::Integer(7), Value::Integer(8))],
         };
-        assert!(statement(&ORDERS, &change, Dialect::Postgres).ends_with(r#"WHERE "id" = '7'"#));
+        assert!(statement(&ORDERS, &change, Dialect::Postgres).ends_with(r#"WHERE "id" = 7"#));
     }
 
     #[test]
     fn inserts_and_deletes() {
-        let insert = Change::Insert {
-            values: vec![("status".into(), text("new")), ("note".into(), Value::Null)],
-        };
-        assert_eq!(
-            statement(&ORDERS, &insert, Dialect::Postgres),
-            r#"INSERT INTO "orders" ("status", "note") VALUES ('new', NULL)"#
-        );
         let empty = Change::Insert { values: Vec::new() };
         assert_eq!(
             statement(&ORDERS, &empty, Dialect::Postgres),
-            r#"INSERT INTO "orders" DEFAULT VALUES"#
+            r#"INSERT INTO "public"."orders" DEFAULT VALUES"#
         );
         let delete = Change::Delete {
-            key: vec![("id".into(), text("7")), ("line".into(), text("2"))],
+            key: vec![
+                ("id".into(), Value::Integer(7)),
+                ("line".into(), Value::Integer(2)),
+            ],
         };
         assert_eq!(
             statement(&ORDERS, &delete, Dialect::Postgres),
-            r#"DELETE FROM "orders" WHERE "id" = '7' AND "line" = '2'"#
+            r#"DELETE FROM "public"."orders" WHERE "id" = 7 AND "line" = 2"#
         );
     }
 
     #[test]
-    fn wraps_in_a_savepoint_inside_the_users_transaction() {
+    fn sets_a_lock_timeout_inside_the_users_transaction_too() {
         let own = wrapping(false, Dialect::Postgres);
         assert_eq!(own.begin, ["BEGIN", "SET LOCAL lock_timeout = '5s'"]);
         assert_eq!(own.undo, ["ROLLBACK"]);
-        let inside = wrapping(true, Dialect::Sqlite);
-        assert_eq!(inside.begin, ["SAVEPOINT sqlview_edits"]);
+        let inside = wrapping(true, Dialect::Postgres);
+        assert_eq!(
+            inside.begin,
+            ["SAVEPOINT sqlview_edits", "SET LOCAL lock_timeout = '5s'"]
+        );
         assert_eq!(
             inside.undo,
             [
@@ -267,5 +380,10 @@ mod tests {
                 "RELEASE SAVEPOINT sqlview_edits"
             ]
         );
+        assert_eq!(
+            wrapping(true, Dialect::Sqlite).begin,
+            ["SAVEPOINT sqlview_edits"]
+        );
+        assert_eq!(restore_lock_timeout("0"), "SET LOCAL lock_timeout = '0'");
     }
 }

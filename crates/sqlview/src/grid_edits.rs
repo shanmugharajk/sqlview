@@ -30,7 +30,7 @@ pub struct GridEdits {
 }
 
 /// How a cell looks with the edits applied.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Shown {
     /// As the database has it.
     Original,
@@ -40,12 +40,54 @@ pub enum Shown {
     New(Option<Value>),
 }
 
-/// A cell's value as an edit holds it: NULL, or its full text.
+/// A cell's value as an edit holds it, typed as the database gave it.
 pub fn value_of(cell: Cell<'_>) -> Value {
     match cell {
         Cell::Null => Value::Null,
-        cell => Value::Text(copy_text(cell)),
+        Cell::Int(value) => Value::Integer(value),
+        Cell::Float(_) | Cell::Decimal(_) => Value::Number(copy_text(cell)),
+        Cell::Bool(value) => Value::Boolean(value),
+        Cell::Bytes(bytes) => Value::Bytes(bytes.to_vec()),
+        Cell::Text(_) | Cell::Other(_) => Value::Text(copy_text(cell)),
     }
+}
+
+/// A value as the grid writes it; `None` for NULL.
+pub fn value_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Integer(value) => Some(value.to_string()),
+        Value::Number(text) | Value::Text(text) => Some(text.clone()),
+        Value::Boolean(value) => Some(value.to_string()),
+        Value::Bytes(bytes) => Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect()),
+    }
+}
+
+/// What the user typed over `original`, typed like it where it fits: `5`
+/// over an integer stays an integer, so a SQLite column with no declared
+/// type keeps holding numbers.
+pub fn typed_value(text: &str, original: &Value) -> Value {
+    match original {
+        Value::Integer(_) => text.trim().parse().map(Value::Integer).ok(),
+        Value::Number(_) if text.trim().parse::<f64>().is_ok() => {
+            Some(Value::Number(text.trim().into()))
+        }
+        Value::Boolean(_) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" => Some(Value::Boolean(true)),
+            "false" | "f" | "0" => Some(Value::Boolean(false)),
+            _ => None,
+        },
+        _ => None,
+    }
+    .unwrap_or_else(|| Value::Text(text.to_string()))
+}
+
+/// Postgres types with no equality operator, compared as text instead.
+fn has_no_equality(type_name: &str) -> bool {
+    matches!(
+        type_name.to_ascii_lowercase().as_str(),
+        "json" | "xml" | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
+    )
 }
 
 impl GridEdits {
@@ -162,6 +204,7 @@ impl GridEdits {
                 column: names[column].to_string(),
                 original: value_of(result.cell(row, column)),
                 new: value.clone(),
+                compare_as_text: has_no_equality(&result.columns[column].type_name),
             });
         }
         for row in 0..result.row_count() {
@@ -231,14 +274,26 @@ mod tests {
         assert_eq!(
             edits.changes(&result),
             [Change::Update {
-                key: vec![("id".into(), text("2"))],
+                key: vec![("id".into(), Value::Integer(2))],
                 cells: vec![CellChange {
                     column: "note".into(),
                     original: Value::Null,
                     new: text("dos"),
+                    compare_as_text: false,
                 }],
             }]
         );
+    }
+
+    #[test]
+    fn typed_text_keeps_the_original_type_where_it_fits() {
+        assert_eq!(typed_value(" 5 ", &Value::Integer(1)), Value::Integer(5));
+        assert_eq!(typed_value("five", &Value::Integer(1)), text("five"));
+        assert_eq!(
+            typed_value("f", &Value::Boolean(true)),
+            Value::Boolean(false)
+        );
+        assert_eq!(typed_value("7", &Value::Text("x".into())), text("7"));
     }
 
     #[test]
@@ -255,7 +310,7 @@ mod tests {
             edits.changes(&result),
             [
                 Change::Delete {
-                    key: vec![("id".into(), text("1"))]
+                    key: vec![("id".into(), Value::Integer(1))]
                 },
                 Change::Insert {
                     values: vec![("note".into(), text("three"))]

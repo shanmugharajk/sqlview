@@ -571,6 +571,15 @@ impl MainWindow {
         if index >= self.tabs.len() {
             return;
         }
+        // Closing would lose the grid's staged edits: they come first.
+        if self.tabs[index].query.read(cx).has_staged_edits(cx) {
+            self.activate(index, window, cx);
+            self.tell(
+                "Commit (⌘S) or discard the staged changes before closing.".into(),
+                cx,
+            );
+            return;
+        }
         let tab = self.tabs.remove(index);
         let query = tab.query.read(cx);
         let connection = query.connection().read(cx);
