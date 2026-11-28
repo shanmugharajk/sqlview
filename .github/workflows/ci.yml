@@ -1,0 +1,28 @@
+# Checks every push and pull request the way every local commit is checked:
+# formatted, clippy-clean, tests passing. Two local checks stay local:
+# the offscreen screenshot test needs a Mac with a GPU, and the budget
+# script is a 15-minute measurement that only means something on a quiet machine.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (Postgres tests skip without a server; the screenshot test is local)
+        run: |
+          cargo test --workspace --exclude sqlview
+          cargo test -p sqlview --lib --examples
