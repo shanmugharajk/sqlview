@@ -126,7 +126,7 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 - ✅ Make the startup check steady: it's judged on per-round differences now, and two runs agree within 1 ms ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md))
 - 🚧 Bring startup back under budget: ~25 ms over the empty window (budget 20). Our code is 0.14 ms of it; the rest is GPUI's own startup. The clearest win (~7 ms) needs GPUI's core patched: a fork to decide on, or a change to propose upstream ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md))
 - Startup, memory and size pass against the budgets, with an experiment write-up for each claim. Findings so far: window tabbing isn't a cost (GPUI already turns it off); the keyboard-layout lookup is in GPUI's core; precompiled shaders (~200 ms off the first launch after an update) are switched off by gpui-kit, which enables runtime shader compilation unconditionally. All three need GPUI or gpui-kit changed, upstream or in a fork
-- Visual polish in both themes
+- 🚧 Visual polish in both themes: a second independent review of every screen, most of it fixed ([design review](../discussions/design-review.md#second-pass))
 - ✅ README states plainly how sqlview was built: by AI agents, verified against a published list ([verification](../design/verification.md)). Anything beyond that list is use at your own risk. Checking it by hand is for a person, and the list says it hasn't happened yet
 
 ## M9 · Release ⬜

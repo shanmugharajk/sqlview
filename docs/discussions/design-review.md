@@ -39,3 +39,18 @@ From the same review, in rough order of impact:
 - The sidebar: a filter field, indent guides, schemas as collapsible parents instead of `SALES · TABLES` headings.
 - Result tabs, the status line (timings as the readable part), the connect screen as a sheet.
 - A gradient line under the toolbar while a query runs.
+
+## Second pass
+
+*2026-11-28, after M7.*
+
+An independent reviewer went through all 29 screens in both themes again, now with saved connections, tabs as files, workspaces, the schema browser and grid editing. Fixed:
+
+- **The dark completion menu showed no selected row:** menus fill it with the theme's accent, which in the dark theme was the popover's own background. The accent is now a step lighter.
+- **Tabs:** the connection's name only shows when tabs are on different connections; the unsaved dot sits in the close button's place, as editors do; the empty title strip on the welcome screen has no line under it.
+- **One status dot:** the toolbar's dot shows the connection's state, the same as the sidebar's.
+- **The results area** no longer repeats "Done in 19 ms" from the status line; it shows what changed, or the hint.
+- **The grid's edit bar** uses one button style (bordered, with Commit filled), sentence case, and hides "Add row" while reviewing the SQL. The whole-grid focus ring, which read as a stray blue line, is off.
+- **Smaller:** the Files heading is aligned and keeps the folder's own name; the error card's icon sits on its title's line and its corners match the other controls; Export CSV and Export JSON are spaced apart; the destructive confirmation says "Run anyway".
+
+Still open from this pass: one header style for every sidebar group (Tables and Views have no chevron or count), a quieter Filter field border, the SQL review in colour, and the context menu's placement.
