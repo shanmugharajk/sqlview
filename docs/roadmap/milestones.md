@@ -1,6 +1,6 @@
 # Milestones
 
-Each milestone ends with something you can run and try. Budgets ([architecture](../design/architecture.md#budgets-and-how-theyre-measured)) are checked at every milestone, not only at the end, and every milestone ends with an independent code review.
+Each milestone ends with something you can run and try. Order follows what matters most to people using sqlview: after the first hands-on look, completion moved up (it's the feature that sells sqlview), followed by a dedicated design pass ([why](../discussions/priorities-after-first-look.md)). Budgets ([architecture](../design/architecture.md#budgets-and-how-theyre-measured)) are checked at every milestone, not only at the end, and every milestone ends with an independent code review.
 
 Status: ✅ done · 🚧 in progress · ⬜ not started
 
@@ -29,23 +29,38 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - ✅ Memory budget for a 1M-row result ([experiment](../experiments/what-a-million-rows-cost.md))
 - ✅ Independent code review of M1, and fixes ([review](../discussions/m1-code-review.md))
 
-## M2 · Postgres 🚧
+## M2 · Postgres ✅
 
 - ✅ Type spike: every built-in type shows as Postgres prints it ([experiment](../experiments/every-postgres-type.md))
 - ✅ Postgres driver on tokio-postgres: TLS through Security.framework, every `sslmode`, a CA certificate, cancel, notices, read-only sessions
-- ✅ Passwords from the Keychain
+- ✅ Passwords from the Keychain, or `~/.pgpass`
+- ✅ Connection screen: fields or a pasted URL, with a Test button; `sqlview postgres://…` from the terminal
+- ✅ Reconnect after a dropped connection, saying so when a transaction was lost
 - ✅ Local Postgres for development: Docker Compose with a sample schema (`dev/`)
-- ⬜ Connection dialog: fields or a pasted URL, with a Test button; password saved to the Keychain
-- ⬜ Reconnect after a dropped connection
-- ⬜ `.pgpass` support
-- ⬜ The connection-ready → usable budget, for SQLite and Postgres
+- ✅ The connection-ready → usable budget, for SQLite and Postgres
+- ⬜ Independent code review of M2, and fixes
+
+## Next · Completion that understands joins (was M5) 🚧
+
+- Tables, aliases, CTEs and subqueries in scope; columns per alias
+- `JOIN … ON` suggestions from foreign keys, both directions, composite keys
+- Dialect keywords and functions; nothing inside strings or comments
+- Fast enough to never be noticed: measured per keystroke on large scripts
+
+## Then · Design pass ⬜
+
+- A sleek dark theme and an equally good light one: palette, contrast, borders
+- Crisp type: a deliberate scale, weights and spacing
+- Toolbar: a green Run icon and a Format icon, hover shows the action and its hotkey
+- A resizable split between editor and results; a refined grid and sidebar
+- Icons that read as a database tool
+- Checked side by side, in both themes, against the apps people call sleek
 
 ## M3 · Tabs that never lose work ⬜
 
 - `sqlview-store`: tab manifest, per-tab files, the history database
 - Untitled-N tabs, VS Code style; hot exit restores text, cursor and connection
 - Query history per connection
-- Toolbar: green Run and Format icons; hover shows the action and its hotkey
 - Format on ⇧⌥F, dialect-aware
 - A transaction indicator when the tab's session has a transaction open
 - Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run
@@ -57,12 +72,6 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - SQLite: tables, views, indexes, triggers, with their definitions
 - Filter the tree; extension-owned objects hidden by default
 - Schema cache on disk, so a reopened tab completes before it reconnects
-
-## M5 · Completion that understands joins ⬜
-
-- Tables, aliases, CTEs and subqueries in scope; columns per alias
-- `JOIN … ON` suggestions from foreign keys, both directions, composite keys
-- Dialect keywords and functions; nothing inside strings or comments
 
 ## M6 · Workspaces ⬜
 
