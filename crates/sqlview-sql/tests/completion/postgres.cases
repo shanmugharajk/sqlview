@@ -130,8 +130,9 @@ has: email
 not: id
 SELECT * FROM customers ORDER BY cr|
 first: created_at
+# The selected, non-aggregated columns come first: they are what GROUP BY needs.
 SELECT country, count(*) FROM customers GROUP BY |
-first: id
+first: country
 UPDATE customers SET |
 first: id
 has: email

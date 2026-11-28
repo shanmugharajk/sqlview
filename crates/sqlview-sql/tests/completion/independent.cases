@@ -34,17 +34,13 @@ first: select
 EXPLAIN |
 has: SELECT
 has: ANALYZE
-gap: open, from the independent review
 EXPLAIN ANALYZE |
 first: SELECT
-gap: open, from the independent review
 SELECT 1 UNION |
 has: SELECT
 has: ALL
-gap: open, from the independent review
 SELECT id FROM tags UNION ALL |
 first: SELECT
-gap: open, from the independent review
 BEGIN;\nUPDATE employees SET salary = 0;\n|
 has: COMMIT
 has: ROLLBACK
@@ -52,19 +48,14 @@ CREATE |
 has: TABLE
 has: INDEX
 has: VIEW
-gap: open, from the independent review
 DELETE |
 first: FROM
-gap: open, from the independent review
 INSERT |
 first: INTO
-gap: open, from the independent review
 UPDATE employees |
 first: SET
-gap: open, from the independent review
 WITH a AS (|
 first: SELECT
-gap: open, from the independent review
 
 == Tables
 SELECT * FROM emp|
@@ -353,7 +344,6 @@ not: salary
 # Already selected, so it shouldn't lead the list again.
 SELECT id, | FROM employees WHERE salary > 0
 first: full_name
-gap: open, from the independent review
 # No FROM yet: the column name alone is enough to find it.
 SELECT full_n|
 first: full_name
@@ -373,7 +363,6 @@ SELECT * FROM tasks ORDER BY due_on |
 has: DESC
 has: ASC
 not: id
-gap: open, from the independent review
 SELECT * FROM tasks ORDER BY due_on DESC, |
 first: id
 has: state
@@ -382,10 +371,8 @@ first: department_id
 # The non-aggregated select-list column is what GROUP BY needs.
 SELECT full_name, count(*) FROM employees GROUP BY |
 first: full_name
-gap: open, from the independent review
 SELECT department_id, count(*) AS headcount FROM employees GROUP BY department_id ORDER BY head|
 first: headcount
-gap: open, from the independent review
 SELECT department_id, avg(salary) FROM employees GROUP BY department_id HAVING avg(sal|
 first: salary
 SELECT department_id, count(*) FROM employees GROUP BY department_id HAVING |
@@ -412,15 +399,12 @@ SELECT * FROM billing.invoices WHERE paid_at IS |
 first: NULL
 has: NOT NULL
 not: id
-gap: open, from the independent review
 SELECT * FROM billing.invoices WHERE paid_at IS NOT |
 first: NULL
-gap: open, from the independent review
 SELECT * FROM employees WHERE id |
 has: IN
 has: BETWEEN
 not: full_name
-gap: open, from the independent review
 SELECT * FROM employees e JOIN departments d ON d.id = e.department_id WHERE na|
 first: name
 SELECT * FROM employees e JOIN departments d ON d.id = e.department_id WHERE i|
@@ -443,7 +427,6 @@ not: amount
 gap: open, from the independent review
 SELECT amount::nu| FROM billing.invoices
 first: numeric
-gap: open, from the independent review
 SELECT coun| FROM tasks
 first: count()
 
@@ -454,11 +437,9 @@ first: salary
 UPDATE employees SET salary = salary * 1.1, |
 has: email
 not: salary
-gap: open, from the independent review
 UPDATE employees SET salary = |
 has: salary
 has: DEFAULT
-gap: open, from the independent review
 UPDATE employees e SET salary = 0 FROM departments d WHERE d.id = e.department_id AND d.|
 exactly: id, name, parent_id, budget
 UPDATE employees SET salary = 0 |
@@ -466,34 +447,28 @@ has: WHERE
 has: RETURNING
 has: FROM
 not: SET
-gap: open, from the independent review
 UPDATE employees SET salary = 0 WHERE id = 1 RET|
 first: RETURNING
-gap: open, from the independent review
 UPDATE employees SET salary = 0 WHERE id = 1 RETURNING |
 first: id
 has: salary
 UPDATE tasks SET "or|
 first: order
-gap: open, from the independent review
 UPDATE billing.invoices SET paid_at = now() WHERE num|
 first: number
 UPDATE tasks SET state = CASE WHEN du|
 first: due_on
 INSERT INTO billing.payments (|
 exactly: id, invoice_id, amount, method, received_at
-gap: open, from the independent review
 # A column already listed can't be listed twice.
 INSERT INTO tasks (project_id, |
 has: title
 not: project_id
-gap: open, from the independent review
 INSERT INTO tasks (project_id, ti|
 first: title
 INSERT INTO tasks (title) |
 first: VALUES
 has: SELECT
-gap: open, from the independent review
 INSERT INTO tags (label) VALUES (|
 has: DEFAULT
 not: label
@@ -502,20 +477,16 @@ INSERT INTO tasks (title) VALUES ('x') |
 has: RETURNING
 has: ON CONFLICT
 not: WHERE
-gap: open, from the independent review
 INSERT INTO tasks (title) VALUES ('x') RETURNING |
 first: id
 has: title
 INSERT INTO tags (label) VALUES ('x') ON |
 first: CONFLICT
-gap: open, from the independent review
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (|
 exactly: id, label
-gap: open, from the independent review
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (label) DO |
 has: NOTHING
 not: id
-gap: open, from the independent review
 INSERT INTO tags (label) VALUES ('x') ON CONFLICT (label) DO UPDATE SET |
 first: id
 has: label
@@ -539,7 +510,6 @@ DELETE FROM tasks |
 has: WHERE
 has: USING
 not: SET
-gap: open, from the independent review
 
 == CTEs
 WITH late AS (SELECT id, number, amount FROM billing.invoices WHERE paid_at IS NULL) SELECT | FROM late
@@ -656,14 +626,11 @@ exactly: assignee_id, open_tasks
 == Window functions and aggregates
 SELECT row_number() OV|
 first: OVER
-gap: open, from the independent review
 SELECT row_number() | FROM employees
 has: OVER
-gap: open, from the independent review
 SELECT row_number() OVER (|) FROM employees
 first: PARTITION BY
 has: ORDER BY
-gap: open, from the independent review
 SELECT row_number() OVER (PARTITION BY |) FROM employees
 first: id
 has: department_id
@@ -671,7 +638,6 @@ SELECT row_number() OVER (PARTITION BY dep|) FROM employees
 first: department_id
 SELECT rank() OVER (PARTITION BY department_id |) FROM employees
 first: ORDER BY
-gap: open, from the independent review
 SELECT rank() OVER (PARTITION BY department_id ORDER BY |) FROM employees
 first: id
 has: salary
@@ -683,20 +649,16 @@ has: client_id
 SELECT sum(amount) OVER (ORDER BY issued_on ROWS |) FROM billing.invoices
 has: BETWEEN
 not: id
-gap: open, from the independent review
 SELECT sum(amount) OVER (ORDER BY issued_on ROWS BETWEEN UNBOUNDED |) FROM billing.invoices
 first: PRECEDING
-gap: open, from the independent review
 SELECT lag(salary) OVER w FROM employees WINDOW w AS (PARTITION BY |)
 first: id
 has: department_id
 # A named window is the natural thing to put after OVER.
 SELECT lag(salary) OVER | FROM employees WINDOW w AS (PARTITION BY department_id)
 has: w
-gap: open, from the independent review
 SELECT count(*) FILTER (WH|
 first: WHERE
-gap: open, from the independent review
 SELECT count(*) FILTER (WHERE |) FROM tasks
 first: id
 has: state
@@ -708,7 +670,6 @@ has: full_name
 SELECT CASE | FROM tasks
 first: WHEN
 has: state
-gap: open, from the independent review
 SELECT CASE WHEN | FROM tasks
 first: id
 has: state
@@ -716,7 +677,6 @@ SELECT CASE WHEN sta| FROM tasks
 first: state
 SELECT CASE WHEN state = 'done' |
 first: THEN
-gap: open, from the independent review
 SELECT CASE WHEN state = 'done' TH|
 first: THEN
 SELECT CASE WHEN state = 'done' THEN 1 |
@@ -724,15 +684,12 @@ has: ELSE
 has: WHEN
 has: END
 not: FROM
-gap: open, from the independent review
 SELECT CASE WHEN state = 'done' THEN 1 ELSE 0 |
 first: END
-gap: open, from the independent review
 SELECT CASE WHEN state = 'done' THEN 1 ELSE 0 END |
 has: FROM
 has: AS
 not: WHEN
-gap: open, from the independent review
 SELECT CASE t.state WHEN 'done' THEN t.| END FROM tasks t
 first: id
 has: due_on
@@ -763,7 +720,6 @@ SELECT * FROM employees WHERE salary > 1000|
 none
 SELECT * FROM employees WHERE salary > 1e|
 none
-gap: open, from the independent review
 SELECT * FROM employees e WHERE e.salary > 10.|
 none
 SELECT * FROM employees LIMIT 10 OFFSET 2|
@@ -785,18 +741,14 @@ SELECT * FROM employees e JOIN departments de|
 none
 WITH |
 none
-gap: open, from the independent review
 WITH late_inv|
 none
 WITH a AS (SELECT 1 AS n), |
 none
-gap: open, from the independent review
 WITH a AS (SELECT 1 AS n), b|
 none
-gap: open, from the independent review
 CREATE TABLE |
 none
-gap: open, from the independent review
 CREATE TABLE new_t|
 none
 CREATE TABLE notes (id int, bo|
@@ -805,7 +757,6 @@ ALTER TABLE employees ADD COLUMN nick|
 none
 ALTER TABLE employees RENAME TO |
 none
-gap: open, from the independent review
 CREATE INDEX idx_t|
 none
 SAVEPOINT bef|
@@ -816,7 +767,6 @@ SELECT $body$ sel| $body$
 none
 SELECT * FROM generate_series(1, 5) AS g(n|
 none
-gap: open, from the independent review
 SELECT * FROM employees LIMIT |
 not: id
 not: employees
@@ -916,12 +866,10 @@ has: WHERE
 has: JOIN
 has: LEFT JOIN
 not: SELECT
-gap: open, from the independent review
 select * from employees e |
 has: where
 has: join
 not: WHERE
-gap: open, from the independent review
 select * from employees where id = 1 ord|
 first: order by
 select * from employees gr|
@@ -932,62 +880,51 @@ select * from employees WH|
 first: WHERE
 SELECT * FROM employees e LEFT |
 first: JOIN
-gap: open, from the independent review
 SELECT * FROM employees e le|
 first: left join
 SELECT * FROM employees e INN|
 first: INNER JOIN
 SELECT * FROM employees GROUP |
 first: BY
-gap: open, from the independent review
 SELECT * FROM employees ORDER |
 first: BY
-gap: open, from the independent review
 SELECT * FROM employees ORDER BY id LI|
 first: LIMIT
-gap: open, from the independent review
 SELECT * FROM tasks LIMIT 10 OFF|
 first: OFFSET
-gap: open, from the independent review
 SELECT * FROM tasks LIMIT 5 |
 has: OFFSET
 not: WHERE
-gap: open, from the independent review
 SELECT * FROM employees WHERE id = 1 |
 has: AND
 has: OR
 has: ORDER BY
 has: GROUP BY
 not: WHERE
-gap: open, from the independent review
 SELECT * FROM employees WHERE id NOT |
 has: IN
 has: LIKE
 has: BETWEEN
 SELECT * FROM employees WHERE email IL|
 first: ILIKE
-gap: open, from the independent review
 SELECT department_id FROM employees GROUP BY department_id HAV|
 first: HAVING
 SELECT * FROM employees WHERE id = 1 UN|
 first: UNION
 SELECT * FROM employees FOR |
 has: UPDATE
-gap: open, from the independent review
 SELECT DIS|
 first: DISTINCT
 SELECT * FROM tasks WHERE due_on IS NULL ORDER BY id DE|
 first: DESC
 SELECT * FROM tasks ORDER BY id DESC NULLS |
 exactly: FIRST, LAST
-gap: open, from the independent review
+# Ruling: keywords follow the case being typed, as `ins|` → `insert into` does.
 WITH rec|
-first: RECURSIVE
-gap: open, from the independent review
+first: recursive
 SELECT * FROM employees e JOIN departments d |
 first: ON
 has: USING
-gap: open, from the independent review
 SELECT * FROM employees e JOIN departments d ON d.id = e.department_id |
 has: WHERE
 has: JOIN
@@ -995,7 +932,5 @@ has: AND
 not: ON
 SELECT * FROM tasks WHERE state = 'open' AND NOT EX|
 first: EXISTS
-gap: open, from the independent review
 select * from tasks t join projects p on p.id = t.project_id wh|
 first: where
-gap: open, from the independent review

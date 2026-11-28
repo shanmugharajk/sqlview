@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use super::next::{self, Clause};
 use super::tables::relation_kind;
 use super::{ColumnOf, Completer, Suggestion, SuggestionKind};
 use crate::schema::{Relation, Schema};
@@ -62,7 +63,65 @@ impl<'a> Completer<'a> {
                 }
             }
         }
+        self.order_for_clause(suggestions)
+    }
+
+    /// Orders columns for the clause being written: in a select list, those
+    /// already selected go last; in `GROUP BY`, the selected ones come first;
+    /// `ORDER BY` can also use the select list's own names (`headcount`).
+    fn order_for_clause(&self, mut suggestions: Vec<Suggestion>) -> Vec<Suggestion> {
+        let selected = &self.scope.output_names;
+        let is_selected = |suggestion: &Suggestion| {
+            let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+            selected
+                .iter()
+                .any(|output| output.eq_ignore_ascii_case(name))
+        };
+        match next::clause(self.statement, self.scope.prefix_start, self.dialect) {
+            Clause::Select => suggestions.sort_by_key(is_selected),
+            Clause::GroupBy => suggestions.sort_by_key(|suggestion| !is_selected(suggestion)),
+            Clause::OrderBy => {
+                let output_only: Vec<Suggestion> = selected
+                    .iter()
+                    .filter(|output| {
+                        !suggestions.iter().any(|suggestion| {
+                            suggestion.label.rsplit('.').next() == Some(output.as_str())
+                        })
+                    })
+                    .map(|output| Suggestion {
+                        label: output.clone(),
+                        insert: self.identifier(output),
+                        kind: SuggestionKind::Column,
+                        detail: "output".into(),
+                    })
+                    .collect();
+                suggestions.splice(0..0, output_only);
+            }
+            Clause::Other => {}
+        }
         suggestions
+    }
+
+    /// The columns of the table the statement changes (`INSERT INTO t`,
+    /// `UPDATE t`, `ALTER TABLE t`), leaving out those already `listed`.
+    pub(super) fn target_columns(&self, listed: &[String]) -> Vec<Suggestion> {
+        let Some(target) = self
+            .scope
+            .all_sources
+            .iter()
+            .min_by_key(|source| source.position)
+        else {
+            return Vec::new();
+        };
+        self.columns_of(target)
+            .iter()
+            .filter(|column| {
+                !listed
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(column.name))
+            })
+            .map(|column| self.column_suggestion(None, column))
+            .collect()
     }
 
     /// Whether the subquery in `group` refers to the enclosing query: it

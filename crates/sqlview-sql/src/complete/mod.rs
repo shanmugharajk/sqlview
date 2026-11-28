@@ -8,6 +8,7 @@
 
 mod columns;
 mod joins;
+mod next;
 mod rank;
 mod tables;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use std::ops::Range;
 use crate::schema::Schema;
 use crate::scope::{Context, Scope, analyze};
 use crate::{Dialect, statement_at};
+use next::Next;
 use rank::rank;
 use words::{AFTER_TABLE_KEYWORDS, EXPRESSION_KEYWORDS, STATEMENT_KEYWORDS};
 
@@ -39,6 +41,8 @@ pub struct Suggestion {
 pub enum SuggestionKind {
     /// One of the values a column allows (an enum's, or a `CHECK`'s). Listed first.
     Value,
+    /// A keyword the grammar expects right here: `BY` after `GROUP`.
+    Expected,
     /// A whole join clause or condition from a foreign key.
     Join,
     Column,
@@ -201,6 +205,34 @@ struct ColumnOf<'a> {
 
 impl<'a> Completer<'a> {
     fn candidates(&self) -> Vec<Suggestion> {
+        // Inside a string or comment, or after `alias.`, the scope knows best.
+        if matches!(
+            self.scope.context,
+            Context::Nothing | Context::Member { .. }
+        ) {
+            return self.by_context();
+        }
+        let expected = next::expected(
+            self.statement,
+            self.scope.prefix_start,
+            &self.scope.prefix,
+            self.dialect,
+        );
+        match expected {
+            None => self.by_context(),
+            Some(Next::Nothing) => Vec::new(),
+            Some(Next::Only(keywords)) => self.expected_keywords(keywords),
+            Some(Next::First(keywords)) => {
+                [self.expected_keywords(keywords), self.by_context()].concat()
+            }
+            Some(Next::TargetColumns { listed }) => self.target_columns(&listed),
+            Some(Next::Types) => self.types(),
+            Some(Next::Windows) => self.windows(),
+        }
+    }
+
+    /// What the scope's context offers.
+    fn by_context(&self) -> Vec<Suggestion> {
         match &self.scope.context {
             Context::Nothing => Vec::new(),
             Context::Statement => self.keywords(STATEMENT_KEYWORDS),

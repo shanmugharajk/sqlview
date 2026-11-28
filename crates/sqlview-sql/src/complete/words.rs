@@ -24,6 +24,66 @@ impl Completer<'_> {
             .collect()
     }
 
+    /// Keywords the grammar expects here, in the case being typed, ahead of
+    /// anything else.
+    pub(super) fn expected_keywords(&self, keywords: &[&str]) -> Vec<Suggestion> {
+        let lowercase = self.typing_lowercase();
+        keywords
+            .iter()
+            .filter(|keyword| self.dialect == Dialect::Postgres || !POSTGRES_ONLY.contains(keyword))
+            .map(|keyword| {
+                let text = if lowercase {
+                    keyword.to_lowercase()
+                } else {
+                    keyword.to_string()
+                };
+                Suggestion {
+                    label: text.clone(),
+                    insert: text,
+                    kind: SuggestionKind::Expected,
+                    detail: String::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// Type names, for `CAST(x AS |` and `x::|`.
+    pub(super) fn types(&self) -> Vec<Suggestion> {
+        let types = match self.dialect {
+            Dialect::Postgres => POSTGRES_TYPES,
+            Dialect::Sqlite => SQLITE_TYPES,
+        };
+        types
+            .iter()
+            .map(|name| Suggestion {
+                label: name.to_string(),
+                insert: name.to_string(),
+                kind: SuggestionKind::Keyword,
+                detail: "type".into(),
+            })
+            .collect()
+    }
+
+    /// The windows the statement names in its `WINDOW` clause, for `OVER |`.
+    pub(super) fn windows(&self) -> Vec<Suggestion> {
+        let words: Vec<&str> = self
+            .statement
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|word| !word.is_empty())
+            .collect();
+        words
+            .windows(3)
+            .filter(|triple| triple[0].eq_ignore_ascii_case("WINDOW") || triple[0] == ",")
+            .filter(|triple| triple[2].eq_ignore_ascii_case("AS"))
+            .map(|triple| Suggestion {
+                label: triple[1].to_string(),
+                insert: self.identifier(triple[1]),
+                kind: SuggestionKind::Alias,
+                detail: "window".into(),
+            })
+            .collect()
+    }
+
     /// A keyword written inside a longer suggestion, in the statement's own case.
     pub(super) fn keyword_case(&self, keyword: &str) -> String {
         if self.scope.lowercase_keywords {
@@ -277,3 +337,31 @@ pub(super) const POSTGRES_FUNCTIONS: &[&str] = &[
     "split_part",
     "age",
 ];
+
+/// Keywords only Postgres has.
+const POSTGRES_ONLY: &[&str] = &["ILIKE", "NOT ILIKE", "RETURNING", "ON CONFLICT"];
+
+const POSTGRES_TYPES: &[&str] = &[
+    "integer",
+    "bigint",
+    "smallint",
+    "numeric",
+    "real",
+    "double precision",
+    "text",
+    "varchar",
+    "char",
+    "boolean",
+    "date",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "interval",
+    "uuid",
+    "json",
+    "jsonb",
+    "bytea",
+    "inet",
+];
+
+const SQLITE_TYPES: &[&str] = &["INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC"];

@@ -115,6 +115,7 @@ impl CompletionProvider for SqlCompletionProvider {
 fn item_kind(kind: SuggestionKind) -> CompletionItemKind {
     match kind {
         SuggestionKind::Value => CompletionItemKind::ENUM_MEMBER,
+        SuggestionKind::Expected => CompletionItemKind::KEYWORD,
         SuggestionKind::Join => CompletionItemKind::SNIPPET,
         SuggestionKind::Column => CompletionItemKind::FIELD,
         SuggestionKind::Alias => CompletionItemKind::VARIABLE,
