@@ -6,7 +6,7 @@
 //! already quoted where no string has been started yet.
 
 use super::rank::rank;
-use super::{Completer, Completions, Suggestion, SuggestionKind, statement_around};
+use super::{Completer, Completions, Suggestion, SuggestionKind, statement_and_trigger};
 use crate::schema::Schema;
 use crate::scope::{analyze, is_closed};
 use crate::{Dialect, Token, TokenKind, tokenize};
@@ -33,11 +33,12 @@ pub(super) fn inside_string(
             && (cursor < token.range.end
                 || (cursor == token.range.end && !is_closed(&text[token.range.clone()])))
     })?;
-    let statement = statement_around(text, string.range.start, dialect);
+    let (statement, trigger) = statement_and_trigger(text, string.range.start, dialect);
     let statement_text = &text[statement.clone()];
     let string_start = string.range.start - statement.start;
     let scope = analyze(statement_text, string_start, dialect);
-    let completer = Completer::new(schema, dialect, &scope, statement_text);
+    let mut completer = Completer::new(schema, dialect, &scope, statement_text);
+    completer.trigger = trigger;
     let column = compared_column(statement_text, string_start, dialect)?;
     let (values, type_name) = completer.allowed_values(&column)?;
 
@@ -90,6 +91,19 @@ impl<'a> Completer<'a> {
 
     /// The values `column` allows and its type, if the schema lists them.
     fn allowed_values(&self, column: &ColumnRef) -> Option<(&'a [String], &'a str)> {
+        if let Some(columns) = column
+            .qualifier
+            .as_deref()
+            .and_then(|name| self.trigger_row(name))
+        {
+            return columns
+                .into_iter()
+                .find(|candidate| {
+                    candidate.name.eq_ignore_ascii_case(&column.name)
+                        && !candidate.values.is_empty()
+                })
+                .map(|candidate| (candidate.values, candidate.type_name));
+        }
         let named_by_qualifier = |reference: Option<&str>| match &column.qualifier {
             Some(qualifier) => reference.is_some_and(|name| name.eq_ignore_ascii_case(qualifier)),
             None => true,

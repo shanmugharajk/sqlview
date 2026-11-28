@@ -157,6 +157,30 @@ impl<'a> Completer<'a> {
             .any(|name| inside.contains(&format!("{}.", name.to_lowercase())))
     }
 
+    /// In a trigger, the columns of the row `NEW` or `OLD` (as `qualifier`)
+    /// stands for, when the trigger has that row.
+    pub(super) fn trigger_row(&self, qualifier: &str) -> Option<Vec<ColumnOf<'a>>> {
+        let trigger = self.trigger.as_ref()?;
+        let has_row = (qualifier.eq_ignore_ascii_case("NEW") && trigger.has_new)
+            || (qualifier.eq_ignore_ascii_case("OLD") && trigger.has_old);
+        if !has_row {
+            return None;
+        }
+        let (namespace, name) = &trigger.table;
+        let (_, relation) = self.find_relation(namespace.as_deref(), name)?;
+        Some(
+            relation
+                .columns
+                .iter()
+                .map(|column| ColumnOf {
+                    name: &column.name,
+                    type_name: &column.type_name,
+                    values: &column.values,
+                })
+                .collect(),
+        )
+    }
+
     /// With no table in the query yet (`SELECT full_n|`): every column in the
     /// schema, once per name, each saying which table has it.
     fn columns_anywhere(&self) -> Vec<Suggestion> {
@@ -203,28 +227,51 @@ impl<'a> Completer<'a> {
 
     /// Aliases and table names, to start typing `alias.`.
     pub(super) fn source_names(&self) -> Vec<Suggestion> {
-        self.scope
-            .sources
-            .iter()
-            .filter_map(|source| {
-                let name = source.reference_name()?;
-                Some(Suggestion {
-                    label: name.to_string(),
-                    insert: self.identifier(name),
-                    kind: SuggestionKind::Alias,
-                    detail: match &source.relation {
-                        SourceRelation::Named { name: table, .. } if source.alias.is_some() => {
-                            table.clone()
-                        }
-                        _ => String::new(),
-                    },
-                })
+        // Rows with names of their own: a trigger's `NEW` and `OLD`, an upsert's `excluded`.
+        let mut rows: Vec<&str> = Vec::new();
+        if let Some(trigger) = &self.trigger {
+            if trigger.has_new {
+                rows.push("NEW");
+            }
+            if trigger.has_old {
+                rows.push("OLD");
+            }
+        }
+        if self.statement_mentions("CONFLICT") && self.statement_mentions("DO") {
+            rows.push("excluded");
+        }
+        let rows = rows.into_iter().map(|row| Suggestion {
+            label: row.to_string(),
+            insert: row.to_string(),
+            kind: SuggestionKind::Alias,
+            detail: "row".into(),
+        });
+        rows.chain(self.scope.sources.iter().filter_map(|source| {
+            let name = source.reference_name()?;
+            Some(Suggestion {
+                label: name.to_string(),
+                insert: self.identifier(name),
+                kind: SuggestionKind::Alias,
+                detail: match &source.relation {
+                    SourceRelation::Named { name: table, .. } if source.alias.is_some() => {
+                        table.clone()
+                    }
+                    _ => String::new(),
+                },
             })
-            .collect()
+        }))
+        .collect()
     }
 
     /// After `qualifier.`: that alias's or table's columns, or that schema's tables.
     pub(super) fn members(&self, qualifier: &str) -> Vec<Suggestion> {
+        // `NEW.` and `OLD.` in a trigger: the row of its table.
+        if let Some(columns) = self.trigger_row(qualifier) {
+            return columns
+                .iter()
+                .map(|column| self.column_suggestion(None, column))
+                .collect();
+        }
         // `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the row that wasn't inserted.
         if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.statement_mentions("CONFLICT") {
             return self.target_columns(&[]);

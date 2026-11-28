@@ -13,6 +13,7 @@ mod rank;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod trigger;
 mod values;
 mod words;
 
@@ -111,9 +112,10 @@ fn open_quote_ends(text: &str, tokens: &[crate::Token], cursor: usize) -> Option
 }
 
 fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
-    let statement = statement_around(text, cursor, dialect);
+    let (statement, trigger) = statement_and_trigger(text, cursor, dialect);
     let scope = analyze(&text[statement.clone()], cursor - statement.start, dialect);
-    let completer = Completer::new(schema, dialect, &scope, &text[statement.clone()]);
+    let mut completer = Completer::new(schema, dialect, &scope, &text[statement.clone()]);
+    completer.trigger = trigger;
     let mut suggestions = completer.candidates();
     // Typing a quoted name (`"or|`): a name, never a keyword or function.
     if text[statement.start + scope.prefix_start..].starts_with('"') {
@@ -131,6 +133,24 @@ fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> 
         replace: statement.start + scope.prefix_start
             ..statement.start + scope.word_end.max(cursor - statement.start),
         suggestions,
+    }
+}
+
+/// The statement to complete in: the one around the cursor, or inside a
+/// trigger's body, the body statement around it. With the trigger, if any.
+fn statement_and_trigger(
+    text: &str,
+    cursor: usize,
+    dialect: Dialect,
+) -> (Range<usize>, Option<trigger::Trigger>) {
+    let statement = statement_around(text, cursor, dialect);
+    match trigger::read(&text[statement.clone()], cursor - statement.start, dialect) {
+        Some((trigger, Some(body))) => (
+            statement.start + body.start..statement.start + body.end,
+            Some(trigger),
+        ),
+        Some((trigger, None)) => (statement, Some(trigger)),
+        None => (statement, None),
     }
 }
 
@@ -201,6 +221,8 @@ struct Completer<'a> {
     /// the foreign keys those columns carry from the tables they come from.
     /// Keyed by where the source is named.
     derived: Vec<(usize, Relation)>,
+    /// The trigger being written, when the statement is a `CREATE TRIGGER`.
+    trigger: Option<trigger::Trigger>,
 }
 
 impl<'a> Completer<'a> {
@@ -211,6 +233,7 @@ impl<'a> Completer<'a> {
             scope,
             statement,
             derived: Vec::new(),
+            trigger: None,
         };
         completer.derived = completer.derived_relations();
         completer
@@ -272,6 +295,15 @@ impl<'a> Completer<'a> {
     fn by_context(&self) -> Vec<Suggestion> {
         match &self.scope.context {
             Context::Nothing => Vec::new(),
+            // A statement in a trigger's body: the changes a trigger can make, or its end.
+            Context::Statement if self.trigger.is_some() => self.keywords(&[
+                "END",
+                "INSERT INTO",
+                "UPDATE",
+                "DELETE FROM",
+                "SELECT",
+                "REPLACE INTO",
+            ]),
             Context::Statement => self.keywords(self.statement_keywords()),
             Context::Table => self.tables(),
             // Retyping the table of a join that already has its alias or `ON`:

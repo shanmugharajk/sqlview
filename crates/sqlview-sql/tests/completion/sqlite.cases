@@ -612,7 +612,6 @@ INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CO
 exactly: PlaylistId, TrackId, Position, AddedAt
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = exc|
 first: excluded
-gap: open, from the second independent review
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.Position |
 has: WHERE
 has: RETURNING
@@ -672,10 +671,8 @@ has: FOR EACH ROW
 has: WHEN
 CREATE TRIGGER trg_price AFTER UPDATE ON Track FOR EACH ROW WHEN NEW.|
 exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
-gap: open, from the second independent review
 CREATE TRIGGER trg_price AFTER UPDATE ON Track WHEN OLD.UnitPrice <> NEW.Un|
 first: UnitPrice
-gap: open, from the second independent review
 # NEW is the row of the trigger's table, not of the statement inside the body.
 CREATE TRIGGER trg_play AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = Bytes + 1 WHERE TrackId = NEW.|
 first: TrackId
@@ -684,17 +681,14 @@ not: Bytes
 gap: open, from the second independent review
 create trigger trg_price after update on Track begin update Album set Price = new.|
 exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
-gap: open, from the second independent review
 CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN INSERT INTO archive.DeletedTrack (TrackId, Title) VALUES (OLD.|
 first: TrackId
 has: Title
 not: DeletedAt
-gap: open, from the second independent review
 CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN DELETE FROM PlaylistTrack WHERE |
 first: PlaylistId
 has: TrackId
 not: Composer
-gap: open, from the second independent review
 CREATE TRIGGER trg_gone AFTER DELETE ON Track BEGIN DELETE FROM PlaylistTrack WHERE TrackId = OLD.TrackId; DELETE FROM |
 has: Play
 has: Vote
@@ -707,11 +701,9 @@ first: END
 CREATE TRIGGER trg_new BEFORE INSERT ON Listener BEGIN SELECT |
 has: NEW
 not: OLD
-gap: open, from the second independent review
 CREATE TRIGGER trg_gone BEFORE DELETE ON Listener BEGIN SELECT |
 has: OLD
 not: NEW
-gap: open, from the second independent review
 CREATE TRIGGER trg_new BEFORE INSERT ON Listener BEGIN SELECT RAISE(|
 has: ABORT
 has: IGNORE
@@ -720,11 +712,9 @@ has: FAIL
 not: Email
 CREATE TRIGGER trg_status AFTER UPDATE ON "Order" WHEN NEW.Status = '|
 exactly: open, paid, void
-gap: open, from the second independent review
 # On a view, NEW carries the view's columns.
 CREATE TRIGGER trg_detail INSTEAD OF UPDATE ON TrackDetail BEGIN UPDATE Track SET Title = NEW.|
 exactly: TrackId, Title, AlbumTitle, ArtistName, GenreName
-gap: open, from the second independent review
 CREATE TRIGGER trg_play AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 1; END;\nSELECT | FROM Genre
 first: GenreId
 has: Name
@@ -941,7 +931,6 @@ PRAGMA foreign_|keys = ON
 first: foreign_keys
 CREATE TRIGGER trg_price AFTER UPDATE ON Track BEGIN UPDATE Album SET Price = NEW.Unit| WHERE AlbumId = NEW.AlbumId; END
 first: UnitPrice
-gap: open, from the second independent review
 SELECT str|ftime('%Y', PlayedAt) FROM Play
 first: strftime()
 INSERT OR REP|LACE INTO Genre (Name) VALUES ('x')
@@ -979,7 +968,6 @@ has: Plan
 not: Bytes
 CREATE TRIGGER t1 AFTER INSERT ON Play BEGIN UPDATE Track SET Bytes = 0; END;\nCREATE TRIGGER t2 AFTER DELETE ON Genre BEGIN DELETE FROM Track WHERE GenreId = OLD.|
 exactly: GenreId, Name, ParentGenreId
-gap: open, from the second independent review
 INSERT INTO Genre (Name) VALUES ('a');\nSELECT last_insert_r|
 first: last_insert_rowid()
 SELECT 1;\nins|
