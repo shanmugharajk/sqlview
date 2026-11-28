@@ -1,6 +1,6 @@
 //! The one place that knows which driver serves which kind of connection.
 
-use sqlview_driver::{ConnectionConfig, DriverError, Session};
+use sqlview_driver::{ConnectionConfig, DriverError, PostgresConfig, Session};
 
 use crate::keychain;
 
@@ -14,15 +14,21 @@ pub fn open_session(
     match config {
         ConnectionConfig::Sqlite(sqlite) => Ok(Box::new(sqlview_sqlite::open(sqlite)?)),
         ConnectionConfig::Postgres(postgres) => {
-            let password = match password {
-                Some(password) => Some(password.to_string()),
-                None => keychain::password_for(postgres)
-                    .or_else(|| sqlview_postgres::password_from_pgpass(postgres)),
-            };
+            let password = postgres_password(postgres, password);
             Ok(Box::new(sqlview_postgres::open(
                 postgres,
                 password.as_deref(),
             )?))
         }
+    }
+}
+
+/// The password to connect with: the one typed, else the Keychain's, else
+/// `~/.pgpass`'s. Blocks while macOS asks for Keychain access.
+pub fn postgres_password(config: &PostgresConfig, typed: Option<&str>) -> Option<String> {
+    match typed {
+        Some(password) => Some(password.to_string()),
+        None => keychain::password_for(config)
+            .or_else(|| sqlview_postgres::password_from_pgpass(config)),
     }
 }
