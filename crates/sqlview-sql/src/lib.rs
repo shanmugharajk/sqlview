@@ -5,6 +5,7 @@
 //! string simply runs to the end of the text.
 
 mod classify;
+pub mod complete;
 mod dialect;
 mod keywords;
 mod lexer;
