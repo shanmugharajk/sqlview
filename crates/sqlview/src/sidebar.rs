@@ -101,7 +101,8 @@ impl Render for Sidebar {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        Icon::new(IconName::HardDrive)
+                        Icon::default()
+                            .path(crate::assets::icon::DATABASE)
                             .small()
                             .text_color(theme.primary),
                     )
@@ -198,9 +199,9 @@ impl Sidebar {
         // Debug formatting quotes both names, so no two relations share an id.
         let id = format!("{namespace_name:?}.{:?}", relation.name);
         let icon = if relation.kind == RelationKind::Table {
-            IconName::LayoutDashboard
+            crate::assets::icon::TABLE
         } else {
-            IconName::Eye
+            crate::assets::icon::VIEW
         };
         let chevron = if expanded {
             IconName::ChevronDown
@@ -237,7 +238,7 @@ impl Sidebar {
                     .test_support()
                     .child(Icon::new(chevron).xsmall().text_color(muted)),
             )
-            .child(Icon::new(icon).xsmall().text_color(muted))
+            .child(Icon::default().path(icon).xsmall().text_color(muted))
             .child(div().truncate().child(relation.name.clone()));
 
         div().flex().flex_col().child(row).when(expanded, |list| {
