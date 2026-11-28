@@ -7,3 +7,5 @@ version.workspace = true
 
 [dependencies]
 resvg = "0.50"
+sqlview-driver = { path = "../crates/sqlview-driver" }
+sqlview-sqlite = { path = "../crates/sqlview-sqlite" }

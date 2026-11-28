@@ -4,6 +4,8 @@
 //!   macOS wants and packs them into `assets/brand/AppIcon.icns` with `iconutil`.
 //! - `cargo xtask bundle` builds the shipping binary and wraps it in
 //!   `target/dist/sqlview.app`.
+//! - `cargo xtask bench-db` writes `target/bench/bench.db`, a SQLite database
+//!   with 100k users and 1M orders, for measuring large results.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -29,7 +31,8 @@ fn main() -> ExitCode {
     let result = match task.as_deref() {
         Some("icon") => build_icon(),
         Some("bundle") => build_bundle(),
-        _ => Err("usage: cargo xtask <icon|bundle>".to_string()),
+        Some("bench-db") => build_bench_database(),
+        _ => Err("usage: cargo xtask <icon|bundle|bench-db>".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -97,6 +100,54 @@ fn build_bundle() -> Result<(), String> {
     std::fs::write(contents.join("Info.plist"), info_plist()).map_err(|e| e.to_string())?;
 
     println!("wrote target/dist/sqlview.app");
+    Ok(())
+}
+
+const BENCH_SCHEMA: &str = "
+    PRAGMA journal_mode = OFF;
+    PRAGMA synchronous = OFF;
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE orders (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        total NUMERIC NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    BEGIN;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 100000)
+    INSERT INTO users SELECT i, 'User ' || i, 'user' || i || '@example.com',
+        datetime('2024-01-01', '+' || (i % 700) || ' days') FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 1000000)
+    INSERT INTO orders SELECT i, 1 + (i * 7919) % 100000, round((i % 50000) / 100.0, 2),
+        CASE i % 4 WHEN 0 THEN 'paid' WHEN 1 THEN 'shipped' WHEN 2 THEN 'pending' ELSE 'refunded' END,
+        datetime('2024-01-01', '+' || (i % 700) || ' days', '+' || (i % 86400) || ' seconds') FROM n;
+    COMMIT;
+    CREATE INDEX orders_user_id ON orders(user_id);
+";
+
+fn build_bench_database() -> Result<(), String> {
+    use sqlview_driver::{Flow, Session, SqliteConfig};
+
+    let dir = workspace_root().join("target/bench");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("bench.db");
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| format!("removing old bench.db: {e}"))?;
+    }
+    std::fs::File::create(&path).map_err(|e| e.to_string())?;
+
+    let mut session = sqlview_sqlite::open(&SqliteConfig {
+        path: path.clone(),
+        read_only: false,
+    })
+    .map_err(|e| e.to_string())?;
+    session
+        .execute(BENCH_SCHEMA, &mut |_| Flow::Continue)
+        .map_err(|e| format!("filling bench.db: {e}"))?;
+    println!("wrote target/bench/bench.db (100k users, 1M orders)");
     Ok(())
 }
 

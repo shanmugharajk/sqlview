@@ -6741,6 +6741,7 @@ dependencies = [
  "flume",
  "gpui-kit",
  "image",
+ "libc",
  "serde_json",
  "sqlview-driver",
  "sqlview-sql",
@@ -8876,6 +8877,8 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "resvg 0.50.0",
+ "sqlview-driver",
+ "sqlview-sqlite",
 ]
 
 [[package]]
