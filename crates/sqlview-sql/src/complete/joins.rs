@@ -8,53 +8,118 @@ use crate::{Dialect, is_keyword};
 impl<'a> Completer<'a> {
     /// After `JOIN`: `table alias ON alias.x = other.y` for every table with a
     /// foreign key to or from a table already in the query.
+    ///
+    /// The order is the order people join in: from the table joined last
+    /// back to the first; for each, the tables its own keys point at (in the
+    /// order they're declared), then the tables pointing at it. A join that's
+    /// already written isn't offered again, and one along a key the query
+    /// already uses goes last.
     pub(super) fn join_clauses(&self) -> Vec<Suggestion> {
-        let mut suggestions = Vec::new();
-        let taken: Vec<String> = self
-            .settled_sources()
+        let joined = self.joined_sources();
+        let taken: Vec<String> = joined
+            .iter()
             .filter_map(|source| source.reference_name().map(str::to_lowercase))
             .collect();
-        for source in self.settled_sources() {
+        let mut fresh = Vec::new();
+        let mut reused = Vec::new();
+        for source in joined.iter().rev() {
             let (Some(reference), Some((namespace, relation))) =
                 (source.reference_name(), self.resolve_named(source))
             else {
                 continue;
             };
-            for (candidate_namespace, candidate) in self.schema.relations() {
-                for link in links_between(candidate_namespace, candidate, namespace, relation) {
-                    let alias = unique_alias(&candidate.name, &taken, self.dialect);
-                    let condition = link.condition(&alias, reference, |name| self.identifier(name));
-                    let table = if candidate_namespace == self.dialect.default_namespace() {
-                        self.identifier(&candidate.name)
-                    } else {
-                        format!(
-                            "{}.{}",
-                            self.identifier(candidate_namespace),
-                            self.identifier(&candidate.name)
+            for (candidate_namespace, candidate, link) in self.links_from(namespace, relation) {
+                let already_joined = joined.iter().any(|other| {
+                    other.reference_name().is_some_and(|other_name| {
+                        self.resolve_named(other).is_some_and(
+                            |(other_namespace, other_relation)| {
+                                other_namespace == candidate_namespace
+                                    && other_relation.name == candidate.name
+                            },
+                        ) && already_written(
+                            self.statement,
+                            &link.condition(other_name, reference, |name| self.identifier(name)),
                         )
-                    };
-                    let clause = format!("{table} {alias} ON {condition}");
-                    suggestions.push(Suggestion {
-                        label: clause.clone(),
-                        insert: clause,
-                        kind: SuggestionKind::Join,
-                        detail: "FK".into(),
-                    });
+                    })
+                });
+                if already_joined {
+                    continue;
+                }
+                let alias = unique_alias(&candidate.name, &taken, self.dialect);
+                let condition = link.condition(&alias, reference, |name| self.identifier(name));
+                let clause = format!(
+                    "{} {alias} {} {condition}",
+                    self.table_name(candidate_namespace, &candidate.name),
+                    self.keyword_case("ON"),
+                );
+                let suggestion = Suggestion {
+                    label: clause.clone(),
+                    insert: clause,
+                    kind: SuggestionKind::Join,
+                    detail: "FK".into(),
+                };
+                if self.mentions_all(reference, link.second_columns()) {
+                    reused.push(suggestion);
+                } else {
+                    fresh.push(suggestion);
                 }
             }
         }
-        suggestions
+        fresh.extend(reused);
+        fresh
+    }
+
+    /// The tables `relation` joins to along a foreign key, as (namespace,
+    /// table, link from that table to `relation`): first those its own keys
+    /// point at, in declaration order, then those whose keys point at it.
+    pub(super) fn links_from(
+        &self,
+        namespace: &str,
+        relation: &'a Relation,
+    ) -> Vec<(&'a str, &'a Relation, Link)> {
+        let mut links = Vec::new();
+        for key in &relation.foreign_keys {
+            let Some((target_namespace, target)) =
+                self.schema
+                    .relations()
+                    .find(|(candidate_namespace, candidate)| {
+                        candidate_namespace.eq_ignore_ascii_case(&key.referenced_namespace)
+                            && candidate
+                                .name
+                                .eq_ignore_ascii_case(&key.referenced_relation)
+                    })
+            else {
+                continue;
+            };
+            let pairs = referenced_columns(key, target)
+                .into_iter()
+                .zip(key.columns.iter().cloned())
+                .collect();
+            links.push((target_namespace, target, Link { pairs }));
+        }
+        for (candidate_namespace, candidate) in self.schema.relations() {
+            for key in candidate.foreign_keys.iter().filter(|key| {
+                key.referenced_namespace.eq_ignore_ascii_case(namespace)
+                    && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
+            }) {
+                let pairs = key
+                    .columns
+                    .iter()
+                    .cloned()
+                    .zip(referenced_columns(key, relation))
+                    .collect();
+                links.push((candidate_namespace, candidate, Link { pairs }));
+            }
+        }
+        links
     }
 
     /// After `ON`: the foreign-key conditions between the table just joined
-    /// and each table before it.
+    /// and each table before it, nearest first. For a table joined to itself,
+    /// the new copy is the one referenced (`m.id = e.manager_id`). Keys the
+    /// query already uses go last.
     pub(super) fn join_conditions(&self) -> Vec<Suggestion> {
-        // The table just joined is the last one named before the cursor, in
-        // the cursor's own query (a subquery has its own joins).
-        let joined: Vec<&Source> = self
-            .settled_sources()
-            .filter(|source| source.group == self.scope.cursor_group)
-            .collect();
+        let joined = self.joined_sources();
         let Some((newest, earlier)) = joined.split_last() else {
             return Vec::new();
         };
@@ -63,27 +128,83 @@ impl<'a> Completer<'a> {
         else {
             return Vec::new();
         };
-        let mut suggestions = Vec::new();
-        for source in earlier {
+        let mut fresh = Vec::new();
+        let mut reused = Vec::new();
+        for source in earlier.iter().rev() {
             let (Some(name), Some((namespace, relation))) =
                 (source.reference_name(), self.resolve_named(source))
             else {
                 continue;
             };
-            for link in links_between(newest_namespace, newest_relation, namespace, relation) {
+            // `links_between` lists the newest table's own keys first; the
+            // other way round reads better, so take them in reverse groups.
+            let (mine, theirs): (Vec<Link>, Vec<Link>) = {
+                let all = links_between(newest_namespace, newest_relation, namespace, relation);
+                let own_keys = newest_relation
+                    .foreign_keys
+                    .iter()
+                    .filter(|key| {
+                        key.referenced_namespace.eq_ignore_ascii_case(namespace)
+                            && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
+                    })
+                    .count();
+                let mut all = all.into_iter();
+                (all.by_ref().take(own_keys).collect(), all.collect())
+            };
+            for link in theirs.into_iter().chain(mine) {
                 let condition = link.condition(newest_name, name, |name| self.identifier(name));
                 if already_written(self.statement, &condition) {
                     continue;
                 }
-                suggestions.push(Suggestion {
+                let suggestion = Suggestion {
                     label: condition.clone(),
                     insert: condition,
                     kind: SuggestionKind::Join,
                     detail: "FK".into(),
-                });
+                };
+                let other_side_used = self.mentions_all(name, link.second_columns())
+                    || self.mentions_all(newest_name, link.first_columns());
+                if other_side_used {
+                    reused.push(suggestion);
+                } else {
+                    fresh.push(suggestion);
+                }
             }
         }
-        suggestions
+        fresh.extend(reused);
+        fresh
+    }
+
+    /// The tables of the query the cursor is in (not of an enclosing one),
+    /// before the cursor, in the order they're named.
+    pub(super) fn joined_sources(&self) -> Vec<&'a Source> {
+        let settled: Vec<&'a Source> = self.settled_sources().collect();
+        let Some(own_group) = settled
+            .iter()
+            .map(|source| source.group.clone())
+            .max_by_key(|group| group.start)
+        else {
+            return Vec::new();
+        };
+        settled
+            .into_iter()
+            .filter(|source| source.group == own_group)
+            .collect()
+    }
+
+    /// Whether the statement already uses every `name.column` of `columns`.
+    fn mentions_all<'c>(&self, name: &str, mut columns: impl Iterator<Item = &'c str>) -> bool {
+        let written = plain(self.statement);
+        columns.all(|column| written.contains(&plain(&format!("{name}.{column}"))))
+    }
+
+    /// A table as written in a query: qualified unless it's in the default namespace.
+    pub(super) fn table_name(&self, namespace: &str, name: &str) -> String {
+        if namespace == self.dialect.default_namespace() {
+            self.identifier(name)
+        } else {
+            format!("{}.{}", self.identifier(namespace), self.identifier(name))
+        }
     }
 
     /// Inside `JOIN … USING (`: the columns the table just joined shares with
@@ -130,6 +251,14 @@ pub(super) struct Link {
 }
 
 impl Link {
+    fn first_columns(&self) -> impl Iterator<Item = &str> {
+        self.pairs.iter().map(|(first, _)| first.as_str())
+    }
+
+    fn second_columns(&self) -> impl Iterator<Item = &str> {
+        self.pairs.iter().map(|(_, second)| second.as_str())
+    }
+
     /// `first.a = second.b AND …`, using each table's name in the query,
     /// with every name written by `quote` as SQL needs it.
     pub(super) fn condition(
@@ -200,12 +329,6 @@ pub(super) fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<Str
 /// Whether every `a = b` of `condition` is already in `statement`, either
 /// way round, ignoring spacing, case and quotes.
 pub(super) fn already_written(statement: &str, condition: &str) -> bool {
-    let plain = |text: &str| -> String {
-        text.chars()
-            .filter(|c| !c.is_whitespace() && *c != '"')
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
     let written = plain(statement);
     condition.split(" AND ").all(|pair| {
         let Some((left, right)) = pair.split_once(" = ") else {
@@ -216,25 +339,19 @@ pub(super) fn already_written(statement: &str, condition: &str) -> bool {
     })
 }
 
+/// `text` without spaces or double quotes, in lowercase, for comparing SQL loosely.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '"')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// A short alias for a table: the first letters of its words
 /// (`order_lines` → `ol`, `UserAccounts` → `ua`), made unique against the
 /// aliases already taken and never a keyword (`order_refunds` → `or2`, not `or`).
 pub(super) fn unique_alias(table: &str, taken: &[String], dialect: Dialect) -> String {
-    let mut initials = String::new();
-    let mut previous: Option<char> = None;
-    for c in table.chars() {
-        // A word starts the name, follows a separator, or is a capital after a small letter.
-        let starts_word = match previous {
-            None => true,
-            Some(before) => {
-                !before.is_alphanumeric() || (before.is_lowercase() && c.is_uppercase())
-            }
-        };
-        if starts_word && c.is_ascii_alphanumeric() {
-            initials.push(c.to_ascii_lowercase());
-        }
-        previous = Some(c);
-    }
+    let initials = super::rank::initials(table);
     let base = match initials.chars().next() {
         Some(first) if first.is_ascii_alphabetic() => initials,
         _ => "t".to_string(),

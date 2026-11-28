@@ -160,7 +160,10 @@ impl<'a> Completer<'a> {
             Context::Nothing => Vec::new(),
             Context::Statement => self.keywords(STATEMENT_KEYWORDS),
             Context::Table => self.tables(),
-            Context::JoinedTable => [self.join_clauses(), self.tables()].concat(),
+            // Retyping the table of a join that already has its alias or `ON`:
+            // just the table.
+            Context::JoinedTable if self.join_already_written() => self.tables_linked_first(),
+            Context::JoinedTable => [self.join_clauses(), self.tables_linked_first()].concat(),
             // Right after a table people often type an alias; offer the next
             // clause only once two letters make the intent clear.
             Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),

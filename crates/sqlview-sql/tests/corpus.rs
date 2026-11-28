@@ -21,7 +21,8 @@
 //! - `none`       no menu at all
 //! - `gap: why`   a known gap: reported, but doesn't fail the run
 //!
-//! `cargo test -p sqlview-sql --test corpus -- --nocapture` prints the scorecard.
+//! `cargo test -p sqlview-sql --test corpus -- --nocapture` prints the scorecard;
+//! with `SHOW_GAPS=1`, also what each known gap gets today.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -44,6 +45,8 @@ fn completion_corpus() {
         .collect();
     files.sort();
 
+    // `SHOW_GAPS=1` also prints what each known gap gets today.
+    let show_gaps = std::env::var_os("SHOW_GAPS").is_some();
     let mut report = String::new();
     let mut unexpected = Vec::new();
     let (mut passed, mut total) = (0, 0);
@@ -73,6 +76,13 @@ fn completion_corpus() {
                 match (&case.gap, failures.is_empty()) {
                     (Some(gap), false) => {
                         let _ = writeln!(report, "        gap  {}  ({gap})", case.display());
+                        if show_gaps {
+                            let _ = writeln!(
+                                report,
+                                "             {}",
+                                failures.join("\n             ")
+                            );
+                        }
                     }
                     (Some(_), true) => unexpected.push(format!(
                         "{name}:{}: {} now passes; drop its `gap:` line",

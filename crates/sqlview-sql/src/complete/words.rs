@@ -24,6 +24,15 @@ impl Completer<'_> {
             .collect()
     }
 
+    /// A keyword written inside a longer suggestion, in the statement's own case.
+    pub(super) fn keyword_case(&self, keyword: &str) -> String {
+        if self.scope.lowercase_keywords {
+            keyword.to_lowercase()
+        } else {
+            keyword.to_string()
+        }
+    }
+
     pub(super) fn functions(&self) -> Vec<Suggestion> {
         let dialect_only = match self.dialect {
             Dialect::Sqlite => SQLITE_FUNCTIONS,

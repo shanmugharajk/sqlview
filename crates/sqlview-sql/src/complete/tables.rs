@@ -4,6 +4,45 @@ use super::{Completer, Suggestion, SuggestionKind};
 use crate::schema::{Relation, RelationKind};
 
 impl Completer<'_> {
+    /// Tables, with those a foreign key links to the query first, in the
+    /// order their join clauses would be offered.
+    pub(super) fn tables_linked_first(&self) -> Vec<Suggestion> {
+        let mut linked: Vec<(&str, &str)> = Vec::new();
+        for source in self.joined_sources().iter().rev() {
+            if let Some((namespace, relation)) = self.resolve_named(source) {
+                for (candidate_namespace, candidate, _) in self.links_from(namespace, relation) {
+                    linked.push((candidate_namespace, &candidate.name));
+                }
+            }
+        }
+        let mut tables = self.tables();
+        tables.sort_by_key(|suggestion| {
+            linked
+                .iter()
+                .position(|(namespace, name)| {
+                    *name == suggestion.label && *namespace == suggestion.detail
+                })
+                .unwrap_or(usize::MAX)
+        });
+        tables
+    }
+
+    /// Whether the word being typed after `JOIN` is already followed by an
+    /// alias or `ON`: `JOIN pro|jects p ON …`.
+    pub(super) fn join_already_written(&self) -> bool {
+        let rest = &self.statement[self.scope.word_end..];
+        let next_word: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '"')
+            .collect();
+        !next_word.is_empty()
+            && rest.starts_with(char::is_whitespace)
+            && (next_word.eq_ignore_ascii_case("ON")
+                || next_word.eq_ignore_ascii_case("AS")
+                || !crate::is_keyword(&next_word, self.dialect))
+    }
+
     pub(super) fn tables(&self) -> Vec<Suggestion> {
         let default = self.dialect.default_namespace();
         let mut suggestions: Vec<Suggestion> = self

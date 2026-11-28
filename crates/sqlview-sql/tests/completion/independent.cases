@@ -80,25 +80,20 @@ SELECT * FROM invl|
 first: invoice_lines
 SELECT * FROM emploeyes|
 first: employees
-gap: open, from the independent review
 SELECT * FROM depratments|
 first: departments
-gap: open, from the independent review
 SELECT * FROM projmem|
 first: project_members
 SELECT * FROM pm|
 first: project_members
-gap: open, from the independent review
 SELECT * FROM tt|
 first: task_tags
-gap: open, from the independent review
 SELECT * FROM time|
 first: TimeEntries
 SELECT * FROM timeentries|
 first: TimeEntries
 SELECT * FROM te|
 top: TimeEntries
-gap: open, from the independent review
 SELECT * FROM audit.|
 exactly: events
 SELECT * FROM eve|
@@ -163,7 +158,6 @@ has: employees e ON e.id = t.reporter_id
 has: task_tags tt ON tt.task_id = t.id
 has: "TimeEntries" te ON te."taskId" = t.id
 has: billing.invoice_lines il ON il.task_id = t.id
-gap: open, from the independent review
 # A self-reference needs an alias that doesn't collide with the table already in scope.
 SELECT * FROM employees e JOIN |
 top: departments d ON d.id = e.department_id
@@ -179,12 +173,10 @@ has: departments d2 ON d2.id = d.parent_id
 SELECT * FROM projects p JOIN project_members pm ON pm.project_id = p.id JOIN |
 first: employees e ON e.id = pm.employee_id
 not: projects p ON p.id = pm.project_id
-gap: open, from the independent review
 # tags would get alias t, which tasks already holds.
 SELECT * FROM tasks t JOIN task_tags tt ON tt.task_id = t.id JOIN |
 first: tags t2 ON t2.id = tt.tag_id
 not: tags t ON t.id = tt.tag_id
-gap: open, from the independent review
 SELECT * FROM tags tg JOIN |
 first: task_tags tt ON tt.tag_id = tg.id
 SELECT * FROM billing.invoices i JOIN |
@@ -192,13 +184,11 @@ first: billing.clients c ON c.id = i.client_id
 has: projects p ON p.id = i.project_id
 has: billing.invoice_lines il ON il.invoice_id = i.id
 has: billing.payments p ON p.invoice_id = i.id
-gap: open, from the independent review
 # Multi-hop chain: the most recently joined table's keys lead.
 SELECT * FROM billing.clients c JOIN billing.invoices i ON i.client_id = c.id JOIN billing.invoice_lines il ON il.invoice_id = i.id JOIN |
 first: tasks t ON t.id = il.task_id
 has: billing.payments p ON p.invoice_id = i.id
 has: employees e ON e.id = c.account_manager_id
-gap: open, from the independent review
 SELECT * FROM billing.clients c JOIN |
 has: employees e ON e.id = c.account_manager_id
 has: billing.invoices i ON i.client_id = c.id
@@ -209,20 +199,16 @@ gap: open, from the independent review
 SELECT * FROM "TimeEntries" te JOIN |
 first: tasks t ON t.id = te."taskId"
 has: employees e ON e.id = te."employeeId"
-gap: open, from the independent review
 SELECT * FROM tasks t JOIN ti|
 first: "TimeEntries" te ON te."taskId" = t.id
-gap: open, from the independent review
 SELECT * FROM employees e JOIN us|
 first: "user" u ON u.employee_id = e.id
-gap: open, from the independent review
 SELECT * FROM "user" u JOIN |
 first: employees e ON e.id = u.employee_id
 SELECT * FROM audit.events ev JOIN |
 first: employees e ON e.id = ev.actor_id
 SELECT * FROM tasks t LEFT OUTER JOIN |
 first: projects p ON p.id = t.project_id
-gap: open, from the independent review
 SELECT * FROM tasks t INNER JOIN pro|
 first: projects p ON p.id = t.project_id
 has: project_members
@@ -235,7 +221,6 @@ not: projects p ON p.id = t.project_id
 SELECT * FROM tasks t JOIN employees a ON a.id = t.assignee_id JOIN |
 has: employees e ON e.id = t.reporter_id
 not: employees e ON e.id = t.assignee_id
-gap: open, from the independent review
 # A view has no foreign keys, but owner_id plainly points at employees.
 SELECT * FROM active_projects ap JOIN |
 has: employees
@@ -247,17 +232,13 @@ not: employees e ON e.id = p.owner_id
 gap: open, from the independent review
 select * from tasks t join |
 first: projects p on p.id = t.project_id
-gap: open, from the independent review
 SELECT * FROM tasks t WHERE EXISTS (SELECT 1 FROM billing.invoices i JOIN |
 first: billing.clients c ON c.id = i.client_id
-gap: open, from the independent review
 SELECT * FROM employees e WHERE e.id IN (SELECT pm.employee_id FROM project_members pm JOIN |
 first: projects p ON p.id = pm.project_id
-gap: open, from the independent review
 WITH a AS (SELECT id FROM employees) SELECT * FROM tasks t JOIN |
 first: projects p ON p.id = t.project_id
 has: a
-gap: open, from the independent review
 
 == Join conditions after ON
 SELECT * FROM tasks t JOIN employees e ON |
@@ -269,17 +250,13 @@ gap: open, from the independent review
 SELECT * FROM projects p JOIN project_members pm ON pm.project_id = p.id JOIN employees e ON |
 first: e.id = pm.employee_id
 has: e.id = p.owner_id
-gap: open, from the independent review
 SELECT * FROM employees e JOIN employees m ON |
 first: m.id = e.manager_id
 has: m.manager_id = e.id
-gap: open, from the independent review
 SELECT * FROM employees e JOIN employees m ON m.id = e.manager_id JOIN employees g ON |
 first: g.id = m.manager_id
-gap: open, from the independent review
 SELECT * FROM departments d JOIN departments parent ON |
 first: parent.id = d.parent_id
-gap: open, from the independent review
 SELECT * FROM billing.invoices i JOIN billing.payments pay ON |
 first: pay.invoice_id = i.id
 SELECT * FROM billing.invoices i JOIN billing.payments pay ON pay.|
@@ -679,7 +656,6 @@ has: assignee_id
 not: code
 SELECT * FROM (SELECT * FROM billing.invoices i JOIN |
 first: billing.clients c ON c.id = i.client_id
-gap: open, from the independent review
 SELECT x.| FROM (VALUES (1, 'a')) AS x (num, letter)
 exactly: num, letter
 gap: open, from the independent review
@@ -865,11 +841,9 @@ first: department_id
 SELECT * FROM tasks t JOIN pro|jects p ON p.id = t.project_id
 first: projects
 not: projects p ON p.id = t.project_id
-gap: open, from the independent review
 SELECT * FROM tasks t JOIN | p ON p.id = t.project_id
 first: projects
 not: projects p ON p.id = t.project_id
-gap: open, from the independent review
 SELECT | FROM tasks t
 first: id
 has: state
