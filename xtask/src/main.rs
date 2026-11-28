@@ -42,7 +42,8 @@ fn main() -> ExitCode {
 
 fn build_icon() -> Result<(), String> {
     let brand_dir = workspace_root().join("assets/brand");
-    let svg = std::fs::read(brand_dir.join("icon.svg")).map_err(|e| format!("reading icon.svg: {e}"))?;
+    let svg =
+        std::fs::read(brand_dir.join("icon.svg")).map_err(|e| format!("reading icon.svg: {e}"))?;
     let tree = usvg::Tree::from_data(&svg, &usvg::Options::default()).map_err(|e| e.to_string())?;
 
     let iconset_dir = std::env::temp_dir().join("sqlview-AppIcon.iconset");
@@ -85,8 +86,14 @@ fn build_bundle() -> Result<(), String> {
     for dir in ["MacOS", "Resources"] {
         std::fs::create_dir_all(contents.join(dir)).map_err(|e| e.to_string())?;
     }
-    copy(&root.join("target/dist/sqlview"), &contents.join("MacOS/sqlview"))?;
-    copy(&root.join("assets/brand/AppIcon.icns"), &contents.join("Resources/AppIcon.icns"))?;
+    copy(
+        &root.join("target/dist/sqlview"),
+        &contents.join("MacOS/sqlview"),
+    )?;
+    copy(
+        &root.join("assets/brand/AppIcon.icns"),
+        &contents.join("Resources/AppIcon.icns"),
+    )?;
     std::fs::write(contents.join("Info.plist"), info_plist()).map_err(|e| e.to_string())?;
 
     println!("wrote target/dist/sqlview.app");
@@ -135,10 +142,19 @@ fn info_plist() -> String {
 fn render_png(tree: &usvg::Tree, size: u32, path: &Path) -> Result<(), String> {
     let mut pixmap = tiny_skia::Pixmap::new(size, size).ok_or("invalid icon size")?;
     let scale = size as f32 / tree.size().width();
-    resvg::render(tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    pixmap.save_png(path).map_err(|e| format!("writing {}: {e}", path.display()))
+    resvg::render(
+        tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap
+        .save_png(path)
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask lives in the workspace").to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives in the workspace")
+        .to_path_buf()
 }

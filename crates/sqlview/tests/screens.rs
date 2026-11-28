@@ -25,7 +25,9 @@ fn main() {
 
     for (mode, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
         let path = output_dir.join(format!("welcome-{name}.png"));
-        render_main_window(mode).save(&path).expect("write screenshot");
+        render_main_window(mode)
+            .save(&path)
+            .expect("write screenshot");
         println!("wrote {}", path.display());
     }
 }
@@ -56,5 +58,6 @@ fn render_main_window(mode: ThemeMode) -> image::RgbaImage {
         .expect("open an offscreen window");
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .expect("render the window");
-    cx.capture_screenshot(window).expect("Metal offscreen rendering")
+    cx.capture_screenshot(window)
+        .expect("Metal offscreen rendering")
 }
