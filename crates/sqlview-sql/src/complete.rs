@@ -53,31 +53,60 @@ const MAX_SUGGESTIONS: usize = 200;
 /// Suggestions for the cursor at byte `cursor` of `text`.
 pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let cursor = cursor.min(text.len());
-    if crate::scope::inside_text_or_comment(text, &crate::tokenize(text, dialect), cursor) {
+    let tokens = crate::tokenize(text, dialect);
+    if crate::scope::inside_text_or_comment(text, &tokens, cursor) {
         return Completions {
             replace: cursor..cursor,
             suggestions: Vec::new(),
         };
     }
+    // A quoted name still being typed (`ua."dis|`) has no closing quote yet,
+    // so it swallows the rest of the query. Read the query as if the quote
+    // closed where the name ends.
+    if let Some(name_end) = open_quote_ends(text, &tokens, cursor) {
+        let closed = format!("{}\"{}", &text[..name_end], &text[name_end..]);
+        let mut completions = complete_in(&closed, cursor, schema, dialect);
+        completions.replace.end = completions.replace.end.min(name_end);
+        return completions;
+    }
+    complete_in(text, cursor, schema, dialect)
+}
+
+/// Where a quoted name that the cursor is in, and that was never closed, ends.
+fn open_quote_ends(text: &str, tokens: &[crate::Token], cursor: usize) -> Option<usize> {
+    let token = tokens.iter().find(|token| {
+        token.kind == crate::TokenKind::QuotedIdentifier
+            && token.range.start < cursor
+            && cursor <= token.range.end
+    })?;
+    if crate::scope::is_closed(&text[token.range.clone()]) {
+        return None;
+    }
+    let name_end = cursor
+        + text[cursor..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .map(char::len_utf8)
+            .sum::<usize>();
+    Some(name_end)
+}
+
+fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let statement = statement_around(text, cursor, dialect);
     let scope = analyze(&text[statement.clone()], cursor - statement.start, dialect);
     let completer = Completer {
         schema,
         dialect,
         scope: &scope,
+        statement: &text[statement.clone()],
     };
     let mut suggestions = completer.candidates();
     rank(&mut suggestions, &scope.prefix);
     suggestions.truncate(MAX_SUGGESTIONS);
-    // Accepting a suggestion mid-word replaces the whole word, not just the part before the cursor.
-    let word_end = cursor
-        + text[cursor..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .map(char::len_utf8)
-            .sum::<usize>();
     Completions {
-        replace: statement.start + scope.prefix_start..word_end,
+        // Accepting mid-word replaces the whole word, not just the part before the cursor.
+        replace: statement.start + scope.prefix_start
+            ..statement.start + scope.word_end.max(cursor - statement.start),
         suggestions,
     }
 }
@@ -98,6 +127,8 @@ struct Completer<'a> {
     schema: &'a Schema,
     dialect: Dialect,
     scope: &'a Scope,
+    /// The statement's text, to see what's already written.
+    statement: &'a str,
 }
 
 /// A column a source provides: its name and type.
@@ -118,6 +149,7 @@ impl<'a> Completer<'a> {
             Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),
             Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
             Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
+            Context::SharedColumns => self.shared_columns(),
             Context::Column => [
                 self.columns(),
                 self.source_names(),
@@ -242,6 +274,9 @@ impl<'a> Completer<'a> {
             };
             for link in links_between(newest_namespace, newest_relation, namespace, relation) {
                 let condition = link.condition(newest_name, name, |name| self.identifier(name));
+                if already_written(self.statement, &condition) {
+                    continue;
+                }
                 suggestions.push(Suggestion {
                     label: condition.clone(),
                     insert: condition,
@@ -251,6 +286,31 @@ impl<'a> Completer<'a> {
             }
         }
         suggestions
+    }
+
+    /// Inside `JOIN … USING (`: the columns the table just joined shares with
+    /// a table before it, in the joined table's order.
+    fn shared_columns(&self) -> Vec<Suggestion> {
+        let settled: Vec<&Source> = self.settled_sources().collect();
+        let Some((newest, earlier)) = settled.split_last() else {
+            return Vec::new();
+        };
+        let earlier_names: Vec<String> = earlier
+            .iter()
+            .filter(|source| source.group == newest.group)
+            .flat_map(|source| self.columns_of(source))
+            .map(|column| column.name.to_lowercase())
+            .collect();
+        self.columns_of(newest)
+            .into_iter()
+            .filter(|column| earlier_names.contains(&column.name.to_lowercase()))
+            .map(|column| Suggestion {
+                label: column.name.to_string(),
+                insert: self.identifier(column.name),
+                kind: SuggestionKind::Column,
+                detail: column.type_name.to_lowercase(),
+            })
+            .collect()
     }
 
     /// The sources before the cursor, leaving out the table name being typed
@@ -671,6 +731,25 @@ fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<String> {
     } else {
         key.referenced_columns.clone()
     }
+}
+
+/// Whether every `a = b` of `condition` is already in `statement`, either
+/// way round, ignoring spacing, case and quotes.
+fn already_written(statement: &str, condition: &str) -> bool {
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && *c != '"')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let written = plain(statement);
+    condition.split(" AND ").all(|pair| {
+        let Some((left, right)) = pair.split_once(" = ") else {
+            return false;
+        };
+        written.contains(&plain(&format!("{left}={right}")))
+            || written.contains(&plain(&format!("{right}={left}")))
+    })
 }
 
 /// A short alias for a table: the first letters of its words
@@ -1131,11 +1210,13 @@ mod tests {
             schema: &schema,
             dialect: Dialect::Postgres,
             scope: &scope,
+            statement: "",
         };
         let sqlite = Completer {
             schema: &schema,
             dialect: Dialect::Sqlite,
             scope: &scope,
+            statement: "",
         };
         assert_eq!(postgres.identifier("type"), "type", "not reserved");
         assert_eq!(postgres.identifier("order"), "\"order\"");

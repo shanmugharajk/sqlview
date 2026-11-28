@@ -48,10 +48,8 @@ TABLE |
 has: customers
 CREATE INDEX ON |
 has: customers
-gap: tables after CREATE INDEX … ON
 TRUNCATE |
 has: customers
-gap: tables after TRUNCATE
 
 == Join clauses from foreign keys
 SELECT * FROM sales.orders o JOIN |
@@ -85,10 +83,10 @@ SELECT * FROM customers c JOIN sales.orders o ON | JOIN sales.order_lines l ON l
 first: o.customer_id = c.id
 SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id AND |
 not: c.id = o.customer_id
-gap: AND inside a join re-offers the condition already written
 SELECT * FROM sales.orders o JOIN customers c USING (|
-exactly: id
-gap: USING ( should offer only shared columns
+exactly: id, created_at
+SELECT * FROM sales.orders o JOIN customers c USING (id, |
+has: created_at
 
 == Columns after a qualifier
 SELECT o.| FROM sales.orders o
@@ -108,7 +106,6 @@ SELECT ua.| FROM UserAccounts ua
 exactly: userId, displayName
 SELECT ua."dis| FROM UserAccounts ua
 first: displayName
-gap: completion inside a quoted name
 SELECT s.| FROM sessions s
 has: order
 UPDATE sales.orders o SET status = 'x' WHERE o.|
@@ -185,8 +182,6 @@ SELECT count(*) AS to|
 none
 SELECT * FROM customers c|
 none
-SELECT * FROM "Us|
-none
 SELECT 1;\n-- next: cus|
 none
 SELECT $$ cus| $$
@@ -215,6 +210,16 @@ SELECT * FROM customers WHERE id IS DISTINCT FROM 1 AND |
 first: id
 
 == Naming and quoting
+SELECT * FROM "Us|
+first: UserAccounts
+SELECT * FROM "Us|" ua
+first: UserAccounts
+CREATE INDEX ON customers (|
+first: id
+CREATE UNIQUE INDEX customers_email ON customers (em|
+first: email
+TRUNCATE TABLE |
+has: customers
 SELECT * FROM sessions s WHERE s.|
 has: order
 SELECT * FROM sessions s JOIN |

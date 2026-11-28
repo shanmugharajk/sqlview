@@ -30,6 +30,9 @@ pub struct Scope {
     pub prefix: String,
     /// Where the word being typed starts, in bytes from the statement's start.
     pub prefix_start: usize,
+    /// Where the word being typed ends, after the cursor: the rest of the
+    /// word, and a quoted name's closing quote.
+    pub word_end: usize,
 }
 
 /// One table-like thing the query reads from.
@@ -94,6 +97,8 @@ pub enum Context {
     AfterTable,
     /// A new join condition, right after `ON` (or `AND` within one).
     JoinCondition,
+    /// Inside `JOIN … USING (`: the columns both sides of the join have.
+    SharedColumns,
     /// Anything that takes a column: the select list, `WHERE`, `ORDER BY`, …
     Column,
     /// After `qualifier.`: the columns of that alias or table, or the
@@ -109,7 +114,7 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let cursor = cursor.min(statement.len());
     let reader = Reader::new(statement, &tokens);
 
-    let (prefix, prefix_start) = word_being_typed(statement, &tokens, cursor);
+    let (prefix, prefix_start, word_end) = word_being_typed(statement, &tokens, cursor);
     let ctes = reader.ctes();
     let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
@@ -134,6 +139,7 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
         cursor_group,
         prefix,
         prefix_start,
+        word_end,
     }
 }
 
@@ -490,9 +496,19 @@ impl<'a> Reader<'a> {
             !previous_is("DO") && !previous_is("FOR")
         } else if self.is_word(index, "USING") {
             self.is_word(0, "DELETE") && self.kind(index + 1) != Some(TokenKind::OpenParen)
+        } else if self.is_word(index, "ON") {
+            self.names_indexed_table(index)
         } else {
-            self.is_any_word(index, &["JOIN", "INTO"])
+            self.is_any_word(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES"])
         }
+    }
+
+    /// Whether the `ON` at `index` names the table of a `CREATE INDEX` or
+    /// `CREATE TRIGGER`: the statement's first `ON`, not one in a trigger's body.
+    fn names_indexed_table(&self, index: usize) -> bool {
+        self.is_word(0, "CREATE")
+            && (0..index).any(|before| self.is_any_word(before, &["INDEX", "TRIGGER"]))
+            && !(0..index).any(|before| self.is_word(before, "ON"))
     }
 
     /// The byte range between the `(` at `open` and the `)` at `close`.
@@ -507,7 +523,7 @@ impl<'a> Reader<'a> {
 
     /// The table reference starting at token `index`, if there is one.
     fn source_at(&self, mut index: usize) -> Option<Source> {
-        while self.is_any_word(index, &["LATERAL", "ONLY"]) {
+        while self.is_any_word(index, &["LATERAL", "ONLY", "TABLE"]) {
             index += 1;
         }
         let position = self.tokens.get(index)?.range.start;
@@ -595,7 +611,14 @@ impl<'a> Reader<'a> {
                     depth += 1;
                     continue;
                 }
-                Some(TokenKind::OpenParen) if depth == 0 => return Context::Column,
+                Some(TokenKind::OpenParen) if depth == 0 => {
+                    let after_using = index > 0 && self.is_word(index - 1, "USING");
+                    return if after_using {
+                        Context::SharedColumns
+                    } else {
+                        Context::Column
+                    };
+                }
                 Some(TokenKind::OpenParen) => {
                     depth -= 1;
                     continue;
@@ -603,9 +626,7 @@ impl<'a> Reader<'a> {
                 _ if depth > 0 => continue,
                 _ => {}
             }
-            if self.is_any_word(index, &["FROM", "JOIN", "UPDATE", "INTO"])
-                || (self.is_word(index, "USING") && self.introduces_table(index))
-            {
+            if self.introduces_table(index) {
                 // `FROM a, |` wants a table; `FROM orders o |` wants a keyword.
                 return if self.kind(previous) == Some(TokenKind::Comma) {
                     Context::Table
@@ -711,18 +732,41 @@ fn parenthesis_groups(text: &str, tokens: &[&Token]) -> Vec<Range<usize>> {
     groups
 }
 
-/// The word that ends at the cursor, and where it starts. Empty when the
-/// cursor follows a space or punctuation.
-fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usize) {
+/// The word being typed at the cursor: the part before the cursor, where the
+/// word starts, and where it ends. Inside a quoted name (`"Us|`) the word is
+/// the text after the quote, and it spans the quotes, so a suggestion
+/// replaces them too. Empty when the cursor follows a space or punctuation.
+fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usize, usize) {
     let token = tokens
         .iter()
         .find(|token| token.range.start < cursor && cursor <= token.range.end);
+    let word_end = |from: usize| {
+        from + text[from..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .map(char::len_utf8)
+            .sum::<usize>()
+    };
     match token {
         Some(token) if token.kind == TokenKind::Word => {
             let start = token.range.start;
-            (text[start..cursor].to_string(), start)
+            (text[start..cursor].to_string(), start, word_end(cursor))
         }
-        _ => (String::new(), cursor),
+        Some(token) if token.kind == TokenKind::QuotedIdentifier => {
+            let start = token.range.start;
+            let closed = is_closed(&text[token.range.clone()]);
+            if closed && cursor == token.range.end {
+                return (String::new(), cursor, cursor); // Just past the closing quote.
+            }
+            let typed = text[start + 1..cursor].replace("\"\"", "\"");
+            let end = if closed {
+                token.range.end
+            } else {
+                word_end(cursor)
+            };
+            (typed, start, end)
+        }
+        _ => (String::new(), cursor, cursor),
     }
 }
 
@@ -737,12 +781,10 @@ fn ends_a_number(tokens: &[Token], cursor: usize) -> bool {
 /// end of a line comment, or of a quote that was never closed, still counts.
 pub(crate) fn inside_text_or_comment(text: &str, tokens: &[Token], cursor: usize) -> bool {
     tokens.iter().any(|token| {
+        // A quoted name isn't here: completion works inside one, like a word.
         let quoted = matches!(
             token.kind,
-            TokenKind::String
-                | TokenKind::QuotedIdentifier
-                | TokenKind::LineComment
-                | TokenKind::BlockComment
+            TokenKind::String | TokenKind::LineComment | TokenKind::BlockComment
         );
         let open_at_end =
             token.kind == TokenKind::LineComment || !is_closed(&text[token.range.clone()]);
@@ -753,7 +795,7 @@ pub(crate) fn inside_text_or_comment(text: &str, tokens: &[Token], cursor: usize
 }
 
 /// Whether a quoted token (`'…'`, `"…"`, `[…]`, `` `…` ``, `$tag$…$tag$`, `/*…*/`) is closed.
-fn is_closed(token: &str) -> bool {
+pub(crate) fn is_closed(token: &str) -> bool {
     if let Some(rest) = token.strip_prefix("/*") {
         return rest.ends_with("*/");
     }
