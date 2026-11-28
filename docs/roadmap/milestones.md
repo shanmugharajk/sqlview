@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - ✅ `cargo xtask bundle` builds `sqlview.app` with the icon
 - ✅ Offscreen screenshots of every screen in both themes (`cargo test -p sqlview --test screens`)
 
-## M1 · SQLite end to end 🚧
+## M1 · SQLite end to end ✅
 
 - ✅ `sqlview-driver`: the traits, execution events, values and schema types
 - ✅ SQLite driver: open a file, run SQL, stream results, load schema, cancel
@@ -27,16 +27,18 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - ✅ Sidebar: tables and views with their columns and keys; clicking one shows its rows
 - ✅ Open with ⌘O, by dropping a file on the window, or `sqlview file.db`
 - ✅ Memory budget for a 1M-row result ([experiment](../experiments/what-a-million-rows-cost.md))
-- ⬜ Independent code review of M1, and fixes
+- ✅ Independent code review of M1, and fixes ([review](../discussions/m1-code-review.md))
 
-## M2 · Postgres ⬜
+## M2 · Postgres 🚧
 
-- Type spike first: render every built-in type, round-trip edits, pick the decoding approach
-- Postgres driver on tokio-postgres: TLS through Security.framework, every `sslmode`, certificates, `.pgpass`, password in the Keychain, cancel, reconnect after a dropped connection
-- Connection dialog: fields or a pasted URL, with a Test button
-- Read-only connections
-- Local Postgres for development: Docker Compose with a sample schema
-- The connection-ready → usable budget, for SQLite and Postgres
+- ✅ Type spike: every built-in type shows as Postgres prints it ([experiment](../experiments/every-postgres-type.md))
+- ✅ Postgres driver on tokio-postgres: TLS through Security.framework, every `sslmode`, a CA certificate, cancel, notices, read-only sessions
+- ✅ Passwords from the Keychain
+- ✅ Local Postgres for development: Docker Compose with a sample schema (`dev/`)
+- ⬜ Connection dialog: fields or a pasted URL, with a Test button; password saved to the Keychain
+- ⬜ Reconnect after a dropped connection
+- ⬜ `.pgpass` support
+- ⬜ The connection-ready → usable budget, for SQLite and Postgres
 
 ## M3 · Tabs that never lose work ⬜
 
