@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::input::{EditorState, InputHighlighter};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Editor;
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Disableable, IconName, Selectable, Sizable};
+use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{
@@ -18,7 +19,8 @@ use sqlview_driver::{
 };
 use sqlview_sql::statement_at;
 
-use crate::actions::{CancelQuery, CopyRow, CopySelection, RunQuery};
+use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery};
+use crate::assets::icon;
 use crate::format::{count_of, format_duration, line_and_column};
 use crate::result_set::ResultSet;
 use crate::results_table::ResultsTable;
@@ -52,6 +54,9 @@ pub enum KeychainChoice {
 }
 
 pub struct DatabaseView {
+    /// What the toolbar says this connection is: "SQLite · shop.db".
+    description: SharedString,
+    read_only: bool,
     dialect: Dialect,
     session: SessionHandle,
     schema: Option<Arc<Schema>>,
@@ -107,6 +112,11 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Self {
         let dialect = config.dialect();
+        let description = SharedString::from(describe_connection(&config));
+        let read_only = match &config {
+            ConnectionConfig::Sqlite(sqlite) => sqlite.read_only,
+            ConnectionConfig::Postgres(postgres) => postgres.read_only,
+        };
         let sidebar = cx.new(|_| Sidebar::new(config.display_name().into()));
         cx.subscribe_in(
             &sidebar,
@@ -172,6 +182,8 @@ impl DatabaseView {
         });
 
         let mut view = Self {
+            description,
+            read_only,
             dialect,
             session,
             schema: None,
@@ -290,6 +302,21 @@ impl DatabaseView {
         cx.notify();
     }
 
+    /// ⇧⌥F: formats the selection, or the whole script. Undo brings it back.
+    fn format_sql(&mut self, _: &FormatSql, window: &mut Window, cx: &mut Context<Self>) {
+        let dialect = self.dialect;
+        self.editor.update(cx, |editor, cx| {
+            let selection = editor.selected_range();
+            if selection.is_empty() {
+                let formatted = sqlview_sql::format::format(&editor.value(), dialect);
+                editor.replace_all(formatted, window, cx);
+            } else {
+                let selected = editor.value()[selection].to_string();
+                editor.replace(sqlview_sql::format::format(&selected, dialect), window, cx);
+            }
+        });
+    }
+
     fn cancel_query(&mut self, _: &CancelQuery, _: &mut Window, _: &mut Context<Self>) {
         if let RunState::Running(run) = &self.run {
             self.session.cancel(run.id);
@@ -387,6 +414,14 @@ impl DatabaseView {
     }
 }
 
+fn describe_connection(config: &ConnectionConfig) -> String {
+    let product = match config {
+        ConnectionConfig::Sqlite(_) => "SQLite",
+        ConnectionConfig::Postgres(_) => "Postgres",
+    };
+    format!("{product} · {}", config.display_name())
+}
+
 /// Saves (or forgets) the password, off the UI thread: macOS may ask the
 /// user for permission first.
 fn update_keychain(
@@ -425,6 +460,7 @@ impl Render for DatabaseView {
             .key_context("DatabaseView")
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::cancel_query))
+            .on_action(cx.listener(Self::format_sql))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::copy_row))
             .size_full()
@@ -445,14 +481,17 @@ impl Render for DatabaseView {
                     .flex_col()
                     .child(self.render_toolbar(cx))
                     .child(
-                        div()
-                            .h(relative(0.42))
-                            .min_h(px(120.))
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(Editor::new(&self.editor).h_full().bordered(false)),
+                        div().flex_1().min_h_0().child(
+                            v_resizable("editor-and-results")
+                                .child(
+                                    resizable_panel()
+                                        .size(px(260.))
+                                        .size_range(px(80.)..px(2000.))
+                                        .child(Editor::new(&self.editor).h_full().bordered(false)),
+                                )
+                                .child(resizable_panel().child(self.render_results_area(cx))),
+                        ),
                     )
-                    .child(self.render_results_area(cx))
                     .child(self.render_status(cx)),
             )
     }
@@ -460,39 +499,80 @@ impl Render for DatabaseView {
 
 impl DatabaseView {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         let running = matches!(self.run, RunState::Running(_));
+        let run_or_stop = if running {
+            Button::new("stop")
+                .icon(Icon::default().path(icon::STOP).text_color(theme.danger))
+                .ghost()
+                .small()
+                .tooltip_with_action("Stop", &CancelQuery, Some("DatabaseView"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.cancel_query(&CancelQuery, window, cx)),
+                )
+        } else {
+            Button::new("run")
+                .icon(Icon::default().path(icon::PLAY).text_color(theme.success))
+                .ghost()
+                .small()
+                .tooltip_with_action("Run", &RunQuery, Some("DatabaseView"))
+                .on_click(cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)))
+        };
         div()
             .h(TITLE_BAR_HEIGHT)
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(12.))
+            .gap(px(2.))
+            .px(px(8.))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(theme.border)
             .window_control_area(WindowControlArea::Drag)
+            .child(run_or_stop)
             .child(
-                Button::new("run")
-                    .icon(IconName::Play)
-                    .label("Run")
+                Button::new("format")
+                    .icon(
+                        Icon::default()
+                            .path(icon::FORMAT)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .ghost()
                     .small()
-                    .primary()
-                    .disabled(running)
-                    .tooltip("Run the statement under the cursor (⌘↩)")
+                    .tooltip_with_action("Format", &FormatSql, Some("DatabaseView"))
                     .on_click(
-                        cx.listener(|this, _, window, cx| this.run_query(&RunQuery, window, cx)),
+                        cx.listener(|this, _, window, cx| this.format_sql(&FormatSql, window, cx)),
                     ),
             )
-            .when(running, |toolbar| {
-                toolbar.child(
-                    Button::new("cancel")
-                        .label("Cancel")
-                        .small()
-                        .ghost()
-                        .tooltip("Stop the running query (⌘.)")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.cancel_query(&CancelQuery, window, cx)
-                        })),
+            .child(div().flex_1())
+            .child(self.render_connection_badge(cx))
+    }
+
+    /// "Postgres · shop on localhost", and a read-only tag when it is.
+    fn render_connection_badge(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pr(px(4.))
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(
+                Icon::default()
+                    .path(icon::DATABASE)
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(self.description.clone())
+            .when(self.read_only, |badge| {
+                badge.child(
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(theme.warning.opacity(0.15))
+                        .text_color(theme.warning)
+                        .child("read-only"),
                 )
             })
     }
@@ -508,7 +588,7 @@ impl DatabaseView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(DataTable::new(&self.results).bordered(false).small()),
+                    .child(DataTable::new(&self.results).bordered(false).xsmall()),
             );
         }
         let theme = cx.theme();
