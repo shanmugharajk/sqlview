@@ -21,4 +21,5 @@ A native macOS client for SQLite and Postgres, written in Rust with GPUI and gpu
 
 - One logical, testable task per commit, with a one-line conventional commit message that names it (`feat: add postgres connection dialog`).
 - After substantive research, a decision or a change of direction, write `docs/discussions/YYYY-MM-DD-<topic>.md` (question, findings, decisions, open questions, sources) and commit it.
+- Experiments and the claims we make (speed, memory, size) get a short write-up in `docs/notes/`, written like a blog post anyone can follow: why we tried it, what we did, what we found, what we learned and what's left. Only what matters, never a raw log.
 - The repository is public. Docs never include absolute local paths or machine-specific details.
