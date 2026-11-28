@@ -254,3 +254,72 @@ fn opening_a_missing_file_fails_instead_of_creating_it() {
     assert!(sqlview_sqlite::open(&config).is_err());
     assert!(!config.path.exists());
 }
+
+#[test]
+fn a_file_that_isnt_a_database_fails_to_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(
+        &path,
+        "just some text, long enough to fill a database header? no",
+    )
+    .unwrap();
+    let error = match sqlview_sqlite::open(&SqliteConfig {
+        path,
+        read_only: true,
+    }) {
+        Err(error) => error,
+        Ok(_) => panic!("opened a text file as a database"),
+    };
+    assert!(
+        error.message.contains("not a database"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_broken_view_doesnt_hide_the_rest_of_the_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = open(&database(dir.path()));
+    // SQLite accepts a view over a table that doesn't exist; listing its columns fails.
+    run(
+        &mut session,
+        "CREATE VIEW broken AS SELECT * FROM missing_table",
+    )
+    .1
+    .unwrap();
+    let schema = session.load_schema().unwrap();
+    let names: Vec<_> = schema.namespaces[0]
+        .relations
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"broken") && names.contains(&"users"),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn stopping_after_a_statement_ends_the_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = open(&database(dir.path()));
+    let outcome = session.execute(
+        "DELETE FROM orders; DELETE FROM users;",
+        &mut |event| match event {
+            ExecutionEvent::StatementDone { .. } => Flow::Stop,
+            _ => Flow::Continue,
+        },
+    );
+    assert_eq!(outcome, Err(ExecutionError::Cancelled));
+    let (events, _) = run(&mut session, "SELECT count(*) FROM users");
+    let ExecutionEvent::Rows(batch) = &events[1] else {
+        panic!("expected rows")
+    };
+    assert_eq!(
+        batch.cell(0, 0),
+        Cell::Int(2),
+        "the second statement never ran"
+    );
+}

@@ -1,7 +1,7 @@
 //! Reading a SQLite database's structure from its own catalog.
 
 use rusqlite::{Connection, params};
-use sqlview_driver::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
+use sqlview_driver::{ColumnInfo, Dialect, ForeignKey, Namespace, Relation, RelationKind, Schema};
 
 /// Loads every table and view in every attached database (`main`, `temp`, and
 /// any `ATTACH`ed ones). Empty databases, usually `temp`, are left out.
@@ -30,7 +30,7 @@ fn load_relations(connection: &Connection, database: &str) -> rusqlite::Result<V
         "SELECT type, name, sql FROM {}.sqlite_schema \
          WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
          ORDER BY name",
-        quote_identifier(database)
+        Dialect::Sqlite.quote_identifier(database)
     );
     let mut statement = connection.prepare(&query)?;
     let entries: Vec<(String, String, Option<String>)> = statement
@@ -40,21 +40,23 @@ fn load_relations(connection: &Connection, database: &str) -> rusqlite::Result<V
     entries
         .into_iter()
         .map(|(kind, name, definition)| {
-            let (columns, primary_key) = load_columns(connection, database, &name)?;
+            // A view over a dropped table can't list its columns; show it without them.
+            let (columns, primary_key) =
+                load_columns(connection, database, &name).unwrap_or_default();
             Ok(Relation {
                 kind: if kind == "view" {
                     RelationKind::View
                 } else {
                     RelationKind::Table
                 },
-                foreign_keys: load_foreign_keys(connection, database, &name)?,
+                foreign_keys: load_foreign_keys(connection, database, &name).unwrap_or_default(),
                 name,
                 columns,
                 primary_key,
                 definition,
             })
         })
-        .collect()
+        .collect::<rusqlite::Result<_>>()
 }
 
 /// The relation's columns, and its primary key columns in key order.
@@ -117,8 +119,4 @@ fn load_foreign_keys(
         key.referenced_columns.extend(referenced_column);
     }
     Ok(keys.into_iter().map(|(_, key)| key).collect())
-}
-
-fn quote_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }

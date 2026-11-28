@@ -34,6 +34,13 @@ pub fn open(config: &SqliteConfig) -> Result<SqliteSession, DriverError> {
     connection
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| DriverError::new(error.to_string()))?;
+    // SQLite reads the file lazily; read its header now, so a file that isn't
+    // a database fails here instead of on the first query.
+    connection
+        .query_row("PRAGMA schema_version", [], |_| Ok(()))
+        .map_err(|error| {
+            DriverError::new(format!("Couldn't open {}: {error}", config.path.display()))
+        })?;
     Ok(SqliteSession { connection })
 }
 
