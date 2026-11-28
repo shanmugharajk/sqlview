@@ -91,24 +91,33 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
     );
 
     // Indexes and triggers by the table they belong to, then sequences.
+    // Left out, as SQLite leaves out its own: indexes a constraint made
+    // (primary keys, UNIQUE), the copies a partition gets of its parent's
+    // indexes and triggers, and the sequences behind identity columns.
     let objects_query = format!(
         "SELECT n.nspname, 'index', ic.relname, c.relname, pg_get_indexdef(i.indexrelid)
          FROM pg_index i
          JOIN pg_class ic ON ic.oid = i.indexrelid
          JOIN pg_class c ON c.oid = i.indrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
+         WHERE {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION} AND NOT c.relispartition
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid)
          UNION ALL
          SELECT n.nspname, 'trigger', t.tgname, c.relname, pg_get_triggerdef(t.oid, true)
          FROM pg_trigger t
          JOIN pg_class c ON c.oid = t.tgrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE NOT t.tgisinternal AND {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
+           AND NOT c.relispartition
          UNION ALL
          SELECT n.nspname, 'sequence', c.relname, NULL, NULL
          FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE c.relkind = 'S' AND {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
+           AND NOT EXISTS (
+               SELECT 1 FROM pg_depend d
+               WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i'
+           )
          ORDER BY 1, 2, 3"
     );
 
@@ -237,8 +246,8 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
             definition: row.get(4).map(str::to_string),
         });
     }
-    // A schema can hold only functions.
-    for namespace in functions.keys() {
+    // A schema can hold only functions, or only sequences and the like.
+    for namespace in functions.keys().chain(objects.keys()) {
         namespaces.entry(namespace.clone()).or_default();
     }
 

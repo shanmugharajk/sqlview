@@ -418,7 +418,8 @@ fn schema_lists_indexes_and_sequences_with_their_sql() {
     let Some(mut session) = connect() else { return };
     query(
         &mut session,
-        "CREATE TEMP TABLE notes (id serial PRIMARY KEY, body text); CREATE INDEX notes_by_body ON notes (body)",
+        "CREATE TEMP TABLE notes (id serial PRIMARY KEY, body text, n int GENERATED ALWAYS AS IDENTITY);
+         CREATE INDEX notes_by_body ON notes (body)",
     );
     let schema = session.load_schema().unwrap();
     let objects: Vec<_> = schema
@@ -445,5 +446,13 @@ fn schema_lists_indexes_and_sequences_with_their_sql() {
             .any(|object| object.kind == sqlview_driver::ObjectKind::Sequence
                 && object.name == "notes_id_seq"),
         "the serial column's sequence"
+    );
+    assert!(
+        !objects.iter().any(|object| object.name == "notes_pkey"),
+        "not the index the primary key made"
+    );
+    assert!(
+        !objects.iter().any(|object| object.name == "notes_n_seq"),
+        "not an identity column's sequence"
     );
 }
