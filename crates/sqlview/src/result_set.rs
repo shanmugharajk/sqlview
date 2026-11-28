@@ -1,12 +1,15 @@
 //! A query's rows as they arrive, and how cells read on screen.
 
+use std::sync::Arc;
+
 use sqlview_driver::{Cell, Column, RowBatch};
 
 /// One result set: its columns and every row received so far.
 #[derive(Default)]
 pub struct ResultSet {
     pub columns: Vec<Column>,
-    batches: Vec<RowBatch>,
+    /// Shared, so an export can read them on another thread without copying rows.
+    batches: Vec<Arc<RowBatch>>,
     /// The global row index of each batch's first row, for lookups.
     batch_starts: Vec<usize>,
     row_count: usize,
@@ -25,7 +28,16 @@ impl ResultSet {
         self.batch_starts.push(self.row_count);
         self.row_count += batch.row_count();
         self.byte_size += batch.byte_size();
-        self.batches.push(batch);
+        self.batches.push(Arc::new(batch));
+    }
+
+    /// The rows so far, to read on another thread (an export): cheap, as the
+    /// batches are shared rather than copied.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            columns: self.columns.clone(),
+            batches: self.batches.clone(),
+        }
     }
 
     pub fn row_count(&self) -> usize {
@@ -45,6 +57,23 @@ impl ResultSet {
         let batch_index = self.batch_starts.partition_point(|&start| start <= row) - 1;
         let row_in_batch = row - self.batch_starts[batch_index];
         self.batches[batch_index].cell(row_in_batch, column)
+    }
+}
+
+/// A result's rows at one moment, readable from any thread.
+pub struct Snapshot {
+    pub columns: Vec<Column>,
+    batches: Vec<Arc<RowBatch>>,
+}
+
+impl Snapshot {
+    /// Every row, in order, as its cells.
+    pub fn rows(&self) -> impl Iterator<Item = Vec<Cell<'_>>> + '_ {
+        let width = self.columns.len();
+        self.batches.iter().flat_map(move |batch| {
+            (0..batch.row_count())
+                .map(move |row| (0..width).map(|column| batch.cell(row, column)).collect())
+        })
     }
 }
 

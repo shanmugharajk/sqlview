@@ -21,6 +21,7 @@ use sqlview_sql::{destructive, split_statements, statement_at};
 
 use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery};
 use crate::assets::icon;
+use crate::export;
 use crate::format::{count_of, format_duration, line_and_column};
 use crate::result_set::ResultSet;
 use crate::results_table::ResultsTable;
@@ -73,6 +74,8 @@ pub struct DatabaseView {
     in_transaction: bool,
     /// A run held back until it's confirmed, because it would destroy data.
     unconfirmed: Option<UnconfirmedRun>,
+    /// How the last export went, for the status line.
+    export_note: Option<String>,
 }
 
 enum RunState {
@@ -206,6 +209,7 @@ impl DatabaseView {
             run: RunState::Idle,
             in_transaction: false,
             unconfirmed: None,
+            export_note: None,
         };
         // Queued now, so the worker loads the schema the moment it has connected.
         view.reload_schema(cx);
@@ -261,6 +265,40 @@ impl DatabaseView {
         self.start_run(sql, Some(start), cx);
     }
 
+    /// Asks where to save the shown result, then writes it there in the
+    /// background, so even a million rows never hold up the window.
+    fn export_result(&mut self, format: export::Format, cx: &mut Context<Self>) {
+        let snapshot = self.results.read(cx).delegate().result().snapshot();
+        let folder = std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Downloads"))
+            .unwrap_or_default();
+        let name = format!("result.{}", format.extension());
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn(async move {
+                    export::export(&snapshot, format, &path).map(|rows| (rows, path))
+                })
+                .await;
+            let note = match written {
+                Ok((rows, path)) => format!(
+                    "Exported {} to {}",
+                    count_of(rows, "row"),
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                Err(error) => format!("Couldn't export: {error}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.export_note = Some(note);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// What the statements in `sql` would destroy, one line each.
     fn dangers_in(&self, sql: &str) -> Vec<String> {
         split_statements(sql, self.dialect)
@@ -310,6 +348,7 @@ impl DatabaseView {
         if let RunState::Running(run) = &self.run {
             self.session.cancel(run.id);
         }
+        self.export_note = None;
         let execution = self.session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
         self.run = RunState::Running(Run {
@@ -828,6 +867,7 @@ impl DatabaseView {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme_muted = cx.theme().muted_foreground;
         let theme = cx.theme();
         let rows = self.results.read(cx).delegate().result().row_count();
         let (text, color) = match &self.run {
@@ -867,7 +907,40 @@ impl DatabaseView {
             .text_xs()
             .text_color(color)
             .child(div().flex_1().truncate().child(text))
+            .children(self.export_note.clone().map(|note| {
+                div()
+                    .flex_none()
+                    .mr(px(12.))
+                    .text_color(theme_muted)
+                    .child(note)
+            }))
+            .children(self.render_export_buttons(cx))
             .children(self.render_timings(cx))
+    }
+
+    /// Export buttons, once there's a result with columns to export.
+    fn render_export_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let has_result = !self.results.read(cx).delegate().result().columns.is_empty();
+        if !has_result || matches!(self.run, RunState::Running(_)) {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        let button = |id: &'static str, label: &'static str, format: export::Format| {
+            Button::new(id)
+                .label(label)
+                .ghost()
+                .xsmall()
+                .text_color(muted)
+                .on_click(cx.listener(move |this, _, _, cx| this.export_result(format, cx)))
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .mr(px(14.))
+                .child(button("export-csv", "Export CSV", export::Format::Csv))
+                .child(button("export-json", "Export JSON", export::Format::Json)),
+        )
     }
 
     /// How fast the run was, on the right: the numbers readable, their labels quiet.
