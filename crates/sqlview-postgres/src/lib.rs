@@ -8,6 +8,7 @@ mod connect;
 mod execute;
 mod schema;
 mod types;
+mod url;
 
 use std::sync::mpsc;
 
@@ -19,6 +20,7 @@ use tokio::runtime::Runtime;
 use tokio_postgres::{CancelToken, Client};
 
 pub use connect::open;
+pub use url::parse_url;
 
 /// A session on one Postgres database.
 pub struct PostgresSession {
