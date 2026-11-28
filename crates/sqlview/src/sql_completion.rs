@@ -105,7 +105,8 @@ impl CompletionProvider for SqlCompletionProvider {
     /// the editor is mid-update here and can't be read.
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
         match new_text {
-            "." | " " => true,
+            // `'` opens the values a column allows: `status = '`.
+            "." | " " | "'" => true,
             _ => !new_text.is_empty() && new_text.chars().all(|c| c.is_alphanumeric() || c == '_'),
         }
     }
@@ -113,6 +114,7 @@ impl CompletionProvider for SqlCompletionProvider {
 
 fn item_kind(kind: SuggestionKind) -> CompletionItemKind {
     match kind {
+        SuggestionKind::Value => CompletionItemKind::ENUM_MEMBER,
         SuggestionKind::Join => CompletionItemKind::SNIPPET,
         SuggestionKind::Column => CompletionItemKind::FIELD,
         SuggestionKind::Alias => CompletionItemKind::VARIABLE,

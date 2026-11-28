@@ -149,6 +149,7 @@ impl<'a> Completer<'a> {
                             .map(|column| ColumnOf {
                                 name: &column.name,
                                 type_name: &column.type_name,
+                                values: &column.values,
                             })
                             .collect()
                     })
@@ -194,6 +195,7 @@ impl<'a> Completer<'a> {
                             columns.extend(relation.columns.iter().map(|column| ColumnOf {
                                 name: &column.name,
                                 type_name: &column.type_name,
+                                values: &column.values,
                             }));
                         }
                     }
@@ -202,6 +204,7 @@ impl<'a> Completer<'a> {
                 columns.push(ColumnOf {
                     name,
                     type_name: "",
+                    values: &[],
                 });
             }
         }

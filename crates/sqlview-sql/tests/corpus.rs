@@ -3,7 +3,7 @@
 //! Each file starts with the schema it runs against, then lists cases:
 //!
 //! ```text
-//! table sales.orders: id int pk, customer_id int -> public.customers(id), status text
+//! table sales.orders: id int pk, customer_id int -> public.customers(id), status text in(pending|paid)
 //!
 //! == Joins
 //! # What the case checks.
@@ -198,8 +198,17 @@ fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
         let mut words = column.split_whitespace();
         let column_name = words.next().expect("a column name").to_string();
         let type_name = words.next().unwrap_or("text").to_string();
-        if words.next() == Some("pk") {
-            relation.primary_key.push(column_name.clone());
+        let mut values = Vec::new();
+        for word in words {
+            if word == "pk" {
+                relation.primary_key.push(column_name.clone());
+            } else if let Some(listed) = word.strip_prefix("in(") {
+                values = listed
+                    .trim_end_matches(')')
+                    .split('|')
+                    .map(str::to_string)
+                    .collect();
+            }
         }
         if let Some(reference) = reference {
             let (table, referenced) = reference.split_once('(').expect("schema.table(col)");
@@ -216,7 +225,7 @@ fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
             name: column_name,
             type_name,
             nullable: true,
-            values: Vec::new(),
+            values,
         });
     }
     match schema

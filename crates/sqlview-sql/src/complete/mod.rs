@@ -12,6 +12,7 @@ mod rank;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod values;
 mod words;
 
 use std::ops::Range;
@@ -36,7 +37,9 @@ pub struct Suggestion {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SuggestionKind {
-    /// A whole join clause or condition from a foreign key. Listed first.
+    /// One of the values a column allows (an enum's, or a `CHECK`'s). Listed first.
+    Value,
+    /// A whole join clause or condition from a foreign key.
     Join,
     Column,
     /// A table alias, or a table's name used as its own qualifier.
@@ -63,6 +66,9 @@ const MAX_SUGGESTIONS: usize = 200;
 pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let cursor = cursor.min(text.len());
     let tokens = crate::tokenize(text, dialect);
+    if let Some(completions) = values::inside_string(text, &tokens, cursor, schema, dialect) {
+        return completions;
+    }
     if crate::scope::inside_text_or_comment(text, &tokens, cursor) {
         return Completions {
             replace: cursor..cursor,
@@ -144,6 +150,8 @@ struct Completer<'a> {
 struct ColumnOf<'a> {
     name: &'a str,
     type_name: &'a str,
+    /// The only values it can hold, when the schema lists them.
+    values: &'a [String],
 }
 
 impl<'a> Completer<'a> {
@@ -160,6 +168,7 @@ impl<'a> Completer<'a> {
             Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
             Context::SharedColumns => self.shared_columns(),
             Context::Column => [
+                self.quoted_values(),
                 self.columns(),
                 self.source_names(),
                 self.functions(),
