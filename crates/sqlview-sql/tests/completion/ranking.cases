@@ -35,10 +35,8 @@ function billing.current_plan(organization_id bigint) -> text
 # issue_events and issue_labels sort before issues, but issues is the table meant.
 SELECT * FROM iss|
 first: issues
-gap: open, from the ranking review
 SELECT * FROM issue|
 first: issues
-gap: open, from the ranking review
 # The whole name is typed: nothing longer may outrank it.
 SELECT * FROM issues|
 first: issues
@@ -47,17 +45,13 @@ top: issue_events
 top: issue_labels
 UPDATE issue|
 first: issues
-gap: open, from the ranking review
 INSERT INTO iss|
 first: issues
-gap: open, from the ranking review
 # invoice_items sorts before invoices.
 SELECT * FROM inv|
 first: invoices
-gap: open, from the ranking review
 SELECT * FROM billing.inv|
 first: invoices
-gap: open, from the ranking review
 # A prefix match beats a word-start match inside issue_labels.
 SELECT * FROM lab|
 first: labels
@@ -103,7 +97,6 @@ first: usage_records
 # A scattered match, though, goes to the shorter, denser, unqualified name.
 SELECT * FROM usr|
 first: users
-gap: open, from the ranking review
 SELECT * FROM orgs|
 first: organizations
 SELECT * FROM events|
@@ -121,7 +114,6 @@ first: active_subscriptions
 == Table names: typos
 SELECT * FROM isues|
 first: issues
-gap: open, from the ranking review
 SELECT * FROM commnets|
 first: comments
 SELECT * FROM memberhsips|
@@ -135,24 +127,18 @@ first: issue_labels
 # The select list was written first; only one table has both columns.
 SELECT title, assignee_id FROM |
 first: issues
-gap: open, from the ranking review
 SELECT filename, size_bytes FROM |
 first: attachments
 SELECT email, last_login_at FROM |
 first: users
-gap: open, from the ranking review
 SELECT total_cents, paid_at FROM |
 first: invoices
-gap: open, from the ranking review
 SELECT order_index, due_date FROM |
 first: milestones
-gap: open, from the ranking review
 DELETE FROM | WHERE expires_at < now()
 first: sessions
-gap: open, from the ranking review
 UPDATE | SET archived_at = now()
 first: projects
-gap: open, from the ranking review
 # Both issue tables have the prefix; only issue_events has a kind.
 SELECT kind, count(*) FROM iss|
 first: issue_events
@@ -358,23 +344,18 @@ gap: open, from the ranking review
 # ORDER BY wants a sort key: an explicit position, or else a timestamp.
 SELECT * FROM projects ORDER BY |
 first: order_index
-gap: open, from the ranking review
 SELECT * FROM comments ORDER BY |
 first: created_at
-gap: open, from the ranking review
 SELECT * FROM comments c ORDER BY c.|
 first: created_at
 gap: open, from the ranking review
 SELECT * FROM audit_log ORDER BY |
 first: occurred_at
-gap: open, from the ranking review
 SELECT * FROM issues ORDER BY |
 top: created_at
-gap: open, from the ranking review
 SELECT * FROM milestones ORDER BY |
 top: order_index
 top: due_date
-gap: open, from the ranking review
 # After the timestamp, the tie-breaker.
 SELECT * FROM comments ORDER BY created_at DESC, |
 first: id
@@ -390,17 +371,14 @@ SELECT status, priority, count(*) FROM issues GROUP BY |
 first: status
 SELECT status, priority, count(*) FROM issues GROUP BY status, |
 first: priority
-gap: open, from the ranking review
 # Neither the filtered column nor the aggregated one.
 SELECT assignee_id, max(updated_at) FROM issues WHERE status = 'open' GROUP BY |
 first: assignee_id
 # HAVING filters on aggregates.
 SELECT project_id, count(*) FROM issues GROUP BY project_id HAVING |
 first: count()
-gap: open, from the ranking review
 SELECT project_id, count(*) FROM issues GROUP BY project_id HAVING c|
 first: count()
-gap: open, from the ranking review
 # WHERE on an alias: something to filter by, not the long text.
 SELECT * FROM issues i WHERE i.|
 top: status
@@ -411,58 +389,42 @@ first: id
 == Columns the argument's type allows
 SELECT date_trunc('day', |) FROM comments
 first: created_at
-gap: open, from the ranking review
 SELECT extract(year FROM |) FROM comments
 first: created_at
 gap: open, from the ranking review
 SELECT age(|) FROM users
 first: last_login_at
-gap: open, from the ranking review
 SELECT lower(|) FROM users
 first: email
-gap: open, from the ranking review
 SELECT string_agg(|, ', ') FROM labels
 first: name
-gap: open, from the ranking review
 # Summing ids is never the point.
 SELECT sum(|) FROM billing.invoices
 first: total_cents
-gap: open, from the ranking review
 SELECT sum(|) FROM billing.invoice_items
 top: amount_cents
-gap: open, from the ranking review
 SELECT avg(|) FROM issues
 top: priority
-gap: open, from the ranking review
 # Compared with a timestamp: the other timestamp, or now().
 SELECT * FROM comments WHERE edited_at > |
 top: created_at
-gap: open, from the ranking review
 SELECT * FROM billing.invoices WHERE paid_at > |
 top: due_at
-gap: open, from the ranking review
 SELECT * FROM sessions WHERE expires_at < |
 top: now()
-gap: open, from the ranking review
 SELECT * FROM sessions WHERE expires_at < n|
 first: now()
-gap: open, from the ranking review
 # number is an int and can't be compared with a timestamp.
 SELECT * FROM issues WHERE created_at > n|
 first: now()
-gap: open, from the ranking review
 SELECT * FROM issues WHERE created_at >= now() - int|
 first: interval
-gap: open, from the ranking review
 UPDATE issues SET updated_at = |
 top: now()
-gap: open, from the ranking review
 UPDATE issues SET closed_at = n|
 first: now()
-gap: open, from the ranking review
 SELECT * FROM users WHERE is_active = t|
 first: true
-gap: open, from the ranking review
 
 == Columns, functions and keywords sharing a prefix
 # A column named count. Aggregates can't nest or appear in WHERE, so the column wins there.
@@ -484,7 +446,6 @@ first: count()
 # count() is no use in WHERE; coalesce() is.
 SELECT * FROM issues WHERE co|
 first: coalesce()
-gap: open, from the ranking review
 SELECT * FROM issues WHERE c|
 top: created_at
 top: closed_at
@@ -497,7 +458,6 @@ first: order_index
 gap: open, from the ranking review
 SELECT * FROM projects ORDER BY or|
 first: order_index
-gap: open, from the ranking review
 SELECT * FROM milestones WHERE project_id = 1 AND ord|
 first: order_index
 SELECT * FROM projects WHERE status = 'active' ORD|
@@ -517,7 +477,6 @@ first: users u ON u.id = s.user_id
 # A column named interval, and the keyword IN.
 SELECT * FROM billing.plans WHERE in|
 first: interval
-gap: open, from the ranking review
 SELECT * FROM billing.plans WHERE code IN|
 first: IN
 # A column named key.
@@ -645,7 +604,6 @@ INSERT INTO comments (issue_id, author_id, body) VALUES (1, 2, 'x') RETURNING |
 first: id
 INSERT INTO comments (issue_id, author_id, body, created_at) VALUES (1, 2, 'x', |
 top: now()
-gap: open, from the ranking review
 # id isn't being inserted, so the conflict can only be on a column that is.
 INSERT INTO users (email, name) VALUES ('a', 'b') ON CONFLICT (|
 first: email

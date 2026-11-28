@@ -208,8 +208,9 @@ SELECT * FROM customers GR|
 first: GROUP BY
 SELECT * FROM customers OR|
 first: ORDER BY
+# Ruling: `AND` can't follow `WHERE` directly; expression starters can.
 select * from customers where |
-has: and
+has: not
 SELECT * FROM customers WHERE id IS DISTINCT FROM 1 AND |
 first: id
 

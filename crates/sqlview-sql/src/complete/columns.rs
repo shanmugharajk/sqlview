@@ -124,8 +124,47 @@ impl<'a> Completer<'a> {
         };
         match next::clause(self.statement, self.scope.prefix_start, self.dialect) {
             Clause::Select => suggestions.sort_by_key(is_selected),
-            Clause::GroupBy => suggestions.sort_by_key(|suggestion| !is_selected(suggestion)),
-            Clause::OrderBy => {
+            // The selected columns first, but those already grouped by last.
+            Clause::GroupBy => {
+                let grouped = self.listed_in_clause("BY");
+                suggestions.sort_by_key(|suggestion| {
+                    let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+                    let is_grouped = grouped.iter().any(|done| done.eq_ignore_ascii_case(name));
+                    (is_grouped, !is_selected(suggestion))
+                });
+            }
+            // What people sort a query by: an explicit sort key, then a
+            // timestamp. Only for its first sort key, not in a window or call.
+            Clause::OrderBy if self.first_sort_key() => {
+                suggestions.sort_by_key(|suggestion| {
+                    let name = suggestion
+                        .label
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let sort_key = [
+                        "order_index",
+                        "position",
+                        "sort_order",
+                        "sort_index",
+                        "ordinal",
+                        "seq",
+                        "rank",
+                    ]
+                    .contains(&name.as_str());
+                    let temporal = super::ranking::Family::of(&suggestion.detail)
+                        == Some(super::ranking::Family::Temporal)
+                        || name.ends_with("_at")
+                        || name.ends_with("_date");
+                    if sort_key {
+                        0
+                    } else if temporal {
+                        1
+                    } else {
+                        2
+                    }
+                });
                 let output_only: Vec<Suggestion> = selected
                     .iter()
                     .filter(|output| {
@@ -142,9 +181,50 @@ impl<'a> Completer<'a> {
                     .collect();
                 suggestions.splice(0..0, output_only);
             }
-            Clause::Other => {}
+            Clause::OrderBy => {
+                let sorted = self.listed_in_clause("BY");
+                suggestions.sort_by_key(|suggestion| {
+                    let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+                    sorted.iter().any(|done| {
+                        done.split_whitespace()
+                            .next()
+                            .is_some_and(|done| done.eq_ignore_ascii_case(name))
+                    })
+                });
+            }
+            Clause::Where | Clause::Having | Clause::Other => {}
         }
         suggestions
+    }
+
+    /// Whether the cursor is the first item right after a query's `ORDER BY`.
+    fn first_sort_key(&self) -> bool {
+        let before = self.statement[..self.scope.prefix_start]
+            .trim_end()
+            .to_ascii_uppercase();
+        before.ends_with("ORDER BY") && self.enclosing_function().is_none()
+    }
+
+    /// The names already listed since the last `keyword` before the cursor:
+    /// `GROUP BY status, |` → `status`.
+    fn listed_in_clause(&self, keyword: &str) -> Vec<String> {
+        let before = &self.statement[..self.scope.prefix_start];
+        let upper = before.to_ascii_uppercase();
+        let Some(at) = upper.rfind(keyword) else {
+            return Vec::new();
+        };
+        before[at + keyword.len()..]
+            .split(',')
+            .map(|item| {
+                item.trim()
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches('"')
+                    .to_string()
+            })
+            .filter(|name| !name.is_empty())
+            .collect()
     }
 
     /// The columns of the table the statement changes (`INSERT INTO t`,

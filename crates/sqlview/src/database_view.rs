@@ -565,7 +565,11 @@ impl DatabaseView {
     fn render_connection_badge(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         // A pill: a dot that says the connection is live (amber when read-only), then its name.
-        let dot = if self.read_only { theme.warning } else { theme.success };
+        let dot = if self.read_only {
+            theme.warning
+        } else {
+            theme.success
+        };
         div()
             .flex()
             .items_center()

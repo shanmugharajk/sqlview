@@ -11,6 +11,7 @@ mod columns;
 mod joins;
 mod next;
 mod rank;
+mod ranking;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -25,7 +26,7 @@ use crate::scope::{Context, Scope, analyze};
 use crate::{Dialect, statement_at};
 use next::Next;
 use rank::rank;
-use words::{AFTER_TABLE_KEYWORDS, EXPRESSION_KEYWORDS};
+use words::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 
 /// One suggestion in the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +131,10 @@ fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> 
             )
         });
     }
-    rank(&mut suggestions, &scope.prefix);
+    let preferences = completer.preferences();
+    rank(&mut suggestions, &scope.prefix, |suggestion| {
+        preferences.prefer(suggestion)
+    });
     suggestions.truncate(MAX_SUGGESTIONS);
     Completions {
         // Accepting mid-word replaces the whole word, not just the part before the cursor.
@@ -343,8 +347,8 @@ impl<'a> Completer<'a> {
                 self.key_partners(),
                 self.columns(),
                 self.source_names(),
-                self.functions(),
-                self.keywords(EXPRESSION_KEYWORDS),
+                self.functions_allowed_here(),
+                self.keywords(STARTING_KEYWORDS),
             ]
             .concat(),
             Context::Member { qualifier } => self.members(qualifier),

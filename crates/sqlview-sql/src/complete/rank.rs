@@ -1,6 +1,6 @@
 //! Ordering suggestions best first.
 
-use super::Suggestion;
+use super::{Suggestion, SuggestionKind};
 
 /// Orders suggestions best first, dropping those that don't match what's typed.
 ///
@@ -8,14 +8,34 @@ use super::Suggestion;
 /// of one of its words, its initials (`pm` → `project_members`), its letters
 /// in order (`ordln` → `order_lines`), or it with one slip of the fingers
 /// (`emploeyes` → `employees`). Quotes don't count.
-/// Ties go to the kind that fits the context better, and otherwise keep their
-/// natural order: a table's columns stay in the table's order.
-pub(super) fn rank(suggestions: &mut Vec<Suggestion>, typed: &str) {
+/// Among equal matches, what the context `prefers` comes first, then the kind
+/// that fits better, then, for tables, the shorter name (`iss` → `issues`
+/// before `issue_events`); otherwise the natural order stays: a table's
+/// columns in the table's order.
+pub(super) fn rank(
+    suggestions: &mut Vec<Suggestion>,
+    typed: &str,
+    prefers: impl Fn(&Suggestion) -> bool,
+) {
     let mut scored: Vec<(u8, Suggestion)> = suggestions
         .drain(..)
         .filter_map(|suggestion| Some((match_quality(&suggestion, typed)?, suggestion)))
         .collect();
-    scored.sort_by_key(|(score, suggestion)| (*score, suggestion.kind));
+    let is_table = |suggestion: &Suggestion| {
+        matches!(
+            suggestion.kind,
+            SuggestionKind::Table | SuggestionKind::View
+        )
+    };
+    scored.sort_by_key(|(score, suggestion)| {
+        // `issues` before `issue_events`: fewer words is the likelier table.
+        let shortness = if is_table(suggestion) && !typed.is_empty() {
+            suggestion.label.split('_').count()
+        } else {
+            0
+        };
+        (*score, !prefers(suggestion), suggestion.kind, shortness)
+    });
     scored.dedup_by(|(_, a), (_, b)| a.insert == b.insert);
     suggestions.extend(scored.into_iter().map(|(_, suggestion)| suggestion));
 }
@@ -45,10 +65,17 @@ pub(super) fn match_quality(suggestion: &Suggestion, typed: &str) -> Option<u8> 
                 .any(|word| word.starts_with(&typed))
             {
                 Some(2)
+            } else if typed.chars().count() >= 5
+                && candidate.chars().count().abs_diff(typed.chars().count()) <= 1
+                && one_slip_from(&typed, candidate)
+            {
+                // The whole name with one slip: `isues` → `issues`.
+                Some(3)
             } else if typed.chars().count() >= 3 && is_subsequence(&typed, candidate) {
                 // Letters in order, like `ordln` for `order_lines`. Too loose for one
-                // or two letters. Better when they hit the starts of its words.
-                if hits_word_starts(&typed, first_word) {
+                // or two letters. Better when they hit the starts of its words, or
+                // sit close together (`usr` → `users`, not `usage_records`).
+                if hits_word_starts(&typed, first_word) || is_tight(&typed, candidate) {
                     Some(3)
                 } else {
                     Some(4)
@@ -60,6 +87,20 @@ pub(super) fn match_quality(suggestion: &Suggestion, typed: &str) -> Option<u8> 
             }
         })
         .min()
+}
+
+/// Whether the typed letters, found in order from the start of `candidate`,
+/// span little more than they number.
+fn is_tight(typed: &str, candidate: &str) -> bool {
+    let mut position = 0;
+    let mut chars = candidate.char_indices();
+    for wanted in typed.chars() {
+        match chars.find(|(_, found)| *found == wanted) {
+            Some((at, _)) => position = at,
+            None => return false,
+        }
+    }
+    candidate.starts_with(typed.chars().next().unwrap_or_default()) && position < typed.len() + 2
 }
 
 /// Whether the letters typed, in order, take in the first letter of each of

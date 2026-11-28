@@ -171,6 +171,15 @@ impl Completer<'_> {
         own.chain(built_in).collect()
     }
 
+    /// Functions, but no aggregates where they aren't allowed (`WHERE`, `GROUP BY`).
+    pub(super) fn functions_allowed_here(&self) -> Vec<Suggestion> {
+        let allowed = self.aggregates_allowed();
+        self.functions()
+            .into_iter()
+            .filter(|function| allowed || !Self::is_aggregate(&function.label))
+            .collect()
+    }
+
     /// The database's own functions in `namespace`, for after `namespace.`.
     /// Where a table goes, only those that return rows.
     pub(super) fn functions_in(&self, namespace: &str, table_position: bool) -> Vec<Suggestion> {
@@ -396,42 +405,10 @@ pub(super) const AFTER_TABLE_KEYWORDS: &[&str] = &[
     "USING",
 ];
 
-pub(super) const EXPRESSION_KEYWORDS: &[&str] = &[
-    "AND",
-    "OR",
-    "NOT",
-    "IN",
-    "IS NULL",
-    "IS NOT NULL",
-    "LIKE",
-    "BETWEEN",
-    "CASE",
-    "WHEN",
-    "THEN",
-    "ELSE",
-    "END",
-    "AS",
-    "DISTINCT",
-    "SELECT",
-    "FROM",
-    "WHERE",
-    "JOIN",
-    "LEFT JOIN",
-    "INNER JOIN",
-    "GROUP BY",
-    "ORDER BY",
-    "HAVING",
-    "LIMIT",
-    "UNION",
-    "ASC",
-    "DESC",
-    "EXISTS",
-    "NULL",
-    "TRUE",
-    "FALSE",
-    "SET",
-    "VALUES",
-    "USING",
+/// Keywords that can begin an expression. Operators like `AND` or `IN` only
+/// follow one, and the grammar offers those there.
+pub(super) const STARTING_KEYWORDS: &[&str] = &[
+    "NOT", "EXISTS", "CASE", "NULL", "TRUE", "FALSE", "DISTINCT", "SELECT", "INTERVAL",
 ];
 
 pub(super) const COMMON_FUNCTIONS: &[&str] = &[

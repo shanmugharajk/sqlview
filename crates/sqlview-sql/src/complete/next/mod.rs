@@ -52,6 +52,9 @@ pub(super) enum Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Clause {
     Select,
+    /// `WHERE` or a join's `ON`: conditions on rows.
+    Where,
+    Having,
     GroupBy,
     OrderBy,
     Other,
@@ -182,6 +185,8 @@ pub(super) fn clause(statement: &str, at: usize, dialect: Dialect) -> Clause {
         Some(index) if before.is(index, "BY") && before.is_before(index, "ORDER") => {
             Clause::OrderBy
         }
+        Some(index) if before.is(index, "WHERE") || before.is(index, "ON") => Clause::Where,
+        Some(index) if before.is(index, "HAVING") => Clause::Having,
         _ => Clause::Other,
     }
 }

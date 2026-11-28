@@ -169,6 +169,14 @@ impl Completer<'_> {
                     detail: "schema".into(),
                 }),
         );
+        // Tables on the search path before the same names elsewhere.
+        suggestions.sort_by_key(|suggestion| {
+            matches!(
+                suggestion.kind,
+                SuggestionKind::Table | SuggestionKind::View
+            ) && suggestion.detail != default
+                && suggestion.detail != "CTE"
+        });
         suggestions
     }
 }

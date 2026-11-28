@@ -85,7 +85,7 @@ pub(super) fn inside_string(
             detail: type_name.to_lowercase(),
         })
         .collect();
-    rank(&mut suggestions, &text[content_start..cursor]);
+    rank(&mut suggestions, &text[content_start..cursor], |_| false);
     Some(Completions {
         replace: content_start..replace_end,
         suggestions,
@@ -208,7 +208,14 @@ pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> O
     let last = &tokens[last_index];
     let mut listed = Vec::new();
     let column_end = match last.kind {
-        TokenKind::Operator if matches!(text(last), "=" | "==" | "<>" | "!=") => last_index,
+        TokenKind::Operator
+            if matches!(
+                text(last),
+                "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">="
+            ) =>
+        {
+            last_index
+        }
         TokenKind::Word if is_word(last_index, "IS") => last_index,
         TokenKind::Word
             if is_word(last_index, "NOT") && last_index > 0 && is_word(last_index - 1, "IS") =>
@@ -313,6 +320,19 @@ fn listed_strings(statement: &str, all: &[Token], open: usize, at: usize) -> Vec
 
 /// At a value's place in an `INSERT`'s `VALUES` row: which one it is, and the
 /// column the column list names there.
+/// At a value's place in an `INSERT`'s `VALUES` row: its position, and the
+/// column the column list names there.
+pub(super) fn inserted_position(
+    statement: &str,
+    at: usize,
+    dialect: Dialect,
+) -> Option<(usize, Option<String>)> {
+    match inserted_column(statement, at, dialect)? {
+        Target::Inserted { position, column } => Some((position, column)),
+        Target::Compared(_) => None,
+    }
+}
+
 fn inserted_column(statement: &str, at: usize, dialect: Dialect) -> Option<Target> {
     let (all, before) = tokens_around(statement, at, dialect);
     let tokens = &all[..before];

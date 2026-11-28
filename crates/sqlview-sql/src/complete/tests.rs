@@ -291,7 +291,7 @@ fn delete_using_and_lateral_name_tables() {
 
 #[test]
 fn keyword_case_follows_the_statement() {
-    assert!(labels("select * from customers where |").contains(&"and".to_string()));
+    assert!(labels("select * from customers where |").contains(&"not".to_string()));
 }
 
 #[test]
