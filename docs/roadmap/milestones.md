@@ -75,13 +75,13 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Errors as an inline message with where they happened; timings as the readable part of the status line; the mark on the welcome screen
 - ✅ Checked against the apps people call sleek by an independent reviewer ([review](../discussions/design-review.md)). The sidebar's filter and schema tree move to M4, the rest of the polish to M8.
 
-## M3 · Tabs that never lose work ⬜
+## M3 · Tabs that never lose work 🚧
 
 - `sqlview-store`: tab manifest, per-tab files, the history database
 - Untitled-N tabs, VS Code style; hot exit restores text, cursor and connection
 - Query history per connection
-- Format on ⇧⌥F, dialect-aware
-- A transaction indicator when the tab's session has a transaction open
+- ✅ Format on ⇧⌥F, dialect-aware
+- ✅ A transaction indicator when the tab's session has a transaction open
 - Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run
 - Export a result to CSV or JSON, streamed to disk
 
