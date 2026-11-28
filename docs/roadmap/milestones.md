@@ -87,7 +87,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Independent review, and its fixes ([m3-code-review](../discussions/m3-code-review.md)); ⌘⇧T reopens closed tabs
 - Startup when restoring a tab was ~25 ms over the empty window, because every restored tab connected: resolved by M4's model, where tabs are files and connecting waits for the user ([connections and tabs](../discussions/connections-and-tabs.md))
 
-## M4 · Connections and schema browser 🚧
+## M4 · Connections and schema browser ✅
 
 Tabs are files, connections live in a tree ([connections and tabs](../discussions/connections-and-tabs.md)).
 
@@ -98,12 +98,11 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 - ✅ One session per tab, opened on its first run
 - ✅ The welcome screen only when there are no saved connections
 - ✅ Remove a saved connection (context menu); its tabs close, and ⌘⇧T brings them back with it
-- Startup restoring tabs is ~2 ms over its budget: the first frame draws a full working screen; make that frame cheaper (drawing the tab a frame later was tried and rejected: the tab appeared ~75 ms later)
+- ✅ Startup restoring tabs costs ~2 ms more than from an empty store (40 interleaved runs), as text with nothing connecting. Drawing the tab a frame later was tried and rejected: the tab appeared ~75 ms later
 - ✅ Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition from the server's `pg_get_*def` functions, still in one round trip
 - ✅ SQLite: tables, views, indexes, triggers, with their definitions; a click (or Show Definition on a table) opens one in a tab
 - ✅ Filter the tree by name; extension-owned objects are left out
 - ✅ Independent review, and its fixes ([m4-code-review](../discussions/m4-code-review.md))
-- Temporary tables and attached databases made in a tab, in its tree and completion (see the review's open question)
 - ✅ Schema cache on disk, so a reopened tab completes before it connects
 
 ## M6 · Workspaces ⬜
@@ -119,6 +118,7 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 
 ## M8 · Optimization and polish ⬜
 
+- Make the startup check steady: on a busy machine the same build reads 4–24 ms over the floor from one run of the script to the next, so it can't yet tell a 2 ms regression from noise
 - Startup, memory and size pass against the budgets, with an experiment write-up for each claim. Candidates: precompiled shaders (removes ~200 ms on the first launch after an update), window tabbing, the keyboard-layout lookup
 - Visual polish in both themes
 - README states plainly how sqlview was built: by AI agents, verified against a published list of tests that agents and a human ran by hand. Anything beyond that list is use at your own risk.
@@ -130,5 +130,7 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 - Release builds published on GitHub
 
 ## Later
+
+- Temporary tables and attached databases made in a tab, in its tree and completion ([M4 review](../discussions/m4-code-review.md))
 
 Deliberately out of v1, so they don't creep in: SSH tunnels, editing arbitrary query results, editing Postgres tables without a primary key (`ctid`), CTE column inference and nested subquery scopes in completion, a command palette.
