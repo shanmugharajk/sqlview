@@ -65,6 +65,60 @@
         "drop_target.background": "#2F6FEB14",
         "drag_border": "#2F6FEB",
         "window.border": "#D9DAE1"
+      },
+      "highlight": {
+        "editor.foreground": "#1B1D26",
+        "editor.background": "#FFFFFF",
+        "editor.active_line.background": "#F6F7FA",
+        "editor.line_number": "#A3A6B4",
+        "editor.active_line_number": "#1B1D26",
+        "editor.invisible": "#1B1D2633",
+        "error.border": "#D93F3F",
+        "error.background": "#FDECEC",
+        "warning.border": "#D98B1A",
+        "warning.background": "#FDF4E6",
+        "info.border": "#2F6FEB",
+        "info.background": "#EEF2FB",
+        "hint": "#7A3FC2",
+        "syntax": {
+          "keyword": {
+            "color": "#2F55D4"
+          },
+          "function": {
+            "color": "#7A3FC2"
+          },
+          "string": {
+            "color": "#1D7F4F"
+          },
+          "number": {
+            "color": "#B35900"
+          },
+          "boolean": {
+            "color": "#B35900"
+          },
+          "constant": {
+            "color": "#B35900"
+          },
+          "comment": {
+            "color": "#8A8FA3",
+            "font_style": "italic"
+          },
+          "operator": {
+            "color": "#5B6070"
+          },
+          "punctuation": {
+            "color": "#5B6070"
+          },
+          "property": {
+            "color": "#A0367C"
+          },
+          "variable.special": {
+            "color": "#0E7490"
+          },
+          "type": {
+            "color": "#7A3FC2"
+          }
+        }
       }
     },
     {
@@ -131,6 +185,60 @@
         "drop_target.background": "#5AA9FF14",
         "drag_border": "#5AA9FF",
         "window.border": "#2A2D3A"
+      },
+      "highlight": {
+        "editor.foreground": "#E4E6EE",
+        "editor.background": "#14161F",
+        "editor.active_line.background": "#1A1D29",
+        "editor.line_number": "#4E5368",
+        "editor.active_line_number": "#C8CBD8",
+        "editor.invisible": "#E4E6EE26",
+        "error.border": "#F2616B",
+        "error.background": "#3A1A20",
+        "warning.border": "#F0B44C",
+        "warning.background": "#3A2E16",
+        "info.border": "#5AA9FF",
+        "info.background": "#1B2740",
+        "hint": "#C49BFF",
+        "syntax": {
+          "keyword": {
+            "color": "#7AA7FF"
+          },
+          "function": {
+            "color": "#C49BFF"
+          },
+          "string": {
+            "color": "#8FD9A8"
+          },
+          "number": {
+            "color": "#F2B36B"
+          },
+          "boolean": {
+            "color": "#F2B36B"
+          },
+          "constant": {
+            "color": "#F2B36B"
+          },
+          "comment": {
+            "color": "#6E7489",
+            "font_style": "italic"
+          },
+          "operator": {
+            "color": "#A9AEC2"
+          },
+          "punctuation": {
+            "color": "#A9AEC2"
+          },
+          "property": {
+            "color": "#F19AC8"
+          },
+          "variable.special": {
+            "color": "#5ED3E6"
+          },
+          "type": {
+            "color": "#C49BFF"
+          }
+        }
       }
     }
   ]
