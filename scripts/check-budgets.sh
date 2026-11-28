@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Checks sqlview against its budgets. See docs/design/architecture.md for what
+# each budget means. Exits non-zero if any budget is over.
+#
+#   scripts/check-budgets.sh            # 20 startup runs
+#   RUNS=40 scripts/check-budgets.sh    # more runs for a steadier median
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+RUNS="${RUNS:-20}"
+STARTUP_BUDGET_MS=20      # over the empty AppKit window
+SIZE_BUDGET_MB=50
+IDLE_MEMORY_BUDGET_MB=60  # provisional, measured on the welcome screen
+IDLE_CPU_BUDGET_SECONDS=0.05  # CPU time used over 10 idle seconds
+
+APP=target/dist/sqlview.app
+BINARY="$APP/Contents/MacOS/sqlview"
+FLOOR_APP=target/startup-floor.app
+FLOOR="$FLOOR_APP/Contents/MacOS/startup-floor"
+failures=0
+
+report() { # name, measured, budget, unit, passed
+    local verdict="ok"
+    if [[ "$5" != "1" ]]; then verdict="OVER"; failures=$((failures + 1)); fi
+    printf "%-24s %10s %-4s budget %6s %-4s %s\n" "$1" "$2" "$4" "$3" "$4" "$verdict"
+}
+
+is_within() { awk -v value="$1" -v limit="$2" 'BEGIN { exit !(value <= limit) }'; }
+
+# Median and 10th/90th percentiles of the numbers on stdin.
+stats() {
+    sort -n | awk '{ v[NR] = $1 } END {
+        printf "%.1f %.1f %.1f\n", v[int((NR + 1) / 2)], v[int(NR * 0.1) + 1], v[int(NR * 0.9)]
+    }'
+}
+
+echo "Building…"
+cargo xtask bundle >/dev/null
+# The floor runs from an app bundle too, because macOS does extra launch work
+# for bundled apps (about 30 ms on our test machine).
+mkdir -p "$FLOOR_APP/Contents/MacOS"
+swiftc -O scripts/startup-floor.swift -o "$FLOOR"
+cat >"$FLOOR_APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.sqlview.startup-floor</string>
+    <key>CFBundleExecutable</key>
+    <string>startup-floor</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+# Startup: run sqlview and the empty AppKit window alternately, so both see
+# the same machine conditions. One warm-up run each fills the caches.
+echo "Measuring startup ($RUNS runs each)…"
+SQLVIEW_TRACE=startup "$BINARY" 2>/dev/null || true
+"$FLOOR" >/dev/null
+app_times=()
+floor_times=()
+for _ in $(seq "$RUNS"); do
+    app_times+=("$(SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
+    floor_times+=("$("$FLOOR")")
+done
+read -r app_median app_p10 app_p90 <<<"$(printf '%s\n' "${app_times[@]}" | stats)"
+read -r floor_median floor_p10 floor_p90 <<<"$(printf '%s\n' "${floor_times[@]}" | stats)"
+startup_over_floor=$(awk -v a="$app_median" -v f="$floor_median" 'BEGIN { printf "%.1f", a - f }')
+
+echo
+echo "sqlview first frame:     median $app_median ms (p10 $app_p10, p90 $app_p90)"
+echo "empty AppKit window:     median $floor_median ms (p10 $floor_p10, p90 $floor_p90)"
+echo
+
+is_within "$startup_over_floor" "$STARTUP_BUDGET_MS" && ok=1 || ok=0
+report "startup over floor" "$startup_over_floor" "$STARTUP_BUDGET_MS" ms "$ok"
+
+size_mb=$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')
+is_within "$size_mb" "$SIZE_BUDGET_MB" && ok=1 || ok=0
+report "app size" "$size_mb" "$SIZE_BUDGET_MB" MB "$ok"
+
+# Idle: open the welcome screen, let it settle, then read memory and watch
+# CPU time for ten seconds.
+"$BINARY" &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+disown "$pid"
+sleep 3
+memory_mb=$(footprint -p "$pid" | awk '/phys_footprint:/ { print $2; exit }')
+cpu_seconds() { ps -o time= -p "$pid" | awk -F'[:.]' '{ printf "%.2f", $1 * 60 + $2 + $3 / 100 }'; }
+cpu_before=$(cpu_seconds)
+sleep 10
+cpu_after=$(cpu_seconds)
+kill "$pid"
+idle_cpu=$(awk -v a="$cpu_after" -v b="$cpu_before" 'BEGIN { printf "%.2f", a - b }')
+
+is_within "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" && ok=1 || ok=0
+report "idle memory" "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" MB "$ok"
+is_within "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" && ok=1 || ok=0
+report "idle CPU (10 s)" "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" s "$ok"
+
+exit "$failures"
