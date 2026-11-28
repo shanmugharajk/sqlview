@@ -192,7 +192,7 @@ impl<'a> Completer<'a> {
                         label: clause.clone(),
                         insert: clause,
                         kind: SuggestionKind::Join,
-                        detail: "foreign key".into(),
+                        detail: "FK".into(),
                     });
                 }
             }
@@ -224,7 +224,7 @@ impl<'a> Completer<'a> {
                     label: condition.clone(),
                     insert: condition,
                     kind: SuggestionKind::Join,
-                    detail: "foreign key".into(),
+                    detail: "FK".into(),
                 });
             }
         }
