@@ -108,8 +108,7 @@ impl Completer<'_> {
     /// The windows the statement names in its `WINDOW` clause, for `OVER |`.
     pub(super) fn windows(&self) -> Vec<Suggestion> {
         // `WINDOW w1 AS (…), w2 AS (…)`: each name right before `AS (`, after the `WINDOW`.
-        let list = crate::tokens::TokenList::new(self.statement, self.dialect);
-        let tokens = list.all();
+        let tokens = self.tokens;
         let Some(window) = (0..tokens.len()).find(|&index| tokens.is(index, "WINDOW")) else {
             return Vec::new();
         };

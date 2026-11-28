@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::next::{self, Clause};
+use super::next::Clause;
 use super::tables::relation_kind;
 use super::{ColumnOf, Completer, Suggestion, SuggestionKind};
 use crate::schema::{ColumnInfo, Relation, Schema};
@@ -22,9 +22,8 @@ impl<'a> Completer<'a> {
             .map(|source| source.group.clone())
             .max_by_key(|group| group.start);
         // An `INSERT`'s target is written to, not read: `INSERT INTO t SELECT |`.
-        let feeding_an_insert = self.statement_starts_with(&["INSERT", "REPLACE"])
-            && next::clause(self.statement, self.scope.prefix_start, self.dialect)
-                == Clause::Select;
+        let feeding_an_insert =
+            self.statement_starts_with(&["INSERT", "REPLACE"]) && self.clause == Clause::Select;
         let target = feeding_an_insert.then(|| {
             self.scope
                 .sources
@@ -102,9 +101,10 @@ impl<'a> Completer<'a> {
         }
         // `x IN (SELECT |`: the column matching `x` comes first, or when `x`
         // is the outer table's key, the inner key pointing back at it.
-        if let Some(compared) = own_group.as_ref().and_then(|group| {
-            super::values::compared_column(self.statement, group.start, self.dialect)
-        }) {
+        if let Some(compared) = own_group
+            .as_ref()
+            .and_then(|group| super::values::compared_column(self.tokens, group.start))
+        {
             let back_references = self.keys_back_to(&outer, &own, &compared.name);
             suggestions.sort_by_key(|suggestion| {
                 let name = suggestion.label.rsplit('.').next().unwrap_or_default();
@@ -204,7 +204,7 @@ impl<'a> Completer<'a> {
                 .iter()
                 .any(|output| output.eq_ignore_ascii_case(name))
         };
-        match next::clause(self.statement, self.scope.prefix_start, self.dialect) {
+        match self.clause {
             Clause::Select => suggestions.sort_by_key(is_selected),
             // The selected columns first, but those already grouped by last.
             Clause::GroupBy => {
@@ -476,9 +476,9 @@ impl<'a> Completer<'a> {
         let before = self.statement[..self.scope.prefix_start]
             .trim_end_matches('.')
             .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
-        let compared = super::values::compared_column(self.statement, before.len(), self.dialect);
+        let compared = super::values::compared_column(self.tokens, before.len());
         let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
-        match next::clause(self.statement, self.scope.prefix_start, self.dialect) {
+        match self.clause {
             Clause::Select => {
                 let selected = &self.scope.output_names;
                 suggestions.sort_by_key(|suggestion| {
@@ -572,9 +572,7 @@ impl<'a> Completer<'a> {
         // `x.a = x.|` compares within one row; `order_members` handles that.
         let qualifier =
             self.statement[before_member.len()..self.scope.prefix_start].trim_end_matches('.');
-        if let Some(compared) =
-            super::values::compared_column(self.statement, before_member.len(), self.dialect)
-        {
+        if let Some(compared) = super::values::compared_column(self.tokens, before_member.len()) {
             let same_row = compared
                 .qualifier
                 .as_deref()
@@ -708,9 +706,7 @@ impl<'a> Completer<'a> {
             let before = self.statement[..self.scope.prefix_start]
                 .trim_end_matches('.')
                 .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
-            if let Some(assigned) =
-                super::values::compared_column(self.statement, before.len(), self.dialect)
-            {
+            if let Some(assigned) = super::values::compared_column(self.tokens, before.len()) {
                 suggestions.sort_by_key(|suggestion| {
                     !suggestion.label.eq_ignore_ascii_case(&assigned.name)
                 });

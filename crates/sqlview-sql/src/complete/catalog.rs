@@ -5,8 +5,9 @@
 use std::sync::LazyLock;
 
 use crate::schema::{ColumnInfo, Relation, RelationKind};
+use crate::statements::split_lexed;
 use crate::tokens::{TokenList, Tokens};
-use crate::{Dialect, TokenKind, split_statements};
+use crate::{Dialect, Token, TokenKind};
 
 /// The built-in tables and table-valued functions of `dialect`, by namespace.
 pub(super) fn built_in(dialect: Dialect) -> &'static [(String, Relation)] {
@@ -85,14 +86,19 @@ pub(super) fn is_table_function(name: &str) -> bool {
     name.starts_with("json_") || name.starts_with("pragma_")
 }
 
-/// The tables and views `script` (the text before the cursor's statement)
-/// creates: `CREATE TABLE t (a, b)`, `CREATE TABLE t AS SELECT …`, `CREATE VIEW v AS …`.
-pub(super) fn created_by(script: &str, dialect: Dialect) -> Vec<(String, Relation)> {
+/// The tables and views `script` (the text before the cursor's statement,
+/// lexed into `lexed`) creates: `CREATE TABLE t (a, b)`,
+/// `CREATE TABLE t AS SELECT …`, `CREATE VIEW v AS …`.
+pub(super) fn created_by(
+    script: &str,
+    lexed: &[Token],
+    dialect: Dialect,
+) -> Vec<(String, Relation)> {
     // Cheap check first: most scripts create nothing.
     if !script.to_ascii_uppercase().contains("CREATE") {
         return Vec::new();
     }
-    split_statements(script, dialect)
+    split_lexed(script, lexed)
         .into_iter()
         .filter_map(|range| created(&script[range], dialect))
         .collect()
@@ -100,6 +106,13 @@ pub(super) fn created_by(script: &str, dialect: Dialect) -> Vec<(String, Relatio
 
 /// The relation one `CREATE TABLE` or `CREATE VIEW` statement makes, if it is one.
 fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
+    // Cheap check first, before lexing: most statements create nothing.
+    let starts_creating = statement
+        .get(..6)
+        .is_some_and(|word| word.eq_ignore_ascii_case("CREATE"));
+    if !starts_creating {
+        return None;
+    }
     let list = TokenList::new(statement, dialect);
     let tokens = list.all();
     if !tokens.is(0, "CREATE") {

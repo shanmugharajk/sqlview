@@ -22,10 +22,10 @@ mod words;
 use std::ops::Range;
 
 use crate::schema::{Relation, Schema};
-use crate::scope::{Context, Scope, analyze};
-use crate::tokens::TokenList;
-use crate::{Dialect, statement_at};
-use next::Next;
+use crate::scope::{Context, Scope, analyze_lexed};
+use crate::tokens::{TokenList, Tokens};
+use crate::{Dialect, Token, TokenKind};
+use next::{Clause, Next};
 use rank::rank;
 use words::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 
@@ -74,11 +74,11 @@ const MAX_SUGGESTIONS: usize = 200;
 pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     // A cursor from a UTF-16 slip could land inside a character: step back to its start.
     let cursor = text.floor_char_boundary(cursor);
-    let tokens = crate::tokenize(text, dialect);
-    if let Some(completions) = values::inside_string(text, &tokens, cursor, schema, dialect) {
+    let lexed = crate::tokenize(text, dialect);
+    if let Some(completions) = values::inside_string(text, &lexed, cursor, schema, dialect) {
         return completions;
     }
-    if crate::scope::inside_text_or_comment(text, &tokens, cursor) {
+    if crate::scope::inside_text_or_comment(text, &lexed, cursor) {
         return Completions {
             replace: cursor..cursor,
             suggestions: Vec::new(),
@@ -87,19 +87,20 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     // A quoted name still being typed (`ua."dis|`) has no closing quote yet,
     // so it swallows the rest of the query. Read the query as if the quote
     // closed where the name ends.
-    if let Some(name_end) = open_quote_ends(text, &tokens, cursor) {
+    if let Some(name_end) = open_quote_ends(text, &lexed, cursor) {
         let closed = format!("{}\"{}", &text[..name_end], &text[name_end..]);
-        let mut completions = complete_in(&closed, cursor, schema, dialect);
+        let lexed = crate::tokenize(&closed, dialect);
+        let mut completions = complete_in(&closed, &lexed, cursor, schema, dialect);
         completions.replace.end = completions.replace.end.min(name_end);
         return completions;
     }
-    complete_in(text, cursor, schema, dialect)
+    complete_in(text, &lexed, cursor, schema, dialect)
 }
 
 /// Where a quoted name that the cursor is in, and that was never closed, ends.
-fn open_quote_ends(text: &str, tokens: &[crate::Token], cursor: usize) -> Option<usize> {
-    let token = tokens.iter().find(|token| {
-        token.kind == crate::TokenKind::QuotedIdentifier
+fn open_quote_ends(text: &str, lexed: &[Token], cursor: usize) -> Option<usize> {
+    let token = lexed.iter().find(|token| {
+        token.kind == TokenKind::QuotedIdentifier
             && token.range.start < cursor
             && cursor <= token.range.end
     })?;
@@ -115,17 +116,28 @@ fn open_quote_ends(text: &str, tokens: &[crate::Token], cursor: usize) -> Option
     Some(name_end)
 }
 
-fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
-    let (statement, trigger) = statement_and_trigger(text, cursor, dialect);
-    let mut extra = catalog::created_by(&text[..statement.start], dialect);
-    extra.extend(catalog::built_in(dialect).iter().cloned());
-    let scope = analyze(&text[statement.clone()], cursor - statement.start, dialect);
-    let mut completer = Completer::new(schema, dialect, &scope, &text[statement.clone()]);
-    completer.trigger = trigger;
-    completer.extra = &extra;
+/// Completions in `text`, which `lexed` holds the tokens of.
+fn complete_in(
+    text: &str,
+    lexed: &[Token],
+    cursor: usize,
+    schema: &Schema,
+    dialect: Dialect,
+) -> Completions {
+    let statement = Statement::around(text, lexed, cursor, dialect);
+    let extra = extra_relations(text, lexed, statement.range.start, dialect);
+    let scope = statement.analyze(cursor, dialect);
+    let completer = Completer::new(
+        schema,
+        dialect,
+        &scope,
+        statement.tokens.all(),
+        &extra,
+        statement.trigger.clone(),
+    );
     let mut suggestions = completer.candidates();
     // Typing a quoted name (`"or|`): a name, never a keyword or function.
-    if text[statement.start + scope.prefix_start..].starts_with('"') {
+    if text[statement.range.start + scope.prefix_start..].starts_with('"') {
         suggestions.retain(|suggestion| {
             !matches!(
                 suggestion.kind,
@@ -138,53 +150,98 @@ fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> 
         preferences.prefer(suggestion)
     });
     suggestions.truncate(MAX_SUGGESTIONS);
+    let start = statement.range.start;
     Completions {
         // Accepting mid-word replaces the whole word, not just the part before the cursor.
-        replace: statement.start + scope.prefix_start
-            ..statement.start + scope.word_end.max(cursor - statement.start),
+        replace: start + scope.prefix_start..start + scope.word_end.max(cursor - start),
         suggestions,
     }
 }
 
-/// The statement to complete in: the one around the cursor, or inside a
-/// trigger's body, the body statement around it. With the trigger, if any.
-fn statement_and_trigger(
+/// Tables the schema doesn't have but the statement at byte `statement_start`
+/// can use: those the script creates before it, and the database's built-in ones.
+fn extra_relations(
     text: &str,
-    cursor: usize,
+    lexed: &[Token],
+    statement_start: usize,
     dialect: Dialect,
-) -> (Range<usize>, Option<trigger::Trigger>) {
-    let statement = statement_around(text, cursor, dialect);
-    let tokens = TokenList::new(&text[statement.clone()], dialect);
-    match trigger::read(tokens.all(), cursor - statement.start) {
-        Some((trigger, Some(body))) => (
-            statement.start + body.start..statement.start + body.end,
-            Some(trigger),
-        ),
-        Some((trigger, None)) => (statement, Some(trigger)),
-        None => (statement, None),
+) -> Vec<(String, Relation)> {
+    let before = lexed.partition_point(|token| token.range.end <= statement_start);
+    let mut extra = catalog::created_by(&text[..statement_start], &lexed[..before], dialect);
+    extra.extend(catalog::built_in(dialect).iter().cloned());
+    extra
+}
+
+/// The statement to complete in, lexed once: the one around the cursor, or
+/// inside a trigger's body, the body statement around it.
+struct Statement<'a> {
+    /// Its byte range in the whole text.
+    range: Range<usize>,
+    /// Its tokens, as [`crate::tokenize`] made them.
+    lexed: Vec<Token>,
+    /// Its meaningful tokens.
+    tokens: TokenList<'a>,
+    /// The trigger it's in, header or body.
+    trigger: Option<trigger::Trigger>,
+}
+
+impl<'a> Statement<'a> {
+    /// The statement around `cursor` in `text`, which `lexed` holds the tokens of.
+    fn around(text: &'a str, lexed: &[Token], cursor: usize, dialect: Dialect) -> Self {
+        let statement = Self::lex(text, statement_around(text, lexed, cursor), dialect);
+        let start = statement.range.start;
+        match trigger::read(statement.tokens.all(), cursor - start) {
+            Some((trigger, Some(body))) => Statement {
+                trigger: Some(trigger),
+                ..Self::lex(text, start + body.start..start + body.end, dialect)
+            },
+            Some((trigger, None)) => Statement {
+                trigger: Some(trigger),
+                ..statement
+            },
+            None => statement,
+        }
+    }
+
+    fn lex(text: &'a str, range: Range<usize>, dialect: Dialect) -> Self {
+        let statement = &text[range.clone()];
+        let lexed = crate::tokenize(statement, dialect);
+        let tokens = TokenList::from_lexed(statement, &lexed);
+        Statement {
+            range,
+            lexed,
+            tokens,
+            trigger: None,
+        }
+    }
+
+    /// The scope at byte `cursor` of the whole text.
+    fn analyze(&self, cursor: usize, dialect: Dialect) -> Scope {
+        let tokens = self.tokens.all();
+        let at = cursor - self.range.start;
+        analyze_lexed(tokens.text(), &self.lexed, tokens, at, dialect)
     }
 }
 
 /// The statement the cursor is in, extended to the cursor if it's typing past
 /// the statement's last token. Empty, at the cursor, when a `;` lies between.
-fn statement_around(text: &str, cursor: usize, dialect: Dialect) -> Range<usize> {
-    let tokens = crate::tokenize(text, dialect);
+fn statement_around(text: &str, lexed: &[Token], cursor: usize) -> Range<usize> {
     // A real `;`, not one inside a comment or a string.
     let semicolon_between = |range: Range<usize>| {
-        tokens.iter().any(|token| {
-            token.kind == crate::TokenKind::Semicolon
+        lexed.iter().any(|token| {
+            token.kind == TokenKind::Semicolon
                 && range.start <= token.range.start
                 && token.range.end <= range.end
         })
     };
-    let statement = match statement_at(text, cursor, dialect) {
+    let statement = match crate::statements::statement_at_lexed(text, lexed, cursor) {
         // The cursor is above the first statement (in a leading comment, say).
         Some(statement) if statement.start > cursor => cursor..cursor,
         Some(statement) if statement.end >= cursor => statement,
         Some(statement) if !semicolon_between(statement.end..cursor) => statement.start..cursor,
         _ => cursor..cursor,
     };
-    within_paragraph(text, &tokens, statement, cursor)
+    within_paragraph(text, lexed, statement, cursor)
 }
 
 /// Statements that can't continue an earlier one, so starting a paragraph
@@ -199,22 +256,22 @@ const STARTS_ON_ITS_OWN: &[&str] = &[
 /// Only real blank lines count, not one inside a string or a comment.
 fn within_paragraph(
     text: &str,
-    tokens: &[crate::Token],
+    lexed: &[Token],
     statement: Range<usize>,
     cursor: usize,
 ) -> Range<usize> {
     let mut start = statement.start;
     let mut end = statement.end;
-    let in_statement = tokens
+    let in_statement = lexed
         .iter()
         .filter(|token| statement.start <= token.range.start && token.range.end <= statement.end);
-    let mut previous: Option<&crate::Token> = None;
+    let mut previous: Option<&Token> = None;
     for token in in_statement {
         let after_blank_line = previous.is_some_and(|previous| {
-            previous.kind == crate::TokenKind::Whitespace
+            previous.kind == TokenKind::Whitespace
                 && text[previous.range.clone()].matches('\n').count() >= 2
         });
-        let starts_statement = token.kind == crate::TokenKind::Word
+        let starts_statement = token.kind == TokenKind::Word
             && STARTS_ON_ITS_OWN
                 .iter()
                 .any(|keyword| keyword.eq_ignore_ascii_case(&text[token.range.clone()]));
@@ -239,6 +296,12 @@ struct Completer<'a> {
     scope: &'a Scope,
     /// The statement's text, to see what's already written.
     statement: &'a str,
+    /// The statement's meaningful tokens.
+    tokens: Tokens<'a>,
+    /// The clause the word being typed is in.
+    clause: Clause,
+    /// The column the word being typed is compared with, if any.
+    compared: Option<values::ColumnRef>,
     /// The subqueries and CTEs in `FROM`, seen as tables: their columns, and
     /// the foreign keys those columns carry from the tables they come from.
     /// Keyed by where the source is named.
@@ -254,16 +317,28 @@ struct Completer<'a> {
 }
 
 impl<'a> Completer<'a> {
-    fn new(schema: &'a Schema, dialect: Dialect, scope: &'a Scope, statement: &'a str) -> Self {
+    /// A completer for the statement `tokens` are of, at the cursor `scope` is for.
+    fn new(
+        schema: &'a Schema,
+        dialect: Dialect,
+        scope: &'a Scope,
+        tokens: Tokens<'a>,
+        extra: &'a [(String, Relation)],
+        trigger: Option<trigger::Trigger>,
+    ) -> Self {
+        let statement = tokens.text();
         let mut completer = Completer {
             schema,
             dialect,
             scope,
             statement,
+            tokens,
+            clause: next::clause(tokens, scope.prefix_start, dialect),
+            compared: values::compared_column(tokens, scope.prefix_start),
             derived: Vec::new(),
-            trigger: None,
+            extra,
+            trigger,
             written: joins::plain(statement),
-            extra: &[],
         };
         completer.derived = completer.derived_relations();
         completer
@@ -297,7 +372,7 @@ impl<'a> Completer<'a> {
             return self.by_context();
         }
         let expected = next::expected(
-            self.statement,
+            self.tokens,
             self.scope.prefix_start,
             &self.scope.prefix,
             self.dialect,

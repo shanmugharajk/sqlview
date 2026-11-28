@@ -15,7 +15,7 @@ mod statements;
 
 pub(super) use statements::PRAGMAS;
 
-use crate::tokens::{TokenList, Tokens};
+use crate::tokens::Tokens;
 use crate::{Dialect, TokenKind, is_keyword};
 
 /// What the grammar expects at the cursor, when it knows better than the
@@ -172,15 +172,18 @@ struct Before<'a> {
 
 /// What the grammar expects at byte `at` of `statement`, where `typed` is
 /// the word being typed. `None` when the scope's context should decide.
-pub(super) fn expected(statement: &str, at: usize, typed: &str, dialect: Dialect) -> Option<Next> {
-    let tokens = TokenList::new(statement, dialect);
-    Before::new(tokens.all(), at, dialect).expected(typed)
+pub(super) fn expected(
+    statement: Tokens,
+    at: usize,
+    typed: &str,
+    dialect: Dialect,
+) -> Option<Next> {
+    Before::new(statement, at, dialect).expected(typed)
 }
 
 /// The clause the cursor is writing in, at the cursor's parenthesis depth.
-pub(super) fn clause(statement: &str, at: usize, dialect: Dialect) -> Clause {
-    let tokens = TokenList::new(statement, dialect);
-    let before = Before::new(tokens.all(), at, dialect);
+pub(super) fn clause(statement: Tokens, at: usize, dialect: Dialect) -> Clause {
+    let before = Before::new(statement, at, dialect);
     let is = |index: usize, keyword: &str| before.tokens.is(index, keyword);
     let follows = |index: usize, keyword: &str| before.tokens.preceded_by(index, keyword);
     match before.clause() {

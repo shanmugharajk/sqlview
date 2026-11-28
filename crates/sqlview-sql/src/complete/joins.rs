@@ -330,9 +330,7 @@ impl<'a> Completer<'a> {
     /// Right after `t.fk_column =`: the column the key points at, in the
     /// tables of the query (`e.id`), or the columns pointing at it.
     pub(super) fn key_partners(&self) -> Vec<Suggestion> {
-        let Some(compared) =
-            super::values::compared_column(self.statement, self.scope.prefix_start, self.dialect)
-        else {
+        let Some(compared) = &self.compared else {
             return Vec::new();
         };
         let owner = self
@@ -402,9 +400,7 @@ impl<'a> Completer<'a> {
             .filter(|source| !std::ptr::eq(*source, member))
             .collect();
         let mut linking = Vec::new();
-        if let Some(compared) =
-            super::values::compared_column(self.statement, before_member.len(), self.dialect)
-        {
+        if let Some(compared) = super::values::compared_column(self.tokens, before_member.len()) {
             for other in &others {
                 let names_it = compared.qualifier.as_ref().is_none_or(|qualifier| {
                     other

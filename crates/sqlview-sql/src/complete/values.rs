@@ -9,10 +9,10 @@
 //! quoted where no string has been started yet.
 
 use super::rank::rank;
-use super::{Completer, Completions, Suggestion, SuggestionKind, statement_and_trigger};
+use super::{Completer, Completions, Statement, Suggestion, SuggestionKind, extra_relations};
 use crate::schema::Schema;
-use crate::scope::{analyze, is_closed};
-use crate::tokens::{TokenList, Tokens};
+use crate::scope::is_closed;
+use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind, tokenize};
 
 /// A column named in the query, as `qualifier.name` or `name`.
@@ -38,12 +38,12 @@ enum Target {
 /// lists its values. `None` anywhere else.
 pub(super) fn inside_string(
     text: &str,
-    tokens: &[Token],
+    lexed: &[Token],
     cursor: usize,
     schema: &Schema,
     dialect: Dialect,
 ) -> Option<Completions> {
-    let string = tokens.iter().find(|token| {
+    let string = lexed.iter().find(|token| {
         token.kind == TokenKind::String
             && text[token.range.clone()].starts_with('\'')
             && token.range.start < cursor
@@ -55,24 +55,27 @@ pub(super) fn inside_string(
     if !is_closed(&text[string.range.clone()]) {
         let end = cursor + word_length(&text[cursor..]);
         let closed = format!("{}'{}", &text[..end], &text[end..]);
-        let tokens = tokenize(&closed, dialect);
-        let mut completions = inside_string(&closed, &tokens, cursor, schema, dialect)?;
+        let lexed = tokenize(&closed, dialect);
+        let mut completions = inside_string(&closed, &lexed, cursor, schema, dialect)?;
         completions.replace.end = completions.replace.end.min(end);
         for suggestion in &mut completions.suggestions {
             suggestion.insert.push('\'');
         }
         return Some(completions);
     }
-    let (statement, trigger) = statement_and_trigger(text, string.range.start, dialect);
-    let statement_text = &text[statement.clone()];
-    let string_start = string.range.start - statement.start;
-    let scope = analyze(statement_text, string_start, dialect);
-    let mut extra = super::catalog::created_by(&text[..statement.start], dialect);
-    extra.extend(super::catalog::built_in(dialect).iter().cloned());
-    let mut completer = Completer::new(schema, dialect, &scope, statement_text);
-    completer.trigger = trigger;
-    completer.extra = &extra;
-    let target = target_at(statement_text, string_start, dialect)?;
+    let statement = Statement::around(text, lexed, string.range.start, dialect);
+    let scope = statement.analyze(string.range.start, dialect);
+    let extra = extra_relations(text, lexed, statement.range.start, dialect);
+    let tokens = statement.tokens.all();
+    let completer = Completer::new(
+        schema,
+        dialect,
+        &scope,
+        tokens,
+        &extra,
+        statement.trigger.clone(),
+    );
+    let target = target_at(tokens, string.range.start - statement.range.start)?;
     let (values, type_name) = completer.values_for(&target)?;
 
     let content_start = string.range.start + 1;
@@ -97,7 +100,7 @@ impl<'a> Completer<'a> {
     /// Where a value goes and no string has been started yet: the column's
     /// values, each quoted.
     pub(super) fn quoted_values(&self) -> Vec<Suggestion> {
-        let Some(target) = target_at(self.statement, self.scope.prefix_start, self.dialect) else {
+        let Some(target) = target_at(self.tokens, self.scope.prefix_start) else {
             return Vec::new();
         };
         let Some((values, type_name)) = self.values_for(&target) else {
@@ -177,22 +180,16 @@ impl<'a> Completer<'a> {
 }
 
 /// Where a value starting at byte `at` goes.
-fn target_at(statement: &str, at: usize, dialect: Dialect) -> Option<Target> {
-    let tokens = TokenList::new(statement, dialect);
-    compared_in(tokens.all(), at)
+fn target_at(statement: Tokens, at: usize) -> Option<Target> {
+    compared_column(statement, at)
         .map(Target::Compared)
-        .or_else(|| inserted_in(tokens.all(), at))
+        .or_else(|| inserted_column(statement, at))
 }
 
 /// The column compared with whatever starts at byte `at`: the `status` of
 /// `o.status = |`, `status IS |`, `status NOT IN ('paid', |` or
 /// `CASE status WHEN |`.
-pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> Option<ColumnRef> {
-    compared_in(TokenList::new(statement, dialect).all(), at)
-}
-
-/// [`compared_column`], in the statement's `tokens`.
-fn compared_in(statement: Tokens, at: usize) -> Option<ColumnRef> {
+pub(super) fn compared_column(statement: Tokens, at: usize) -> Option<ColumnRef> {
     let tokens = statement.before(at);
     let last = tokens.len().checked_sub(1)?;
     let mut listed = Vec::new();
@@ -286,20 +283,15 @@ fn listed_strings(tokens: Tokens, open: usize, at: usize) -> Vec<String> {
 
 /// At a value's place in an `INSERT`'s `VALUES` row: its position, and the
 /// column the column list names there.
-pub(super) fn inserted_position(
-    statement: &str,
-    at: usize,
-    dialect: Dialect,
-) -> Option<(usize, Option<String>)> {
-    match inserted_in(TokenList::new(statement, dialect).all(), at)? {
+pub(super) fn inserted_position(statement: Tokens, at: usize) -> Option<(usize, Option<String>)> {
+    match inserted_column(statement, at)? {
         Target::Inserted { position, column } => Some((position, column)),
         Target::Compared(_) => None,
     }
 }
 
-/// The `INSERT` column a value starting at byte `at` goes into, in the
-/// statement's `tokens`.
-fn inserted_in(statement: Tokens, at: usize) -> Option<Target> {
+/// The `INSERT` column a value starting at byte `at` goes into.
+fn inserted_column(statement: Tokens, at: usize) -> Option<Target> {
     let tokens = statement.before(at);
     if !tokens.is_any(0, &["INSERT", "REPLACE"]) {
         return None;

@@ -11,7 +11,11 @@ use crate::{Dialect, Token, TokenKind, tokenize};
 /// inside strings, comments, SQLite trigger bodies and Postgres `BEGIN ATOMIC`
 /// bodies don't end a statement.
 pub fn split_statements(text: &str, dialect: Dialect) -> Vec<Range<usize>> {
-    let tokens = tokenize(text, dialect);
+    split_lexed(text, &tokenize(text, dialect))
+}
+
+/// [`split_statements`], for a text already lexed into `tokens`.
+pub(crate) fn split_lexed(text: &str, tokens: &[Token]) -> Vec<Range<usize>> {
     let meaningful: Vec<&Token> = tokens.iter().filter(|token| !token.is_trivia()).collect();
     let mut statements = Vec::new();
     let mut current = StatementScanner::default();
@@ -37,7 +41,16 @@ pub fn split_statements(text: &str, dialect: Dialect) -> Vec<Range<usize>> {
 /// one, so a cursor just after a `;`, or on a blank line below a statement,
 /// picks that statement. A cursor above the first statement picks the first.
 pub fn statement_at(text: &str, offset: usize, dialect: Dialect) -> Option<Range<usize>> {
-    let statements = split_statements(text, dialect);
+    statement_at_lexed(text, &tokenize(text, dialect), offset)
+}
+
+/// [`statement_at`], for a text already lexed into `tokens`.
+pub(crate) fn statement_at_lexed(
+    text: &str,
+    tokens: &[Token],
+    offset: usize,
+) -> Option<Range<usize>> {
+    let statements = split_lexed(text, tokens);
     let owner = statements
         .iter()
         .rposition(|statement| statement.start <= offset)

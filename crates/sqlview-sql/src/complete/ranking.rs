@@ -10,7 +10,7 @@
 //!   at all, since they aren't allowed there;
 //! - after `timestamp - `, `INTERVAL`.
 
-use super::next::{self, Clause};
+use super::next::Clause;
 use super::{Completer, Suggestion, SuggestionKind};
 
 /// The broad kind of value a column holds, read from its type's name.
@@ -157,7 +157,7 @@ impl Completer<'_> {
     pub(super) fn preferences(&self) -> Preferences {
         let at = self.scope.prefix_start;
         let before = self.statement[..at].trim_end();
-        let clause = next::clause(self.statement, at, self.dialect);
+        let clause = self.clause;
         let mut preferences = Preferences {
             aggregates: clause == Clause::Having,
             tables: self.tables_with_written_columns(),
@@ -169,7 +169,7 @@ impl Completer<'_> {
             return preferences;
         }
         // A value compared with, or assigned to, a column.
-        if let Some(compared) = super::values::compared_column(self.statement, at, self.dialect) {
+        if let Some(compared) = &self.compared {
             preferences.assigning = clause == Clause::Other && self.in_assignment();
             // Against a key, the key's partner leads (offered as a join), not
             // any number of the same type.
@@ -182,9 +182,7 @@ impl Completer<'_> {
             preferences.compared = Some(compared.name.to_ascii_lowercase());
             return preferences;
         }
-        if let Some((position, column)) =
-            super::values::inserted_position(self.statement, at, self.dialect)
-        {
+        if let Some((position, column)) = super::values::inserted_position(self.tokens, at) {
             preferences.assigning = true;
             preferences.family = self.inserted_type(position, column.as_deref());
             return preferences;
@@ -248,10 +246,7 @@ impl Completer<'_> {
     /// Whether aggregates are allowed at the cursor: not in `WHERE`, `ON`
     /// or `GROUP BY`.
     pub(super) fn aggregates_allowed(&self) -> bool {
-        !matches!(
-            next::clause(self.statement, self.scope.prefix_start, self.dialect),
-            Clause::Where | Clause::GroupBy
-        )
+        !matches!(self.clause, Clause::Where | Clause::GroupBy)
     }
 
     /// Whether `name` is an aggregate or window function.
