@@ -18,12 +18,29 @@ use crate::format::format_duration;
 const FORM_WIDTH: Pixels = px(520.);
 const TITLE_BAR_HEIGHT: Pixels = px(40.);
 
-const SSL_MODES: [(SslMode, &str); 5] = [
-    (SslMode::Disable, "Off"),
-    (SslMode::Prefer, "Prefer"),
-    (SslMode::Require, "Require"),
-    (SslMode::VerifyCa, "Verify CA"),
-    (SslMode::VerifyFull, "Verify full"),
+/// Each TLS choice, its label, and what it actually checks.
+const SSL_MODES: [(SslMode, &str, &str); 5] = [
+    (SslMode::Disable, "Off", "Never encrypt"),
+    (
+        SslMode::Prefer,
+        "Prefer",
+        "Encrypt when the server offers it; the server isn't verified",
+    ),
+    (
+        SslMode::Require,
+        "Require",
+        "Always encrypt; the server isn't verified",
+    ),
+    (
+        SslMode::VerifyCa,
+        "Verify CA",
+        "Always encrypt, and check a trusted CA signed the server's certificate",
+    ),
+    (
+        SslMode::VerifyFull,
+        "Verify full",
+        "Like Verify CA, and check the certificate matches the host name",
+    ),
 ];
 
 pub struct PostgresConnect {
@@ -390,10 +407,11 @@ impl PostgresConnect {
         div()
             .flex()
             .gap(px(4.))
-            .children(SSL_MODES.iter().map(|(mode, label)| {
+            .children(SSL_MODES.iter().map(|(mode, label, meaning)| {
                 let mode = *mode;
                 Button::new(SharedString::from(format!("ssl-{label}")))
                     .label(*label)
+                    .tooltip(*meaning)
                     .small()
                     .ghost()
                     .selected(self.ssl_mode == mode)
