@@ -368,7 +368,7 @@ impl<'a> Completer<'a> {
             (super::ranking::Family::of(&column.type_name) == Some(super::ranking::Family::Number))
                 .then(|| key.to_lowercase())
         });
-        let upper = self.statement.to_uppercase();
+        let upper = self.statement.to_ascii_uppercase();
         let before = upper[..self.scope.prefix_start].to_string();
         let inserted = parenthesized_after(self.statement, &upper, "INTO");
         let conflict_key = parenthesized_after(self.statement, &upper, "CONFLICT");
@@ -561,7 +561,7 @@ impl<'a> Completer<'a> {
             .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
         // In `SET a = NEW.|` it's an assignment, not a comparison: no reordering.
         let nearest_clause = before_member
-            .to_uppercase()
+            .to_ascii_uppercase()
             .split(|c: char| !c.is_alphanumeric())
             .rev()
             .find(|word| ["SET", "WHERE", "ON", "WHEN", "AND", "OR"].contains(word))

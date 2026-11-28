@@ -123,7 +123,7 @@ pub enum Context {
 /// Works out the scope at byte `cursor` of `statement`.
 pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let tokens = tokenize(statement, dialect);
-    let cursor = cursor.min(statement.len());
+    let cursor = statement.floor_char_boundary(cursor);
     let reader = Reader::new(statement, &tokens, dialect);
 
     let (prefix, prefix_start, word_end) = word_being_typed(statement, &tokens, cursor);
@@ -1037,15 +1037,28 @@ pub(crate) fn is_closed(token: &str) -> bool {
 }
 
 /// `"Weird ""name"""` → `Weird "name"`, and likewise for `` ` `` and `[ ]`.
-fn unquote(text: &str) -> String {
-    let inner = text
-        .get(1..text.len().saturating_sub(1))
-        .unwrap_or_default();
+/// A name still being typed (`"Wei`) has no closing quote to take off.
+pub(crate) fn unquote(text: &str) -> String {
+    let after_opening = text.get(1..).unwrap_or_default();
+    let inner = if is_closed(text) {
+        after_opening
+            .get(..after_opening.len().saturating_sub(1))
+            .unwrap_or_default()
+    } else {
+        after_opening
+    };
     match text.chars().next() {
         Some('"') => inner.replace("\"\"", "\""),
         Some('`') => inner.replace("``", "`"),
         _ => inner.to_string(),
     }
+}
+
+/// The text of a closed `'…'` string literal, with `''` back to `'`.
+/// `None` for anything else, including a string still being typed.
+pub(crate) fn string_value(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
+    Some(inner.replace("''", "'"))
 }
 
 #[cfg(test)]

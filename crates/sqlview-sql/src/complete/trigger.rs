@@ -41,9 +41,7 @@ pub(super) fn read(
         let text = &statement[token.range.clone()];
         match token.kind {
             TokenKind::Word => Some(text.to_string()),
-            TokenKind::QuotedIdentifier if text.len() >= 2 => {
-                Some(text[1..text.len() - 1].to_string())
-            }
+            TokenKind::QuotedIdentifier => Some(crate::scope::unquote(text)),
             _ => None,
         }
     };

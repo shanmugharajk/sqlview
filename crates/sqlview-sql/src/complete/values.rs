@@ -307,10 +307,7 @@ fn listed_strings(statement: &str, all: &[Token], open: usize, at: usize) -> Vec
                 }
             }
             TokenKind::String if token.range.start != at => {
-                let text = &statement[token.range.clone()];
-                if text.len() >= 2 && text.starts_with('\'') && text.ends_with('\'') {
-                    strings.push(text[1..text.len() - 1].replace("''", "'"));
-                }
+                strings.extend(crate::scope::string_value(&statement[token.range.clone()]));
             }
             _ => {}
         }
@@ -397,9 +394,7 @@ fn inserted_column(statement: &str, at: usize, dialect: Dialect) -> Option<Targe
 fn name_of(text: &str, kind: TokenKind) -> Option<String> {
     match kind {
         TokenKind::Word => Some(text.to_string()),
-        TokenKind::QuotedIdentifier if text.len() >= 2 => {
-            Some(text[1..text.len() - 1].replace("\"\"", "\""))
-        }
+        TokenKind::QuotedIdentifier => Some(crate::scope::unquote(text)),
         _ => None,
     }
 }

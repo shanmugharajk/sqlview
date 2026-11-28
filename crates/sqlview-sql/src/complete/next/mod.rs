@@ -839,8 +839,7 @@ impl<'a> Before<'a> {
             .filter_map(|index| match self.kind(index) {
                 Some(TokenKind::Word) => Some(self.text_of(index).to_string()),
                 Some(TokenKind::QuotedIdentifier) => {
-                    let text = self.text_of(index);
-                    Some(text[1..text.len().saturating_sub(1).max(1)].to_string())
+                    Some(crate::scope::unquote(self.text_of(index)))
                 }
                 _ => None,
             })

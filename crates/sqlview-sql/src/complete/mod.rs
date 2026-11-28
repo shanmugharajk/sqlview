@@ -71,7 +71,8 @@ const MAX_SUGGESTIONS: usize = 200;
 
 /// Suggestions for the cursor at byte `cursor` of `text`.
 pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
-    let cursor = cursor.min(text.len());
+    // A cursor from a UTF-16 slip could land inside a character: step back to its start.
+    let cursor = text.floor_char_boundary(cursor);
     let tokens = crate::tokenize(text, dialect);
     if let Some(completions) = values::inside_string(text, &tokens, cursor, schema, dialect) {
         return completions;

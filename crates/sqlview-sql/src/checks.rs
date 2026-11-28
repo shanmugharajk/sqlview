@@ -53,9 +53,10 @@ pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(Str
                         named.push(column);
                     }
                 }
-                TokenKind::String if text.starts_with('\'') && text.len() >= 2 => {
-                    let value = text[1..text.len() - 1].replace("''", "'");
-                    if !values.contains(&value) {
+                TokenKind::String => {
+                    if let Some(value) = crate::scope::string_value(text)
+                        && !values.contains(&value)
+                    {
                         values.push(value);
                     }
                 }
