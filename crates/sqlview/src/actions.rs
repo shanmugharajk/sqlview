@@ -17,6 +17,8 @@ actions!(
         CopySelection,
         /// Copy the row under the context menu, tab-separated.
         CopyRow,
+        /// Leave the current form without doing anything.
+        Cancel,
         /// Quit sqlview.
         Quit,
     ]
@@ -32,6 +34,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView > Input")),
         KeyBinding::new("cmd-.", CancelQuery, Some("DatabaseView")),
         KeyBinding::new("cmd-c", CopySelection, Some("DatabaseView > DataTable")),
+        KeyBinding::new("escape", Cancel, Some("PostgresConnect")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

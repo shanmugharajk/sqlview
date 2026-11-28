@@ -6,6 +6,7 @@ pub mod drivers;
 pub mod format;
 pub mod keychain;
 pub mod main_window;
+pub mod postgres_connect;
 pub mod result_set;
 pub mod results_table;
 pub mod session_worker;

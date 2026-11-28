@@ -39,7 +39,13 @@ const SAMPLE_DATABASE: &str = "
     FROM n;
 ";
 
+/// The dev Postgres from `dev/compose.yaml`, if it's running.
+const DEV_POSTGRES_URL: &str = "postgres://sqlview:sqlview@localhost:54329/shop?sslmode=disable";
+
 fn main() {
+    // Never touch the real Keychain from tests.
+    // SAFETY: set before any other thread starts.
+    unsafe { std::env::set_var("SQLVIEW_KEYCHAIN", "off") };
     let output_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screens");
     std::fs::create_dir_all(&output_dir).expect("create target/screens");
     let database_dir = tempfile::tempdir().expect("temp dir");
@@ -70,8 +76,33 @@ fn main() {
         screen.press("cmd-a");
         screen.press("cmd-enter");
         screen.save(&output_dir.join(format!("results-{theme_name}.png")));
+
+        let mut screen = Screen::open(mode);
+        screen.press("cmd-n");
+        screen.save(&output_dir.join(format!("connect-{theme_name}.png")));
+        if dev_postgres_is_running() {
+            screen.type_text(DEV_POSTGRES_URL);
+            screen.click("test");
+            screen.settle_for(Duration::from_millis(500));
+            screen.save(&output_dir.join(format!("connect-tested-{theme_name}.png")));
+            screen.click("connect");
+            screen.settle_for(Duration::from_millis(500));
+            screen.click(r#"relation:"sales"."orders""#);
+            screen.settle_for(Duration::from_millis(300));
+            screen.save(&output_dir.join(format!("postgres-{theme_name}.png")));
+        } else {
+            println!("skipping the Postgres screens: no dev Postgres on localhost:54329");
+        }
     }
     println!("wrote screenshots to {}", output_dir.display());
+}
+
+fn dev_postgres_is_running() -> bool {
+    std::net::TcpStream::connect_timeout(
+        &"127.0.0.1:54329".parse().unwrap(),
+        Duration::from_millis(300),
+    )
+    .is_ok()
 }
 
 fn create_sample_database(dir: &Path) -> PathBuf {
@@ -119,7 +150,9 @@ impl Screen {
                     show: false,
                     ..Default::default()
                 };
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(MainWindow::new))
+                gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| MainWindow::new(window, cx))
+                })
             })
             .expect("open an offscreen window");
         let mut screen = Self { cx, window, main };
@@ -162,7 +195,12 @@ impl Screen {
 
     /// Lets background work (the session's worker thread) finish and the UI catch up.
     fn settle(&mut self) {
-        for _ in 0..40 {
+        self.settle_for(Duration::from_millis(200));
+    }
+
+    fn settle_for(&mut self, duration: Duration) {
+        let rounds = duration.as_millis() / 5;
+        for _ in 0..rounds {
             self.cx.run_until_parked();
             self.cx
                 .update_window(self.window, |_, window, cx| window.render_frame(cx))
