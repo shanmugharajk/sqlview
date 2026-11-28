@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod database_view;
 pub mod drivers;
+pub mod keychain;
 pub mod main_window;
 pub mod result_set;
 pub mod results_table;
