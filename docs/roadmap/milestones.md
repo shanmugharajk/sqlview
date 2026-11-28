@@ -127,7 +127,7 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 - Bring startup back under budget: the steady check shows ~25 ms over the empty window (budget 20), and ~35 ms when restoring a tab
 - Startup, memory and size pass against the budgets, with an experiment write-up for each claim. Candidates: precompiled shaders (removes ~200 ms on the first launch after an update), window tabbing, the keyboard-layout lookup
 - Visual polish in both themes
-- README states plainly how sqlview was built: by AI agents, verified against a published list of tests that agents and a human ran by hand. Anything beyond that list is use at your own risk.
+- ✅ README states plainly how sqlview was built: by AI agents, verified against a published list ([verification](../design/verification.md)). Anything beyond that list is use at your own risk. Checking it by hand is for a person, and the list says it hasn't happened yet
 
 ## M9 · Release ⬜
 
