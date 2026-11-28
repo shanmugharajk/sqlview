@@ -102,6 +102,8 @@ Tabs are files, connections live in a tree ([connections and tabs](../discussion
 - ✅ Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition from the server's `pg_get_*def` functions, still in one round trip
 - ✅ SQLite: tables, views, indexes, triggers, with their definitions; a click (or Show Definition on a table) opens one in a tab
 - ✅ Filter the tree by name; extension-owned objects are left out
+- ✅ Independent review, and its fixes ([m4-code-review](../discussions/m4-code-review.md))
+- Temporary tables and attached databases made in a tab, in its tree and completion (see the review's open question)
 - ✅ Schema cache on disk, so a reopened tab completes before it connects
 
 ## M6 · Workspaces ⬜
