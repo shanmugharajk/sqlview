@@ -79,6 +79,33 @@ pub enum SourceRelation {
     },
 }
 
+impl SourceRelation {
+    /// The same relation, its columns named `columns` by an alias's column list.
+    fn renamed(self, columns: Vec<String>) -> SourceRelation {
+        match self {
+            SourceRelation::Named { namespace, name }
+            | SourceRelation::Renamed {
+                namespace, name, ..
+            } => SourceRelation::Renamed {
+                namespace,
+                name,
+                columns,
+            },
+            SourceRelation::Derived {
+                body,
+                lateral,
+                origins,
+                ..
+            } => SourceRelation::Derived {
+                columns,
+                body,
+                lateral,
+                origins,
+            },
+        }
+    }
+}
+
 impl Source {
     /// The name SQL uses for this source: its alias, or else the table's own name.
     pub fn reference_name(&self) -> Option<&str> {
@@ -645,13 +672,44 @@ impl<'a> Reader<'a> {
     }
 
     /// The table reference starting at token `index`, if there is one.
-    fn source_at(&self, mut index: usize) -> Option<Source> {
+    fn source_at(&self, index: usize) -> Option<Source> {
+        let (index, lateral) = self.past_reference_prefix(index);
+        let position = self.tokens.get(index)?.range.start;
+        let (relation, after) = if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
+            self.subquery_at(index, lateral)
+        } else {
+            self.named_relation_at(index)?
+        };
+        let alias_index = if self.tokens.is(after, "AS") {
+            after + 1
+        } else {
+            after
+        };
+        let alias = self.alias_at(alias_index);
+        // Columns renamed with the alias: `AS x (num, letter)`.
+        let relation = match alias {
+            Some(_) if self.tokens.kind(alias_index + 1) == Some(TokenKind::OpenParen) => {
+                let close = self.matching_paren(alias_index + 1);
+                relation.renamed(self.tokens.names_in(alias_index + 2..close))
+            }
+            _ => relation,
+        };
+        Some(Source {
+            alias,
+            relation,
+            position,
+            group: 0..0,
+        })
+    }
+
+    /// Where a table reference at `index` really starts, past `LATERAL`,
+    /// `ONLY`, `TABLE` and SQLite's `UPDATE OR IGNORE`; and whether it's `LATERAL`.
+    fn past_reference_prefix(&self, mut index: usize) -> (usize, bool) {
         let mut lateral = false;
         while self.tokens.is_any(index, &["LATERAL", "ONLY", "TABLE"]) {
             lateral |= self.tokens.is(index, "LATERAL");
             index += 1;
         }
-        // SQLite's `UPDATE OR IGNORE t`.
         if self.tokens.is(index, "OR")
             && self.tokens.is_any(
                 index + 1,
@@ -660,87 +718,54 @@ impl<'a> Reader<'a> {
         {
             index += 2;
         }
-        let position = self.tokens.get(index)?.range.start;
-        let (relation, after) = if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
-            let close = self.matching_paren(index);
-            let (columns, origins) = self.select_list_items(index + 1, close).into_iter().unzip();
-            let body = self.inside_parens(index, close);
-            (
-                SourceRelation::Derived {
-                    columns,
-                    body,
-                    lateral,
-                    origins,
-                },
-                close + 1,
-            )
-        } else {
-            // A clause keyword where a table should be means the table isn't written yet.
-            if self.is_clause_keyword(index) {
-                return None;
-            }
-            let mut parts = vec![self.tokens.name(index)?];
-            let mut next = index + 1;
-            while self.tokens.kind(next) == Some(TokenKind::Dot) {
-                match self.tokens.name(next + 1) {
-                    Some(part) => parts.push(part),
-                    None => break,
-                }
-                next += 2;
-            }
-            let name = parts.pop()?;
-            let namespace = parts.pop();
-            // A table function's arguments: `generate_series(1, 10) g`.
-            if self.tokens.kind(next) == Some(TokenKind::OpenParen) {
-                next = self.matching_paren(next) + 1;
-            }
-            (SourceRelation::Named { namespace, name }, next)
+        (index, lateral)
+    }
+
+    /// The subquery whose `(` is token `open`, and the index after its `)`.
+    fn subquery_at(&self, open: usize, lateral: bool) -> (SourceRelation, usize) {
+        let close = self.matching_paren(open);
+        let (columns, origins) = self.select_list_items(open + 1, close).into_iter().unzip();
+        let relation = SourceRelation::Derived {
+            columns,
+            body: self.inside_parens(open, close),
+            lateral,
+            origins,
         };
-        let alias_index = if self.tokens.is(after, "AS") {
-            after + 1
-        } else {
-            after
-        };
-        let alias = match self.tokens.kind(alias_index) {
-            Some(TokenKind::QuotedIdentifier) => self.tokens.name(alias_index),
-            Some(TokenKind::Word) if !self.is_clause_keyword(alias_index) => {
-                self.tokens.name(alias_index)
-            }
-            _ => None,
-        };
-        // Columns renamed with the alias: `AS x (num, letter)`.
-        let mut relation = relation;
-        if alias.is_some() && self.tokens.kind(alias_index + 1) == Some(TokenKind::OpenParen) {
-            let close = self.matching_paren(alias_index + 1);
-            let columns = self.tokens.names_in(alias_index + 2..close);
-            relation = match relation {
-                SourceRelation::Named { namespace, name }
-                | SourceRelation::Renamed {
-                    namespace, name, ..
-                } => SourceRelation::Renamed {
-                    namespace,
-                    name,
-                    columns,
-                },
-                SourceRelation::Derived {
-                    body,
-                    lateral,
-                    origins,
-                    ..
-                } => SourceRelation::Derived {
-                    columns,
-                    body,
-                    lateral,
-                    origins,
-                },
-            };
+        (relation, close + 1)
+    }
+
+    /// The `[schema.]name` at token `index`, or a table function's call
+    /// (`generate_series(1, 10)`), and the index after it. `None` when a
+    /// clause keyword is where the table should be: it isn't written yet.
+    fn named_relation_at(&self, index: usize) -> Option<(SourceRelation, usize)> {
+        if self.is_clause_keyword(index) {
+            return None;
         }
-        Some(Source {
-            alias,
-            relation,
-            position,
-            group: 0..0,
-        })
+        let mut parts = vec![self.tokens.name(index)?];
+        let mut next = index + 1;
+        while self.tokens.kind(next) == Some(TokenKind::Dot) {
+            match self.tokens.name(next + 1) {
+                Some(part) => parts.push(part),
+                None => break,
+            }
+            next += 2;
+        }
+        let name = parts.pop()?;
+        let namespace = parts.pop();
+        if self.tokens.kind(next) == Some(TokenKind::OpenParen) {
+            next = self.matching_paren(next) + 1;
+        }
+        Some((SourceRelation::Named { namespace, name }, next))
+    }
+
+    /// The alias at token `index`, if one is there: a name, but not the
+    /// keyword of the next clause.
+    fn alias_at(&self, index: usize) -> Option<String> {
+        match self.tokens.kind(index)? {
+            TokenKind::QuotedIdentifier => self.tokens.name(index),
+            TokenKind::Word if !self.is_clause_keyword(index) => self.tokens.name(index),
+            _ => None,
+        }
     }
 
     /// What the cursor at byte `offset` (the start of the word being typed) is about to type.

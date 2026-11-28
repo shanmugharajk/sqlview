@@ -231,9 +231,15 @@ impl<'a> Before<'a> {
 
     /// The word just before the cursor asks for a particular next word.
     fn after_word(&self, last: usize, typed: &str) -> Option<Next> {
-        let first = self.tokens.len() == 1;
         let word = self.tokens.word(last)?.to_ascii_uppercase();
-        let next = match word.as_str() {
+        self.second_word(&word, last)
+            .or_else(|| self.in_window_frame(&word, last))
+            .or_else(|| self.in_statement_part(&word, last, typed))
+    }
+
+    /// The second word of a pair: `GROUP |` → `BY`, `IS |` → `NULL`.
+    fn second_word(&self, word: &str, last: usize) -> Option<Next> {
+        let next = match word {
             "LEFT" | "RIGHT" | "FULL" => Next::Only(&["JOIN", "OUTER JOIN"]),
             "INNER" | "CROSS" | "NATURAL" | "OUTER" => Next::Only(&["JOIN"]),
             "GROUP" | "ORDER" | "PARTITION" => Next::Only(&["BY"]),
@@ -253,10 +259,19 @@ impl<'a> Before<'a> {
             "NULLS" => Next::Only(&["FIRST", "LAST"]),
             "UNION" | "INTERSECT" | "EXCEPT" => Next::Only(&["ALL", "SELECT", "DISTINCT"]),
             "ALL" if self.tokens.preceded_by(last, "UNION") => Next::Only(&["SELECT"]),
-            "DELETE" if first => Next::Only(&["FROM"]),
-            // `WITH |` names a CTE; only `RECURSIVE` is worth offering, once typing starts.
-            "WITH" if !typed.is_empty() => Next::Only(&["RECURSIVE"]),
-            "WITH" | "RECURSIVE" => Next::Nothing,
+            "COLLATE" => match self.dialect {
+                Dialect::Sqlite => Next::Only(&["NOCASE", "BINARY", "RTRIM"]),
+                Dialect::Postgres => Next::Only(&["C", "POSIX"]),
+            },
+            "ASC" | "DESC" => Next::Only(AFTER_DIRECTION),
+            _ => return None,
+        };
+        Some(next)
+    }
+
+    /// A window's frame: `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`.
+    fn in_window_frame(&self, word: &str, last: usize) -> Option<Next> {
+        let next = match word {
             "ROWS" | "RANGE" | "GROUPS" => Next::Only(FRAME_START),
             "BETWEEN"
                 if self
@@ -274,10 +289,20 @@ impl<'a> Before<'a> {
                 Next::Only(&["CURRENT ROW", "UNBOUNDED FOLLOWING"])
             }
             "EXCLUDE" => Next::Only(&["CURRENT ROW", "GROUP", "TIES", "NO OTHERS"]),
-            "COLLATE" => match self.dialect {
-                Dialect::Sqlite => Next::Only(&["NOCASE", "BINARY", "RTRIM"]),
-                Dialect::Postgres => Next::Only(&["C", "POSIX"]),
-            },
+            "OVER" => Next::Windows,
+            _ => return None,
+        };
+        Some(next)
+    }
+
+    /// A word that starts a part of the statement: `DELETE |` → `FROM`,
+    /// `ON CONFLICT |`, `SET |`, and `AS` in its several places.
+    fn in_statement_part(&self, word: &str, last: usize, typed: &str) -> Option<Next> {
+        let next = match word {
+            "DELETE" if self.tokens.len() == 1 => Next::Only(&["FROM"]),
+            // `WITH |` names a CTE; only `RECURSIVE` is worth offering, once typing starts.
+            "WITH" if !typed.is_empty() => Next::Only(&["RECURSIVE"]),
+            "WITH" | "RECURSIVE" => Next::Nothing,
             "AS" if self.in_with_clause() && self.tokens.depth(last) == 0 => {
                 Next::Only(&["MATERIALIZED", "NOT MATERIALIZED"])
             }
@@ -289,7 +314,6 @@ impl<'a> Before<'a> {
                 Next::Only(&["CONFLICT"])
             }
             "CONFLICT" => Next::Only(AFTER_CONFLICT),
-            "OVER" => Next::Windows,
             "SET" if self.statement_is("UPDATE") || self.mentions("CONFLICT") => {
                 Next::TargetColumns { listed: Vec::new() }
             }
@@ -300,7 +324,6 @@ impl<'a> Before<'a> {
             "AS" if self.statement_is("CREATE") => Next::Only(&["SELECT", "WITH", "VALUES"]),
             // Naming an alias.
             "AS" => Next::Nothing,
-            "ASC" | "DESC" => Next::Only(AFTER_DIRECTION),
             _ => return None,
         };
         Some(next)
