@@ -1,0 +1,110 @@
+//! What sqlview keeps between launches, under one folder: the open tabs (so
+//! quitting never loses work) and the history of queries run.
+//!
+//! - [`Store`] holds the folder and a lock on it, so two copies of sqlview
+//!   never write the same files. Opening it is cheap enough for the startup
+//!   path: it reads one small manifest.
+//! - [`tabs`] saves each tab's text in its own file, and the list of tabs in
+//!   a manifest.
+//! - [`history`] is a SQLite database, opened after the first frame.
+//!
+//! Every file is written whole to a temporary name, flushed and renamed into
+//! place ([`write_atomically`]), so a crash leaves the old version or the new
+//! one, never half of each.
+
+mod atomic;
+mod connection;
+pub mod history;
+pub mod tabs;
+
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use atomic::write_atomically;
+pub use connection::SavedConnection;
+
+/// The folder sqlview keeps its files in, locked for this process.
+pub struct Store {
+    folder: PathBuf,
+    /// Held open for as long as the store lives: the lock goes with it.
+    _lock: File,
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// Another copy of sqlview has the folder.
+    AlreadyRunning,
+    Io(io::Error),
+}
+
+impl From<io::Error> for OpenError {
+    fn from(error: io::Error) -> Self {
+        OpenError::Io(error)
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::AlreadyRunning => write!(f, "sqlview is already running"),
+            OpenError::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl Store {
+    /// `~/Library/Application Support/sqlview`, where sqlview keeps its files.
+    pub fn default_folder() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join("Library/Application Support/sqlview"))
+    }
+
+    /// Opens `folder`, creating it if needed, and locks it for this process.
+    pub fn open(folder: &Path) -> Result<Store, OpenError> {
+        fs::create_dir_all(folder.join(tabs::FOLDER))?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join("lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(OpenError::AlreadyRunning),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+        Ok(Store {
+            folder: folder.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Where the history database lives.
+    pub fn history_path(&self) -> PathBuf {
+        self.folder.join("history.db")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_process_has_the_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = Store::open(folder.path()).unwrap();
+        assert!(matches!(
+            Store::open(folder.path()),
+            Err(OpenError::AlreadyRunning)
+        ));
+        drop(first);
+        assert!(
+            Store::open(folder.path()).is_ok(),
+            "the lock goes with the store"
+        );
+    }
+}

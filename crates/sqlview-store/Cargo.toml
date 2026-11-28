@@ -1,0 +1,16 @@
+[package]
+name = "sqlview-store"
+description = "What sqlview keeps between launches: open tabs and query history"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sqlview-driver = { path = "../sqlview-driver" }
+
+[dev-dependencies]
+tempfile = "3"
