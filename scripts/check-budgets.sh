@@ -29,6 +29,16 @@ failures=0
 STORES="$(mktemp -d)"
 trap 'rm -rf "$STORES"' EXIT
 fresh_store() { mktemp -d "$STORES/run.XXXXXX"; }
+# A store as a user leaves it: one tab, with some SQL, on the benchmark database.
+restoring_store() {
+    local store
+    store=$(fresh_store)
+    mkdir -p "$store/tabs"
+    printf 'SELECT * FROM orders WHERE status = %s;\n' "'paid'" >"$store/tabs/1.sql"
+    printf '{"tabs":[{"id":1,"untitled":1,"connection":{"kind":"sqlite","path":"%s"},"cursor":0}],"active":0}' \
+        "$PWD/target/bench/bench.db" >"$store/tabs/manifest.json"
+    echo "$store"
+}
 
 report() { # name, measured, budget, unit, passed
     local verdict="ok"
@@ -76,22 +86,29 @@ echo "Measuring startup ($RUNS runs each)…"
 SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>/dev/null || true
 "$FLOOR" >/dev/null
 app_times=()
+restoring_times=()
 floor_times=()
 for _ in $(seq "$RUNS"); do
     app_times+=("$(SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
+    restoring_times+=("$(SQLVIEW_HOME="$(restoring_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
     floor_times+=("$("$FLOOR")")
 done
 read -r app_median app_p10 app_p90 <<<"$(printf '%s\n' "${app_times[@]}" | stats)"
+read -r restoring_median restoring_p10 restoring_p90 <<<"$(printf '%s\n' "${restoring_times[@]}" | stats)"
 read -r floor_median floor_p10 floor_p90 <<<"$(printf '%s\n' "${floor_times[@]}" | stats)"
 startup_over_floor=$(awk -v a="$app_median" -v f="$floor_median" 'BEGIN { printf "%.1f", a - f }')
+restoring_over_floor=$(awk -v a="$restoring_median" -v f="$floor_median" 'BEGIN { printf "%.1f", a - f }')
 
 echo
 echo "sqlview first frame:     median $app_median ms (p10 $app_p10, p90 $app_p90)"
+echo "  restoring a tab:        median $restoring_median ms (p10 $restoring_p10, p90 $restoring_p90)"
 echo "empty AppKit window:     median $floor_median ms (p10 $floor_p10, p90 $floor_p90)"
 echo
 
 is_within "$startup_over_floor" "$STARTUP_BUDGET_MS" && ok=1 || ok=0
 report "startup over floor" "$startup_over_floor" "$STARTUP_BUDGET_MS" ms "$ok"
+is_within "$restoring_over_floor" "$STARTUP_BUDGET_MS" && ok=1 || ok=0
+report "  restoring a tab" "$restoring_over_floor" "$STARTUP_BUDGET_MS" ms "$ok"
 
 size_mb=$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')
 is_within "$size_mb" "$SIZE_BUDGET_MB" && ok=1 || ok=0
