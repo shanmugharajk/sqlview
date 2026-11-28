@@ -1,69 +1,89 @@
 # Milestones
 
-Each milestone ends with something you can run and try. Budgets ([architecture](../design/architecture.md#budgets-and-how-theyre-measured)) are checked at every milestone, not only at the end. A dedicated optimization pass comes last.
+Each milestone ends with something you can run and try. Budgets ([architecture](../design/architecture.md#budgets-and-how-theyre-measured)) are checked at every milestone, not only at the end, and every milestone ends with an independent code review.
 
 Status: ✅ done · 🚧 in progress · ⬜ not started
 
-## M0 · Foundation 🚧
-
-The skeleton everything else hangs on.
+## M0 · Foundation ✅
 
 - ✅ Brand: app icon and palette
 - ✅ Startup floor measured ([experiment](../experiments/how-fast-can-a-mac-window-open.md))
-- ✅ Architecture proposed
-- ✅ Research written up in `docs/discovery/`, decisions in `docs/discussions/foundation-decisions.md`
-- ⬜ Workspace crates in place, with `sqlview-driver` defining the traits
-- ⬜ App shell: one window, light and dark themes that follow the system, fonts named explicitly
-- ⬜ Welcome screen: open a SQLite file, connect to Postgres, recent connections and workspaces, a drag-and-drop hint
-- ⬜ Startup trace (`SQLVIEW_TRACE=startup`) and `scripts/check-budgets.sh`: startup vs the AppKit floor, bundle size, idle memory
-- ⬜ `cargo xtask bundle` builds `sqlview.app` with the icon
+- ✅ Research in `docs/discovery/`, decisions in [foundation decisions](../discussions/foundation-decisions.md)
+- ✅ Architecture, revised after an independent review ([review](../discussions/architecture-review.md))
+- ✅ App shell: one window, light and dark themes that follow the system, fonts named so nothing scans the font list
+- ✅ Welcome screen: open a SQLite file, connect to Postgres, a place for recents, a drag-and-drop hint
+- ✅ Startup trace (`SQLVIEW_TRACE=startup`) and `scripts/check-budgets.sh`: startup against the AppKit floor, app size, idle memory and CPU
+- ✅ `cargo xtask bundle` builds `sqlview.app` with the icon
+- ✅ Offscreen screenshots of every screen in both themes (`cargo test -p sqlview --test screens`)
 
-## M1 · SQLite end to end ⬜
+## M1 · SQLite end to end 🚧
 
+- `sqlview-driver`: the traits, execution events, values and schema types
 - SQLite driver: open a file, run SQL, stream results, load schema, cancel
-- Connection worker thread and `ConnectionHandle`; "Connecting…" state; never blocks a frame
-- Query tab: editor with lexer highlighting, Run (⌘↩) runs the statement under the cursor or the selection
-- Results grid: virtualized, streaming, memory-capped; row count and timings
-- Sidebar: tables and views with columns
-- Drag a `.db` file onto the window to open it
+- Session worker thread and `SessionHandle`; a "Connecting…" state that never blocks a frame
+- Query tab: editor with lexer highlighting; ⌘↩ runs the statement under the cursor or the selection
+- Results: virtualized grid, byte-capped, with row count and timings; several result sets; errors shown at their position
+- Copy a cell, a row or a selection
+- Sidebar: tables and views with their columns; opening a table shows its rows (the table data view)
+- Open with ⌘O or by dropping a file on the window
+- Set the memory budget for a 1M-row result
 
 ## M2 · Postgres ⬜
 
-- Postgres driver: TLS through Security.framework, password in the Keychain, cancel requests
-- Connection dialog: fields or a pasted URL, with a test button
+- Type spike first: render every built-in type, round-trip edits, pick the decoding approach
+- Postgres driver on tokio-postgres: TLS through Security.framework, every `sslmode`, certificates, `.pgpass`, password in the Keychain, cancel, reconnect after a dropped connection
+- Connection dialog: fields or a pasted URL, with a Test button
+- Read-only connections
 - Local Postgres for development: Docker Compose with a sample schema
+- The connection-ready → usable budget, for SQLite and Postgres
 
 ## M3 · Tabs that never lose work ⬜
 
+- `sqlview-store`: tab manifest, per-tab files, the history database
 - Untitled-N tabs, VS Code style; hot exit restores text, cursor and connection
+- Query history per connection
 - Toolbar: green Run and Format icons; hover shows the action and its hotkey
-- Format on a hotkey (⇧⌥F), dialect-aware
+- Format on ⇧⌥F, dialect-aware
+- A transaction indicator when the tab's session has a transaction open
+- Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run
+- Export a result to CSV or JSON, streamed to disk
 
 ## M4 · Schema browser ⬜
 
-- Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition
+- Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition from the server's `pg_get_*def` functions
 - SQLite: tables, views, indexes, triggers, with their definitions
-- Schema cache on disk, so a reopened tab is usable before it reconnects
+- Filter the tree; extension-owned objects hidden by default
+- Schema cache on disk, so a reopened tab completes before it reconnects
 
 ## M5 · Completion that understands joins ⬜
 
 - Tables, aliases, CTEs and subqueries in scope; columns per alias
-- `JOIN … ON` suggestions from foreign keys, in both directions
-- Dialect keywords and functions
+- `JOIN … ON` suggestions from foreign keys, both directions, composite keys
+- Dialect keywords and functions; nothing inside strings or comments
 
 ## M6 · Workspaces ⬜
 
-- Create a workspace; save queries in it as `.sql` files
-- Welcome screen lists recent workspaces and connections
+- Create a workspace; save queries in it as `.sql` files (⌘S in the editor)
+- The welcome screen lists recent workspaces and connections
 
 ## M7 · Row editing ⬜
 
-- Edit cells, add and delete rows in the grid, with clear pending-change state
-- Commit or discard; review the generated SQL before committing
-- Rows are identified by primary key; refuse or warn when a row can't be identified
+- Edit cells, add and delete rows in the table data view, with clear pending-change state
+- ⌘S in the grid commits, after the generated SQL can be reviewed; Discard throws the changes away
+- Commit rules from the [architecture](../design/architecture.md#row-editing): primary key or `rowid`, original values in the `WHERE`, one row per statement, savepoints inside the user's transaction
 
 ## M8 · Optimization and polish ⬜
 
-- Startup, memory and size pass against the budgets, with experiment write-ups for each claim
-- Visual polish pass in both themes
+- Startup, memory and size pass against the budgets, with an experiment write-up for each claim. Candidates: precompiled shaders (removes ~200 ms on the first launch after an update), window tabbing, the keyboard-layout lookup
+- Visual polish in both themes
 - README states plainly how sqlview was built: by AI agents, verified against a published list of tests that agents and a human ran by hand. Anything beyond that list is use at your own risk.
+
+## M9 · Release ⬜
+
+- Developer ID signing and notarization, which also stops repeated Keychain prompts
+- CI: build, test and budget checks on every push
+- Release builds published on GitHub
+
+## Later
+
+Deliberately out of v1, so they don't creep in: SSH tunnels, editing arbitrary query results, editing Postgres tables without a primary key (`ctid`), CTE column inference and nested subquery scopes in completion, a command palette.
