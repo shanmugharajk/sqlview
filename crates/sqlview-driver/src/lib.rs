@@ -10,7 +10,7 @@ mod rows;
 mod schema;
 mod session;
 
-pub use config::{ConnectionConfig, SqliteConfig};
+pub use config::{ConnectionConfig, PostgresConfig, SqliteConfig, SslMode};
 pub use error::{DriverError, ExecutionError};
 pub use execution::{Column, ExecutionEvent, Flow, StatementSummary, TypeKind};
 pub use rows::{Cell, RowBatch, RowBuilder};
