@@ -31,7 +31,10 @@ impl Completer<'_> {
         let lowercase = self.typing_lowercase();
         keywords
             .iter()
-            .filter(|keyword| self.dialect == Dialect::Postgres || !POSTGRES_ONLY.contains(keyword))
+            .filter(|keyword| match self.dialect {
+                Dialect::Postgres => !SQLITE_ONLY.contains(keyword),
+                Dialect::Sqlite => !POSTGRES_ONLY.contains(keyword),
+            })
             .map(|keyword| {
                 let text = if lowercase {
                     keyword.to_lowercase()
@@ -44,6 +47,43 @@ impl Completer<'_> {
                     kind: SuggestionKind::Expected,
                     detail: String::new(),
                 }
+            })
+            .collect()
+    }
+
+    /// Words offered exactly as written: pragmas and their values.
+    pub(super) fn literal_words(&self, words: &[&str]) -> Vec<Suggestion> {
+        words
+            .iter()
+            .map(|word| Suggestion {
+                label: word.to_string(),
+                insert: word.to_string(),
+                kind: SuggestionKind::Expected,
+                detail: String::new(),
+            })
+            .collect()
+    }
+
+    /// The statements that can start here, in this dialect.
+    pub(super) fn statement_keywords(&self) -> &'static [&'static str] {
+        match self.dialect {
+            Dialect::Sqlite => SQLITE_STATEMENT_KEYWORDS,
+            Dialect::Postgres => POSTGRES_STATEMENT_KEYWORDS,
+        }
+    }
+
+    /// The attached databases (SQLite) or schemas other than the default.
+    pub(super) fn databases(&self) -> Vec<Suggestion> {
+        let default = self.dialect.default_namespace();
+        self.schema
+            .namespaces
+            .iter()
+            .filter(|namespace| namespace.name != default && namespace.name != "temp")
+            .map(|namespace| Suggestion {
+                label: namespace.name.clone(),
+                insert: self.identifier(&namespace.name),
+                kind: SuggestionKind::Schema,
+                detail: String::new(),
             })
             .collect()
     }
@@ -286,7 +326,35 @@ pub(super) const RESERVED_WORDS: &[&str] = &[
     "WITH",
 ];
 
-pub(super) const STATEMENT_KEYWORDS: &[&str] = &[
+const SQLITE_STATEMENT_KEYWORDS: &[&str] = &[
+    "SELECT",
+    "WITH",
+    "INSERT INTO",
+    "UPDATE",
+    "DELETE FROM",
+    "REPLACE INTO",
+    "CREATE TABLE",
+    "CREATE INDEX",
+    "CREATE VIEW",
+    "CREATE TRIGGER",
+    "ALTER TABLE",
+    "DROP TABLE",
+    "EXPLAIN",
+    "EXPLAIN QUERY PLAN",
+    "PRAGMA",
+    "VACUUM",
+    "ANALYZE",
+    "ATTACH",
+    "DETACH",
+    "REINDEX",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "RELEASE",
+];
+
+const POSTGRES_STATEMENT_KEYWORDS: &[&str] = &[
     "SELECT",
     "WITH",
     "INSERT INTO",
@@ -295,12 +363,22 @@ pub(super) const STATEMENT_KEYWORDS: &[&str] = &[
     "CREATE TABLE",
     "CREATE INDEX",
     "CREATE VIEW",
+    "CREATE MATERIALIZED VIEW",
+    "CREATE FUNCTION",
     "ALTER TABLE",
     "DROP TABLE",
+    "TRUNCATE",
     "EXPLAIN",
+    "EXPLAIN ANALYZE",
+    "COPY",
+    "VACUUM",
+    "ANALYZE",
+    "GRANT",
+    "REVOKE",
     "BEGIN",
     "COMMIT",
     "ROLLBACK",
+    "SAVEPOINT",
 ];
 
 pub(super) const AFTER_TABLE_KEYWORDS: &[&str] = &[
@@ -357,8 +435,34 @@ pub(super) const EXPRESSION_KEYWORDS: &[&str] = &[
 ];
 
 pub(super) const COMMON_FUNCTIONS: &[&str] = &[
-    "count", "sum", "avg", "min", "max", "coalesce", "nullif", "lower", "upper", "length", "trim",
-    "replace", "substr", "round", "abs", "cast",
+    "count",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "coalesce",
+    "nullif",
+    "lower",
+    "upper",
+    "length",
+    "trim",
+    "replace",
+    "substr",
+    "round",
+    "abs",
+    "cast",
+    "random",
+    "row_number",
+    "rank",
+    "dense_rank",
+    "ntile",
+    "first_value",
+    "last_value",
+    "nth_value",
+    "lag",
+    "lead",
+    "percent_rank",
+    "cume_dist",
 ];
 
 pub(super) const SQLITE_FUNCTIONS: &[&str] = &[
@@ -372,6 +476,18 @@ pub(super) const SQLITE_FUNCTIONS: &[&str] = &[
     "printf",
     "json_extract",
     "typeof",
+    "last_insert_rowid",
+    "changes",
+    "total_changes",
+    "unixepoch",
+    "randomblob",
+    "hex",
+    "quote",
+    "iif",
+    "json",
+    "json_object",
+    "json_array",
+    "json_group_array",
 ];
 
 pub(super) const POSTGRES_FUNCTIONS: &[&str] = &[
@@ -398,7 +514,16 @@ fn returns_rows(function: &Function) -> bool {
 }
 
 /// Keywords only Postgres has.
-const POSTGRES_ONLY: &[&str] = &["ILIKE", "NOT ILIKE", "RETURNING", "ON CONFLICT"];
+const POSTGRES_ONLY: &[&str] = &[
+    "ILIKE",
+    "NOT ILIKE",
+    "FOR UPDATE",
+    "DISTINCT FROM",
+    "NOT DISTINCT FROM",
+];
+
+/// Keywords only SQLite has.
+const SQLITE_ONLY: &[&str] = &["GLOB", "REGEXP", "INDEXED BY", "NOT INDEXED"];
 
 const POSTGRES_TYPES: &[&str] = &[
     "integer",

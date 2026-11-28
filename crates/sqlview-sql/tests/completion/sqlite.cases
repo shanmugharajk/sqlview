@@ -24,7 +24,6 @@ view main.TrackDetail: TrackId integer, Title text, AlbumTitle text, ArtistName 
 == SQLite statement starts
 rep|
 first: replace into
-gap: open, from the second independent review
 REPLACE INTO |
 has: Track
 has: Listener
@@ -33,37 +32,28 @@ first: TrackId
 has: Composer
 PRA|
 first: PRAGMA
-gap: open, from the second independent review
 VAC|
 first: VACUUM
-gap: open, from the second independent review
 ATT|
 first: ATTACH
-gap: open, from the second independent review
 ATTACH DATABASE 'old.db' |
 first: AS
-gap: open, from the second independent review
 DETACH DATABASE |
 exactly: archive
-gap: open, from the second independent review
 # main can't be detached.
 DETACH |
 has: archive
 not: main
 not: Track
-gap: open, from the second independent review
 # SQLite has EXPLAIN QUERY PLAN, not EXPLAIN ANALYZE.
 EXPLAIN |
 has: QUERY PLAN
 has: SELECT
 not: ANALYZE
-gap: open, from the second independent review
 EXPLAIN QUERY |
 first: PLAN
-gap: open, from the second independent review
 EXPLAIN QUERY PLAN |
 first: SELECT
-gap: open, from the second independent review
 explain query plan sel|
 first: select
 BEGIN |
@@ -72,10 +62,8 @@ has: EXCLUSIVE
 has: DEFERRED
 has: TRANSACTION
 not: SELECT
-gap: open, from the second independent review
 BEGIN IMM|
 first: IMMEDIATE
-gap: open, from the second independent review
 # Postgres statements SQLite doesn't have.
 TRU|
 not: TRUNCATE
@@ -89,24 +77,20 @@ not: SCHEMA
 not: FUNCTION
 not: EXTENSION
 not: MATERIALIZED VIEW
-gap: open, from the second independent review
 CREATE TEMP |
 has: TABLE
 has: VIEW
 has: TRIGGER
 not: INDEX
-gap: open, from the second independent review
 CREATE VIRTUAL TABLE TrackSearch USING |
 has: fts5
 not: Track
-gap: open, from the second independent review
 
 == Conflict clauses: INSERT OR, UPDATE OR
 INSERT |
 first: INTO
 has: OR
 not: VALUES
-gap: open, from the second independent review
 INSERT OR |
 has: REPLACE
 has: IGNORE
@@ -115,16 +99,12 @@ has: ROLLBACK
 has: FAIL
 not: INTO
 not: Track
-gap: open, from the second independent review
 INSERT OR REP|
 first: REPLACE
-gap: open, from the second independent review
 insert or ig|
 first: ignore
-gap: open, from the second independent review
 INSERT OR REPLACE |
 first: INTO
-gap: open, from the second independent review
 INSERT OR REPLACE INTO |
 has: Track
 has: archive
@@ -134,16 +114,13 @@ exactly: ListenerId, Email, DisplayName, Plan, ReferredBy, JoinedAt
 INSERT OR IGNORE INTO Genre (Name) VALUES ('Jazz') |
 has: RETURNING
 not: WHERE
-gap: open, from the second independent review
 UPDATE OR |
 has: REPLACE
 has: IGNORE
 not: Track
-gap: open, from the second independent review
 UPDATE OR IGNORE |
 has: Track
 has: Listener
-gap: open, from the second independent review
 UPDATE OR IGNORE Track SET |
 first: TrackId
 has: UnitPrice
@@ -159,42 +136,33 @@ has: table_info
 has: user_version
 not: SELECT
 not: Track
-gap: open, from the second independent review
 pragma for|
 first: foreign_keys
 has: foreign_key_list
 has: foreign_key_check
-gap: open, from the second independent review
 PRAGMA jou|
 first: journal_mode
-gap: open, from the second independent review
 PRAGMA foreign_keys = |
 has: ON
 has: OFF
 not: Track
-gap: open, from the second independent review
 PRAGMA journal_mode = |
 has: WAL
 has: DELETE
 has: MEMORY
 not: Track
-gap: open, from the second independent review
 PRAGMA synchronous = |
 has: NORMAL
 has: FULL
 has: OFF
-gap: open, from the second independent review
 PRAGMA table_info(|
 has: Track
 has: Listener
 not: TrackId
-gap: open, from the second independent review
 PRAGMA table_info(Lis|
 first: Listener
-gap: open, from the second independent review
 PRAGMA foreign_key_list(Vo|
 first: Vote
-gap: open, from the second independent review
 PRAGMA index_list(plt|
 first: PlaylistTrack
 gap: open, from the second independent review
@@ -462,15 +430,12 @@ SELECT ifn|
 first: ifnull()
 SELECT last_ins|
 first: last_insert_rowid()
-gap: open, from the second independent review
 SELECT total_ch|
 first: total_changes()
-gap: open, from the second independent review
 SELECT typeo|
 first: typeof()
 SELECT unixe|
 first: unixepoch()
-gap: open, from the second independent review
 SELECT julian|
 first: julianday()
 SELECT prin|
@@ -478,7 +443,6 @@ first: printf()
 SELECT rand|
 first: random()
 has: randomblob()
-gap: open, from the second independent review
 # Postgres functions SQLite doesn't have.
 SELECT now|
 not: now()
@@ -508,7 +472,6 @@ SELECT * FROM Track WHERE Title NOT |
 has: GLOB
 has: LIKE
 not: ILIKE
-gap: open, from the second independent review
 SELECT * FROM Listener WHERE Email IL|
 not: ILIKE
 SELECT * FROM Track WHERE Title REG|
@@ -525,14 +488,11 @@ has: NOCASE
 has: BINARY
 has: RTRIM
 not: Title
-gap: open, from the second independent review
 SELECT * FROM Track ORDER BY Title COLLATE no|
 first: nocase
-gap: open, from the second independent review
 # SQLite has no row locking.
 SELECT * FROM Track FOR |
 not: UPDATE
-gap: open, from the second independent review
 SELECT CAST(Milliseconds AS |) FROM Track
 has: INTEGER
 has: REAL
@@ -657,7 +617,6 @@ INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CO
 has: WHERE
 has: RETURNING
 not: FROM
-gap: open, from the second independent review
 INSERT INTO PlaylistTrack (PlaylistId, TrackId, Position) VALUES (1, 2, 3) ON CONFLICT (PlaylistId, TrackId) DO UPDATE SET Position = excluded.Position WHERE excluded.Pos|
 first: Position
 INSERT INTO Play (ListenerId, TrackId) VALUES (1, 2) RETURNING |
@@ -692,16 +651,13 @@ CREATE TRIGGER trg_play |
 has: BEFORE
 has: AFTER
 has: INSTEAD OF
-gap: open, from the second independent review
 CREATE TRIGGER trg_play AFTER |
 has: INSERT
 has: UPDATE
 has: DELETE
 not: SELECT
-gap: open, from the second independent review
 CREATE TRIGGER trg_play AFTER INSERT |
 first: ON
-gap: open, from the second independent review
 CREATE TRIGGER trg_play AFTER INSERT ON |
 has: Play
 has: Track
@@ -714,7 +670,6 @@ CREATE TRIGGER trg_price AFTER UPDATE OF UnitPrice ON Track |
 has: BEGIN
 has: FOR EACH ROW
 has: WHEN
-gap: open, from the second independent review
 CREATE TRIGGER trg_price AFTER UPDATE ON Track FOR EACH ROW WHEN NEW.|
 exactly: TrackId, AlbumId, GenreId, Title, Milliseconds, Bytes, UnitPrice, Composer, Meta
 gap: open, from the second independent review
@@ -763,7 +718,6 @@ has: IGNORE
 has: ROLLBACK
 has: FAIL
 not: Email
-gap: open, from the second independent review
 CREATE TRIGGER trg_status AFTER UPDATE ON "Order" WHEN NEW.Status = '|
 exactly: open, paid, void
 gap: open, from the second independent review
@@ -785,26 +739,21 @@ CREATE INDEX idx_track_album ON |
 has: Track
 has: Album
 not: TrackDetail
-gap: open, from the second independent review
 CREATE INDEX idx_track_album ON Track (|
 first: TrackId
 has: AlbumId
 CREATE INDEX idx_track_album ON Track (AlbumId, |
 has: GenreId
 not: AlbumId
-gap: open, from the second independent review
 CREATE UNIQUE INDEX IF NOT EXISTS idx_listener_email ON Listener (Em|
 first: Email
 CREATE INDEX idx_listener_email ON Listener (Email COLL|
 first: COLLATE
-gap: open, from the second independent review
 CREATE INDEX IF |
 first: NOT EXISTS
-gap: open, from the second independent review
 # A partial index.
 CREATE INDEX idx_track_album ON Track (AlbumId) |
 exactly: WHERE
-gap: open, from the second independent review
 CREATE INDEX idx_track_album ON Track (AlbumId) WHERE |
 first: TrackId
 has: Composer
@@ -814,30 +763,23 @@ not: Email
 # An index lives in the database of its table: only archive's tables fit here.
 CREATE INDEX archive.idx_play_track ON |
 exactly: Play, DeletedTrack
-gap: open, from the second independent review
 CREATE TABLE IF |
 first: NOT EXISTS
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId |
 first: INTEGER
 has: TEXT
 not: MoodId
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY AUTO|
 first: AUTOINCREMENT
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT) |
 has: WITHOUT ROWID
 has: STRICT
 not: WHERE
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, Label TEXT) WITH|
 first: WITHOUT ROWID
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, TrackId INTEGER REFERENCES |
 has: Track
 not: TrackDetail
-gap: open, from the second independent review
 CREATE TABLE Mood (MoodId INTEGER PRIMARY KEY, TrackId INTEGER REFERENCES Track (|
 first: TrackId
 CREATE TABLE Mood (TrackId INTEGER, FOREIGN KEY (TrackId) REFERENCES tr|
@@ -846,7 +788,6 @@ CREATE TABLE Mood (TrackId INTEGER REFERENCES Track (TrackId) ON DELETE |
 has: CASCADE
 has: SET NULL
 has: RESTRICT
-gap: open, from the second independent review
 CREATE TABLE TrackCopy AS SELECT * FROM |
 has: Track
 ALTER TABLE Track |
@@ -856,7 +797,6 @@ has: RENAME COLUMN
 has: DROP COLUMN
 not: ALTER COLUMN
 not: SET
-gap: open, from the second independent review
 ALTER TABLE Track RENAME COLUMN Comp|
 first: Composer
 CREATE VIEW LongTracks AS SELECT * FROM Track WHERE Mil|
@@ -864,17 +804,14 @@ first: Milliseconds
 DROP VIEW |
 first: TrackDetail
 not: Track
-gap: open, from the second independent review
 DROP TABLE IF EXISTS |
 has: Track
 not: TrackDetail
-gap: open, from the second independent review
 ANALYZE |
 has: Track
 has: archive
 REINDEX |
 has: Track
-gap: open, from the second independent review
 
 == CTEs, recursive and otherwise
 # The recursive CTE reads Genre, so it joins back along Genre's own key.
@@ -925,21 +862,16 @@ has: Track
 has: fresh
 WITH x AS NOT MAT|
 first: MATERIALIZED
-gap: open, from the second independent review
 
 == Window functions
 SELECT row_n|
 first: row_number()
-gap: open, from the second independent review
 SELECT dense|
 first: dense_rank()
-gap: open, from the second independent review
 SELECT nti|
 first: ntile()
-gap: open, from the second independent review
 SELECT first_v|
 first: first_value()
-gap: open, from the second independent review
 SELECT row_number() OVER (PARTITION BY p.| ORDER BY p.PlayedAt) FROM Play p
 exactly: PlayId, ListenerId, TrackId, PlayedAt, Device, Seconds
 SELECT lag(|) OVER (ORDER BY PlayedAt) FROM Play
@@ -960,14 +892,11 @@ has: CURRENT ROW
 has: UNBOUNDED FOLLOWING
 not: UNBOUNDED PRECEDING
 not: PlayId
-gap: open, from the second independent review
 SELECT sum(Seconds) OVER (ORDER BY PlayedAt ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCL|) FROM Play
 first: EXCLUDE
-gap: open, from the second independent review
 SELECT rank() OVER win FROM Play WINDOW win AS (|)
 first: PARTITION BY
 has: ORDER BY
-gap: open, from the second independent review
 SELECT rank() OVER w| FROM Play WINDOW win AS (ORDER BY Seconds)
 first: win
 SELECT count(*) FILTER (WHERE Device = '|') OVER (PARTITION BY ListenerId) FROM Play
@@ -1010,7 +939,6 @@ UPDATE Album SET Format = 'v|' WHERE AlbumId = 3
 exactly: vinyl
 PRAGMA foreign_|keys = ON
 first: foreign_keys
-gap: open, from the second independent review
 CREATE TRIGGER trg_price AFTER UPDATE ON Track BEGIN UPDATE Album SET Price = NEW.Unit| WHERE AlbumId = NEW.AlbumId; END
 first: UnitPrice
 gap: open, from the second independent review
@@ -1018,7 +946,6 @@ SELECT str|ftime('%Y', PlayedAt) FROM Play
 first: strftime()
 INSERT OR REP|LACE INTO Genre (Name) VALUES ('x')
 first: REPLACE
-gap: open, from the second independent review
 
 == Multi-statement scripts
 PRAGMA foreign_keys = ON;\nSELECT | FROM Genre
@@ -1055,7 +982,6 @@ exactly: GenreId, Name, ParentGenreId
 gap: open, from the second independent review
 INSERT INTO Genre (Name) VALUES ('a');\nSELECT last_insert_r|
 first: last_insert_rowid()
-gap: open, from the second independent review
 SELECT 1;\nins|
 first: insert into
 PRAGMA journal_mode = WAL;\nVACUUM;\nSELECT * FROM Vote v JOIN |
@@ -1104,7 +1030,6 @@ ALTER TABLE Track RENAME COLUMN Composer TO Wr|
 none
 SAVEPOINT |
 none
-gap: open, from the second independent review
 PRAGMA user_version = 4|
 none
 SELECT * FROM Track LIMIT 10, 2|

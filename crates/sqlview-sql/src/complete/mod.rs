@@ -23,7 +23,7 @@ use crate::scope::{Context, Scope, analyze};
 use crate::{Dialect, statement_at};
 use next::Next;
 use rank::rank;
-use words::{AFTER_TABLE_KEYWORDS, EXPRESSION_KEYWORDS, STATEMENT_KEYWORDS};
+use words::{AFTER_TABLE_KEYWORDS, EXPRESSION_KEYWORDS};
 
 /// One suggestion in the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +250,16 @@ impl<'a> Completer<'a> {
             Some(Next::TargetColumns { listed }) => self.target_columns(&listed),
             Some(Next::Types) => self.types(),
             Some(Next::Windows) => self.windows(),
+            Some(Next::Literal(words)) => self.literal_words(words),
+            Some(Next::Tables { views, namespace }) => {
+                self.tables_where(views, namespace.as_deref())
+            }
+            Some(Next::Views) => self
+                .tables()
+                .into_iter()
+                .filter(|suggestion| suggestion.kind == SuggestionKind::View)
+                .collect(),
+            Some(Next::Databases) => self.databases(),
             Some(Next::Values) => [
                 self.expected_keywords(&["DEFAULT", "NULL"]),
                 self.functions(),
@@ -262,7 +272,7 @@ impl<'a> Completer<'a> {
     fn by_context(&self) -> Vec<Suggestion> {
         match &self.scope.context {
             Context::Nothing => Vec::new(),
-            Context::Statement => self.keywords(STATEMENT_KEYWORDS),
+            Context::Statement => self.keywords(self.statement_keywords()),
             Context::Table => self.tables(),
             // Retyping the table of a join that already has its alias or `ON`:
             // just the table.

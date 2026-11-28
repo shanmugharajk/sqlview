@@ -11,6 +11,8 @@
 //! - places where something new is being named (`WITH |`, `CREATE TABLE |`),
 //!   where the best menu is none at all.
 
+mod statements;
+
 use crate::{Dialect, Token, TokenKind, is_keyword, tokenize};
 
 /// What the grammar expects at the cursor, when it knows better than the
@@ -31,6 +33,17 @@ pub(super) enum Next {
     Windows,
     /// A value in a `VALUES` row: `DEFAULT`, `NULL` or a function, not a column.
     Values,
+    /// These words exactly as written (pragmas and their values: `journal_mode`, `WAL`).
+    Literal(&'static [&'static str]),
+    /// A table, in `namespace` when given; views too when `views`.
+    Tables {
+        views: bool,
+        namespace: Option<String>,
+    },
+    /// A view.
+    Views,
+    /// An attached database, for `DETACH`.
+    Databases,
 }
 
 /// The clause a column is being written in, which changes how columns rank.
@@ -49,21 +62,6 @@ const STATEMENTS: &[&str] = &[
     "DELETE FROM",
     "VALUES",
     "WITH",
-];
-const CREATE_WHAT: &[&str] = &[
-    "TABLE",
-    "VIEW",
-    "INDEX",
-    "UNIQUE INDEX",
-    "MATERIALIZED VIEW",
-    "FUNCTION",
-    "OR REPLACE",
-    "SCHEMA",
-    "SEQUENCE",
-    "TRIGGER",
-    "TYPE",
-    "EXTENSION",
-    "TEMPORARY TABLE",
 ];
 const AFTER_FROM: &[&str] = &[
     "WHERE",
@@ -139,6 +137,7 @@ const AFTER_UPDATE_TABLE: &[&str] = &["SET"];
 const AFTER_DELETE_TABLE: &[&str] = &["WHERE", "USING", "RETURNING"];
 const AFTER_INSERT_TABLE: &[&str] = &["VALUES", "SELECT", "DEFAULT VALUES"];
 const AFTER_VALUES: &[&str] = &["ON CONFLICT", "RETURNING"];
+const AFTER_UPSERT_SET_ITEM: &[&str] = &["WHERE", "RETURNING"];
 const AFTER_CONFLICT: &[&str] = &["DO NOTHING", "DO UPDATE SET", "ON CONSTRAINT"];
 const AFTER_PARTITION_ITEM: &[&str] = &["ORDER BY", "ROWS", "RANGE"];
 const AFTER_WINDOW_ORDER_ITEM: &[&str] = &["ROWS", "RANGE", "GROUPS", "ASC", "DESC"];
@@ -236,7 +235,8 @@ impl<'a> Before<'a> {
         let Some(last) = self.tokens.len().checked_sub(1) else {
             return None; // The statement's first word: the context offers statements.
         };
-        self.after_word(last, typed)
+        self.statement_words(last, typed)
+            .or_else(|| self.after_word(last, typed))
             .or_else(|| self.naming(last))
             .or_else(|| self.in_parentheses(last))
             .or_else(|| self.in_case(last))
@@ -262,19 +262,12 @@ impl<'a> Before<'a> {
             "NOT" if self.is_before(last, "IS") => {
                 Next::Only(&["NULL", "TRUE", "FALSE", "DISTINCT FROM"])
             }
-            "NOT" => Next::First(&["EXISTS", "IN", "LIKE", "ILIKE", "BETWEEN", "NULL"]),
+            "NOT" if self.is_before(last, "AS") => Next::Only(&["MATERIALIZED"]),
+            "NOT" => Next::First(&["EXISTS", "IN", "LIKE", "ILIKE", "GLOB", "BETWEEN", "NULL"]),
             "NULLS" => Next::Only(&["FIRST", "LAST"]),
             "UNION" | "INTERSECT" | "EXCEPT" => Next::Only(&["ALL", "SELECT", "DISTINCT"]),
             "ALL" if self.is_before(last, "UNION") => Next::Only(&["SELECT"]),
-            "INSERT" if first => Next::Only(&["INTO"]),
             "DELETE" if first => Next::Only(&["FROM"]),
-            "CREATE" if first => Next::Only(CREATE_WHAT),
-            "EXPLAIN" if first => Next::Only(&[
-                "ANALYZE", "VERBOSE", "SELECT", "INSERT", "UPDATE", "DELETE", "WITH",
-            ]),
-            "ANALYZE" if last == 1 && self.statement_is("EXPLAIN") => {
-                Next::Only(&["SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "VERBOSE"])
-            }
             // `WITH |` names a CTE; only `RECURSIVE` is worth offering, once typing starts.
             "WITH" if !typed.is_empty() => Next::Only(&["RECURSIVE"]),
             "WITH" | "RECURSIVE" => Next::Nothing,
@@ -284,7 +277,21 @@ impl<'a> Before<'a> {
             }
             "UNBOUNDED" => Next::Only(&["PRECEDING", "FOLLOWING"]),
             "CURRENT" => Next::Only(&["ROW"]),
-            "FOR" if !self.statement_is("CREATE") => {
+            "ROW" | "PRECEDING" | "FOLLOWING" if self.in_window() => {
+                Next::Only(&["AND", "EXCLUDE"])
+            }
+            "AND" if self.in_window() && self.mentions("BETWEEN") => {
+                Next::Only(&["CURRENT ROW", "UNBOUNDED FOLLOWING"])
+            }
+            "EXCLUDE" => Next::Only(&["CURRENT ROW", "GROUP", "TIES", "NO OTHERS"]),
+            "COLLATE" => match self.dialect {
+                Dialect::Sqlite => Next::Only(&["NOCASE", "BINARY", "RTRIM"]),
+                Dialect::Postgres => Next::Only(&["C", "POSIX"]),
+            },
+            "AS" if self.in_with_clause() && self.depth_at(last) == 0 => {
+                Next::Only(&["MATERIALIZED", "NOT MATERIALIZED"])
+            }
+            "FOR" if self.dialect == Dialect::Postgres && !self.statement_is("CREATE") => {
                 Next::Only(&["UPDATE", "SHARE", "NO KEY UPDATE", "KEY SHARE"])
             }
             "DO" if self.mentions("CONFLICT") => Next::Only(&["NOTHING", "UPDATE SET"]),
@@ -338,6 +345,16 @@ impl<'a> Before<'a> {
         let opener_is = |keyword| opener.is_some_and(|index| self.is(index, keyword));
         if opener_is("OVER") && last == open {
             return Some(Next::Only(&["PARTITION BY", "ORDER BY"]));
+        }
+        // `WINDOW w AS (`
+        let names_window = opener_is("AS")
+            && open >= 3
+            && (self.is(open - 3, "WINDOW") || self.kind(open - 3) == Some(TokenKind::Comma));
+        if names_window && last == open {
+            return Some(Next::Only(&["PARTITION BY", "ORDER BY"]));
+        }
+        if opener_is("RAISE") {
+            return Some(Next::Only(&["IGNORE", "ABORT", "FAIL", "ROLLBACK"]));
         }
         if opener_is("FILTER") {
             return Some(Next::Only(&["WHERE"]));
@@ -424,6 +441,7 @@ impl<'a> Before<'a> {
             "LIMIT" => AFTER_LIMIT,
             "OFFSET" => AFTER_OFFSET,
             "SET" if self.statement_is("UPDATE") => AFTER_SET_ITEM,
+            "SET" => AFTER_UPSERT_SET_ITEM,
             "VALUES" => AFTER_VALUES,
             _ => return None,
         };
@@ -699,6 +717,15 @@ impl<'a> Before<'a> {
         !(index + 1..self.tokens.len()).any(|later| {
             self.depth_at(later) == 0
                 && self.is_any(later, &["SELECT", "INSERT", "UPDATE", "DELETE", "VALUES"])
+        })
+    }
+
+    /// Whether the end is inside a window's parentheses: `OVER (…` or `WINDOW w AS (…`.
+    fn in_window(&self) -> bool {
+        self.open_paren().is_some_and(|open| {
+            open > 0
+                && (self.is(open - 1, "OVER")
+                    || (self.is(open - 1, "AS") && self.mentions("WINDOW")))
         })
     }
 

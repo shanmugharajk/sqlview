@@ -27,6 +27,29 @@ impl Completer<'_> {
         tables
     }
 
+    /// Tables (and views when `views`), only those in `namespace` when given.
+    pub(super) fn tables_where(&self, views: bool, namespace: Option<&str>) -> Vec<Suggestion> {
+        self.tables()
+            .into_iter()
+            .filter(|suggestion| match suggestion.kind {
+                SuggestionKind::Table => true,
+                SuggestionKind::View => views,
+                _ => false,
+            })
+            .filter(|suggestion| {
+                namespace.is_none_or(|namespace| suggestion.detail.eq_ignore_ascii_case(namespace))
+            })
+            .map(|suggestion| match namespace {
+                // `ON archive.|` already says where: write the bare name.
+                Some(_) => Suggestion {
+                    insert: self.identifier(&suggestion.label),
+                    ..suggestion
+                },
+                None => suggestion,
+            })
+            .collect()
+    }
+
     /// The CTEs the cursor can name: inside a CTE's body, only those defined
     /// before it (and itself, in `WITH RECURSIVE`).
     fn visible_ctes(&self) -> impl Iterator<Item = &crate::scope::Cte> {
