@@ -17,7 +17,7 @@ use gpui_kit::*;
 use sqlview_driver::{
     ConnectionConfig, Dialect, DriverError, ExecutionError, ExecutionEvent, Schema, StatementKind,
 };
-use sqlview_sql::{dangers, statement_at};
+use sqlview_sql::{TokenKind, dangers, statement_at, tokenize};
 
 use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery, ShowHistory};
 use crate::assets::icon;
@@ -565,7 +565,7 @@ impl DatabaseView {
 
     /// Records SQL the user ran (not SQL we wrote, like opening a table).
     fn record_in_history(&self, run: &Run, outcome: &RunOutcome, cx: &mut Context<Self>) {
-        if run.editor_start.is_none() {
+        if run.editor_start.is_none() || sets_a_password(&run.sql, self.dialect) {
             return;
         }
         let mut recorded = sqlview_store::history::Run::now(run.sql.trim(), run.started.elapsed());
@@ -633,6 +633,14 @@ impl DatabaseView {
             cx.notify();
         });
     }
+}
+
+/// Whether `sql` sets a password (`ALTER ROLE … PASSWORD '…'`): such SQL is
+/// never written to the history, where it would sit in plain text.
+fn sets_a_password(sql: &str, dialect: Dialect) -> bool {
+    tokenize(sql, dialect).iter().any(|token| {
+        token.kind == TokenKind::Word && sql[token.range.clone()].eq_ignore_ascii_case("PASSWORD")
+    })
 }
 
 fn describe_connection(config: &ConnectionConfig) -> String {
@@ -1181,4 +1189,27 @@ fn describe_success(run: &Run, rows: usize) -> String {
         parts.push("stopped at the result size limit".to_string());
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that brings in GPUI's own `test` attribute.
+    use super::{Dialect, sets_a_password};
+
+    #[test]
+    fn knows_sql_that_sets_a_password() {
+        assert!(sets_a_password(
+            "ALTER ROLE app PASSWORD 'secret'",
+            Dialect::Postgres
+        ));
+        assert!(sets_a_password(
+            "create user app with password 'x'",
+            Dialect::Postgres
+        ));
+        assert!(!sets_a_password(
+            "SELECT password_hash FROM users",
+            Dialect::Postgres
+        ));
+        assert!(!sets_a_password("SELECT 'password'", Dialect::Postgres));
+    }
 }

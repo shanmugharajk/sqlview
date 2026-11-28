@@ -476,6 +476,9 @@ impl MainWindow {
     }
 
     pub fn open_sqlite(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // The full path, so a restored tab and its history find the file
+        // whatever folder sqlview starts in next time.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
         let config = ConnectionConfig::Sqlite(SqliteConfig {
             path,
             read_only: false,
