@@ -12,28 +12,29 @@ pub mod results_table;
 pub mod session_worker;
 pub mod sidebar;
 pub mod sql_highlighter;
-pub mod startup_trace;
 pub mod theme;
+pub mod trace;
 pub mod welcome;
 
 use gpui_kit::App;
 
 /// Starts sqlview and runs until the user quits.
 ///
-/// `sqlview path/to/file.db` opens that SQLite file straight away.
+/// `sqlview path/to/file.db` opens that SQLite file straight away, and
+/// `sqlview postgres://…` connects to that server.
 pub fn run() {
-    startup_trace::start();
-    let file_to_open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    trace::start();
+    let to_open = std::env::args().nth(1);
     let app = gpui_kit::application();
-    startup_trace::mark("platform ready");
+    trace::mark("platform ready");
 
     app.run(|cx| {
-        startup_trace::mark("app launched");
+        trace::mark("app launched");
         init(cx);
         theme::follow_system_appearance(cx);
-        startup_trace::mark("components ready");
+        trace::mark("components ready");
 
-        main_window::open(file_to_open, cx);
+        main_window::open(to_open, cx);
         cx.activate(true);
     });
 }

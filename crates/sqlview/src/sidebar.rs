@@ -75,7 +75,10 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.schema.is_some() {
+            crate::trace::tables_rendered(window);
+        }
         let theme = cx.theme();
         div()
             .size_full()

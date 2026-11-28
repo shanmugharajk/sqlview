@@ -11,7 +11,7 @@ use crate::actions::{ConnectToPostgres, OpenSqliteFile};
 use crate::database_view::DatabaseView;
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::welcome::Welcome;
-use crate::{keychain, startup_trace, theme};
+use crate::{keychain, theme, trace};
 
 /// Where the macOS traffic lights sit, matching our title bar height.
 const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
@@ -37,6 +37,7 @@ impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        warm_fonts_after_first_frame(window);
         Self {
             screen: Screen::Welcome(cx.new(|_| Welcome)),
             focus_handle,
@@ -84,6 +85,36 @@ impl MainWindow {
             read_only: false,
         });
         self.open_database(config, None, window, cx);
+    }
+
+    /// Opens a Postgres URL, or else treats `target` as a SQLite file path.
+    fn open_target(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if target.starts_with("postgres://") || target.starts_with("postgresql://") {
+            match sqlview_postgres::parse_url(target) {
+                Ok((config, password)) => {
+                    self.open_database(ConnectionConfig::Postgres(config), password, window, cx);
+                }
+                Err(error) => eprintln!("{error}"),
+            }
+        } else {
+            self.open_sqlite(PathBuf::from(target), window, cx);
+        }
+    }
+
+    /// Opens `target` once the window has settled, for the connect trace.
+    fn open_target_after_settling(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(trace::SETTLE_BEFORE_CONNECTING)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.open_target(&target, window, cx));
+        })
+        .detach();
     }
 
     /// ⌘N: shows the form for a new Postgres connection.
@@ -146,8 +177,9 @@ impl MainWindow {
     }
 }
 
-/// Opens the main window, showing `file_to_open` if given, or the welcome screen.
-pub fn open(file_to_open: Option<PathBuf>, cx: &mut App) {
+/// Opens the main window. `to_open`, a SQLite file path or a Postgres URL, is
+/// opened straight away; otherwise the welcome screen shows.
+pub fn open(to_open: Option<String>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -165,11 +197,15 @@ pub fn open(file_to_open: Option<PathBuf>, cx: &mut App) {
 
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         theme::observe_appearance_changes(window);
-        startup_trace::quit_after_first_frame(window);
+        trace::quit_after_first_frame(window);
         cx.new(|cx| {
             let mut main = MainWindow::new(window, cx);
-            if let Some(path) = file_to_open {
-                main.open_sqlite(path, window, cx);
+            if let Some(target) = to_open {
+                if trace::is_tracing_connect() {
+                    main.open_target_after_settling(target, window, cx);
+                } else {
+                    main.open_target(&target, window, cx);
+                }
             }
             main
         })
@@ -179,7 +215,23 @@ pub fn open(file_to_open: Option<PathBuf>, cx: &mut App) {
         cx.quit();
         return;
     }
-    startup_trace::mark("window open");
+    trace::mark("window open");
+}
+
+/// Loads the fonts the database screen uses, but the welcome screen doesn't,
+/// right after the first frame. Loading a font costs a few milliseconds, so
+/// doing it now keeps that cost off the moment a database opens.
+fn warm_fonts_after_first_frame(window: &Window) {
+    window.on_next_frame(|window, cx| {
+        let theme = cx.theme();
+        let fonts = [
+            font(theme.mono_font_family.clone()),
+            font(theme.font_family.clone()).bold(),
+        ];
+        for font in fonts {
+            window.text_system().resolve_font(&font);
+        }
+    });
 }
 
 impl Render for MainWindow {
