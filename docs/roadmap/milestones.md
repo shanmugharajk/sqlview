@@ -79,7 +79,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 
 - ✅ `sqlview-store`: tab manifest, per-tab files, the history database, one copy of sqlview at a time
 - ✅ Untitled-N tabs, VS Code style (⌘T, ⌘W, ⌃Tab); hot exit restores text, cursor and connection, and a restored tab connects only once it's shown
-- Query history per connection
+- ✅ Query history per connection: ⌘Y lists each query once, latest first, with how it went; filter it, click to put it back in the editor
 - ✅ Format on ⇧⌥F, dialect-aware
 - ✅ A transaction indicator when the tab's session has a transaction open
 - ✅ Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run: Run, or ⌘↩ again
