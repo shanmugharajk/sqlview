@@ -11,7 +11,7 @@ The skeleton everything else hangs on.
 - ✅ Brand: app icon and palette
 - ✅ Startup floor measured ([experiment](../experiments/how-fast-can-a-mac-window-open.md))
 - ✅ Architecture proposed
-- ⬜ Research written up in `docs/discovery/`
+- ✅ Research written up in `docs/discovery/`, decisions in `docs/discussions/foundation-decisions.md`
 - ⬜ Workspace crates in place, with `sqlview-driver` defining the traits
 - ⬜ App shell: one window, light and dark themes that follow the system, fonts named explicitly
 - ⬜ Welcome screen: open a SQLite file, connect to Postgres, recent connections and workspaces, a drag-and-drop hint
