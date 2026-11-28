@@ -263,6 +263,52 @@ fn schema_has_namespaces_views_and_composite_foreign_keys() {
 }
 
 #[test]
+fn schema_knows_allowed_values_and_functions() {
+    let Some(mut session) = connect() else { return };
+    query(
+        &mut session,
+        "CREATE TEMP TABLE tickets (id int, state text CHECK (state IN ('open', 'closed')))",
+    );
+    let schema = session.load_schema().unwrap();
+    let column = |relation: &str, name: &str| {
+        schema
+            .relations()
+            .find(|(_, candidate)| candidate.name == relation)
+            .and_then(|(_, relation)| relation.columns.iter().find(|c| c.name == name))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        column("orders", "status").values,
+        ["pending", "paid", "shipped", "refunded"],
+        "an enum's values, in order"
+    );
+    assert_eq!(
+        column("tickets", "state").values,
+        ["open", "closed"],
+        "from a CHECK"
+    );
+    assert!(column("orders", "customer_id").values.is_empty());
+
+    let sales = schema
+        .namespaces
+        .iter()
+        .find(|n| n.name == "sales")
+        .unwrap();
+    let overloads: Vec<&str> = sales
+        .functions
+        .iter()
+        .filter(|function| function.name == "order_total")
+        .map(|function| function.arguments.as_str())
+        .collect();
+    assert_eq!(overloads.len(), 2, "{overloads:?}");
+    assert!(
+        !sales.functions.iter().any(|f| f.name == "touch_updated_at"),
+        "trigger functions can't be called in a query"
+    );
+}
+
+#[test]
 fn a_wrong_password_says_so() {
     let error = match sqlview_postgres::open(&dev_server(), Some("wrong")) {
         Err(error) => error,

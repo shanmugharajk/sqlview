@@ -64,6 +64,7 @@ fn big_schema() -> Schema {
                     name: format!("column_{c}"),
                     type_name: "integer".into(),
                     nullable: true,
+                    values: Vec::new(),
                 })
                 .collect(),
             primary_key: vec!["column_0".into()],
@@ -85,6 +86,7 @@ fn big_schema() -> Schema {
         .collect();
     Schema {
         namespaces: vec![Namespace {
+            functions: Vec::new(),
             name: "public".into(),
             relations,
         }],

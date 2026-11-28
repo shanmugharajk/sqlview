@@ -17,6 +17,7 @@ fn relation(
                 name: column.to_string(),
                 type_name: "integer".into(),
                 nullable: true,
+                values: Vec::new(),
             })
             .collect(),
         primary_key: primary_key
@@ -42,6 +43,7 @@ fn shop() -> Schema {
     Schema {
         namespaces: vec![
             Namespace {
+                functions: Vec::new(),
                 name: "public".into(),
                 relations: vec![relation(
                     "customers",
@@ -51,6 +53,7 @@ fn shop() -> Schema {
                 )],
             },
             Namespace {
+                functions: Vec::new(),
                 name: "sales".into(),
                 relations: vec![
                     relation(

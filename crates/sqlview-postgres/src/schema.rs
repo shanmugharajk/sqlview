@@ -1,16 +1,19 @@
 //! Reading a Postgres database's structure from its catalog.
 //!
-//! Three queries cover everything: relations with their columns, primary
-//! keys, and foreign keys. They go to the server as one batch through the
-//! simple query protocol, so loading the schema costs a single round trip.
+//! Five queries cover everything: relations with their columns (and an enum
+//! column's values), primary keys, foreign keys, check constraints, and
+//! functions. They go to the server as one batch through the simple query
+//! protocol, so loading the schema costs a single round trip.
 //! System schemas and objects owned by extensions are left out; the session's
 //! own temporary schema is kept.
 
 use std::collections::BTreeMap;
 
 use sqlview_driver::{
-    ColumnInfo, DriverError, ForeignKey, Namespace, Relation, RelationKind, Schema,
+    ColumnInfo, Dialect, DriverError, ForeignKey, Function, Namespace, Relation, RelationKind,
+    Schema,
 };
+use sqlview_sql::checks::fill_allowed_values;
 use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow};
 
 /// Schemas shown: everything but the system's own, plus this session's temp schema.
@@ -30,7 +33,9 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
     let relations_query = format!(
         "SELECT n.nspname, c.relname, c.relkind::text,
                 CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END,
-                a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull
+                a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
+                (SELECT string_agg(e.enumlabel, E'\\x1f' ORDER BY e.enumsortorder)
+                 FROM pg_enum e WHERE e.enumtypid = a.atttypid)
          FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
          LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -61,14 +66,55 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
          ORDER BY k.oid, key.position"
     );
 
-    let batch = format!("{relations_query};\n{keys_query};\n{foreign_keys_query}");
+    let checks_query = format!(
+        "SELECT n.nspname, c.relname, pg_get_constraintdef(k.oid)
+         FROM pg_constraint k
+         JOIN pg_class c ON c.oid = k.conrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE k.contype = 'c' AND {VISIBLE_NAMESPACE}"
+    );
+    // Functions you'd call in a query: not procedures, not trigger functions,
+    // not those an extension brought.
+    let functions_query = format!(
+        "SELECT n.nspname, p.proname,
+                pg_get_function_identity_arguments(p.oid), pg_get_function_result(p.oid)
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE p.prokind IN ('f', 'a', 'w') AND p.prorettype <> 'trigger'::regtype
+           AND {VISIBLE_NAMESPACE}
+           AND NOT EXISTS (
+               SELECT 1 FROM pg_depend d
+               WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+           )
+         ORDER BY n.nspname, p.proname"
+    );
+
+    let batch = [
+        relations_query,
+        keys_query,
+        foreign_keys_query,
+        checks_query,
+        functions_query,
+    ]
+    .join(";\n");
     let messages = client
         .simple_query(&batch)
         .await
         .map_err(|error| DriverError::new(format!("Couldn't read the schema: {error}")))?;
     let mut results = rows_per_statement(messages).into_iter();
-    let (Some(relation_rows), Some(key_rows), Some(foreign_key_rows)) =
-        (results.next(), results.next(), results.next())
+    let (
+        Some(relation_rows),
+        Some(key_rows),
+        Some(foreign_key_rows),
+        Some(check_rows),
+        Some(function_rows),
+    ) = (
+        results.next(),
+        results.next(),
+        results.next(),
+        results.next(),
+        results.next(),
+    )
     else {
         return Err(DriverError::new(
             "The server answered the schema queries unexpectedly.",
@@ -102,6 +148,10 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
                 name: column.to_string(),
                 type_name: text(row, 5),
                 nullable: row.get(6) == Some("t"),
+                values: row
+                    .get(7)
+                    .map(|values| values.split('\u{1f}').map(str::to_string).collect())
+                    .unwrap_or_default(),
             });
         }
     }
@@ -132,10 +182,30 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
         key.referenced_columns.push(text(row, 6));
     }
 
+    for row in &check_rows {
+        if let Some(relation) = relation_mut(&mut namespaces, row.get(0), row.get(1)) {
+            fill_allowed_values(&mut relation.columns, &text(row, 2), Dialect::Postgres);
+        }
+    }
+
+    let mut functions: BTreeMap<String, Vec<Function>> = BTreeMap::new();
+    for row in &function_rows {
+        functions.entry(text(row, 0)).or_default().push(Function {
+            name: text(row, 1),
+            arguments: text(row, 2),
+            result: text(row, 3),
+        });
+    }
+    // A schema can hold only functions.
+    for namespace in functions.keys() {
+        namespaces.entry(namespace.clone()).or_default();
+    }
+
     Ok(Schema {
         namespaces: namespaces
             .into_iter()
             .map(|(name, relations)| Namespace {
+                functions: functions.remove(&name).unwrap_or_default(),
                 name,
                 relations: relations.into_values().collect(),
             })

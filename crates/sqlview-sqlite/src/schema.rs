@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, params};
 use sqlview_driver::{ColumnInfo, Dialect, ForeignKey, Namespace, Relation, RelationKind, Schema};
+use sqlview_sql::checks::fill_allowed_values;
 
 /// Loads every table and view in every attached database (`main`, `temp`, and
 /// any `ATTACH`ed ones). Empty databases, usually `temp`, are left out.
@@ -11,6 +12,7 @@ pub fn load(connection: &Connection) -> rusqlite::Result<Schema> {
         let relations = load_relations(connection, &database)?;
         if !relations.is_empty() || database == "main" {
             namespaces.push(Namespace {
+                functions: Vec::new(),
                 name: database,
                 relations,
             });
@@ -41,8 +43,11 @@ fn load_relations(connection: &Connection, database: &str) -> rusqlite::Result<V
         .into_iter()
         .map(|(kind, name, definition)| {
             // A view over a dropped table can't list its columns; show it without them.
-            let (columns, primary_key) =
+            let (mut columns, primary_key) =
                 load_columns(connection, database, &name).unwrap_or_default();
+            if let Some(sql) = &definition {
+                fill_allowed_values(&mut columns, sql, Dialect::Sqlite);
+            }
             Ok(Relation {
                 kind: if kind == "view" {
                     RelationKind::View
@@ -82,6 +87,7 @@ fn load_columns(
             name,
             type_name: row.get(1)?,
             nullable: row.get::<_, i64>(2)? == 0,
+            values: Vec::new(),
         });
     }
     key_columns.sort();

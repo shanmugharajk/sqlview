@@ -13,6 +13,18 @@ pub struct Schema {
 pub struct Namespace {
     pub name: String,
     pub relations: Vec<Relation>,
+    /// Functions you can call in SQL, overloads included.
+    pub functions: Vec<Function>,
+}
+
+/// A function defined in the database (not one built in).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    pub name: String,
+    /// The arguments as SQL would declare them: `order_id bigint, with_tax boolean`.
+    pub arguments: String,
+    /// What it returns: `numeric`, `SETOF orders`, `TABLE(id integer)`.
+    pub result: String,
 }
 
 /// A table or view: anything you can select from.
@@ -40,6 +52,9 @@ pub struct ColumnInfo {
     pub name: String,
     pub type_name: String,
     pub nullable: bool,
+    /// The only values the column can hold, when its type is an enum or a
+    /// `CHECK (column IN (…))` lists them. Empty otherwise.
+    pub values: Vec<String>,
 }
 
 /// Columns of one relation that reference columns of another.

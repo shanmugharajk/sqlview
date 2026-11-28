@@ -216,6 +216,7 @@ fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
             name: column_name,
             type_name,
             nullable: true,
+            values: Vec::new(),
         });
     }
     match schema
@@ -225,6 +226,7 @@ fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
     {
         Some(existing) => existing.relations.push(relation),
         None => schema.namespaces.push(Namespace {
+            functions: Vec::new(),
             name: namespace.to_string(),
             relations: vec![relation],
         }),

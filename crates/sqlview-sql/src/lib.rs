@@ -4,6 +4,7 @@
 //! holds most of the time. Nothing panics on malformed input; an unterminated
 //! string simply runs to the end of the text.
 
+pub mod checks;
 mod classify;
 pub mod complete;
 mod dialect;

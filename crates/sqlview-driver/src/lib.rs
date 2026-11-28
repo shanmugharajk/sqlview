@@ -14,5 +14,7 @@ pub use error::{DriverError, ExecutionError};
 pub use execution::{Column, ExecutionEvent, Flow, StatementSummary, TypeKind};
 pub use rows::{Cell, RowBatch, RowBuilder};
 pub use session::{CancelHandle, Session};
-pub use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
+pub use sqlview_sql::schema::{
+    ColumnInfo, ForeignKey, Function, Namespace, Relation, RelationKind, Schema,
+};
 pub use sqlview_sql::{Dialect, StatementKind};

@@ -323,3 +323,19 @@ fn stopping_after_a_statement_ends_the_script() {
         "the second statement never ran"
     );
 }
+
+#[test]
+fn schema_knows_the_values_a_check_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = open(&database(dir.path()));
+    run(
+        &mut session,
+        "CREATE TABLE tickets (id INTEGER PRIMARY KEY, state TEXT CHECK (state IN ('open', 'closed')))",
+    )
+    .1
+    .unwrap();
+    let schema = session.load_schema().unwrap();
+    let tickets = schema.relation("main", "tickets").unwrap();
+    assert_eq!(tickets.columns[1].values, ["open", "closed"]);
+    assert!(tickets.columns[0].values.is_empty());
+}
