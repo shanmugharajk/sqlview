@@ -715,6 +715,10 @@ impl DatabaseView {
                     .label(format!("Result {} · {}", index + 1, count_of(rows, "row")))
                     .xsmall()
                     .ghost()
+                    // Only the result shown reads at full strength.
+                    .when(index != active, |button| {
+                        button.text_color(cx.theme().muted_foreground)
+                    })
                     .selected(index == active)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_results(cx, |table| table.show(index));
@@ -735,8 +739,8 @@ impl DatabaseView {
                         .unwrap_or_default(),
                 theme.muted_foreground,
             ),
-            RunState::Finished(run, RunOutcome::Succeeded { elapsed }) => (
-                describe_success(run, rows, *elapsed),
+            RunState::Finished(run, RunOutcome::Succeeded { .. }) => (
+                describe_success(run, rows),
                 theme.muted_foreground,
             ),
             RunState::Finished(_, RunOutcome::Cancelled) => {
@@ -762,11 +766,41 @@ impl DatabaseView {
             .bg(theme.status_bar)
             .text_xs()
             .text_color(color)
-            .child(div().truncate().child(text))
+            .child(div().flex_1().truncate().child(text))
+            .children(self.render_timings(cx))
+    }
+
+    /// How fast the run was, on the right: the numbers readable, their labels quiet.
+    fn render_timings(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let RunState::Finished(run, RunOutcome::Succeeded { elapsed }) = &self.run else {
+            return None;
+        };
+        let theme = cx.theme();
+        let timing = |label: &'static str, duration: Duration| {
+            div()
+                .flex()
+                .gap(px(4.))
+                .child(div().text_color(theme.muted_foreground).child(label))
+                .child(
+                    div()
+                        .text_color(theme.foreground)
+                        .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                        .child(format_duration(duration)),
+                )
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(14.))
+                .children(run.first_rows_after.map(|after| timing("first rows", after)))
+                .child(timing("done", *elapsed)),
+        )
     }
 }
 
-fn describe_success(run: &Run, rows: usize, elapsed: Duration) -> String {
+/// What a finished run produced: "60 rows · 2 statements".
+fn describe_success(run: &Run, rows: usize) -> String {
     let mut parts = vec![count_of(rows, "row")];
     if run.rows_affected > 0 {
         parts.push(format!(
@@ -777,10 +811,6 @@ fn describe_success(run: &Run, rows: usize, elapsed: Duration) -> String {
     if run.statements_done > 1 {
         parts.push(count_of(run.statements_done, "statement"));
     }
-    if let Some(after) = run.first_rows_after {
-        parts.push(format!("first rows in {}", format_duration(after)));
-    }
-    parts.push(format!("done in {}", format_duration(elapsed)));
     if run.cut_off {
         parts.push("stopped at the result size limit".to_string());
     }
