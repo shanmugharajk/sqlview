@@ -11,6 +11,8 @@
 //! first: customers c ON c.id = o.customer_id
 //! ```
 //!
+//! A view can carry its definition: `view ns.name: columns := SELECT …`.
+//!
 //! `|` marks the cursor and `\n` a line break. A case holds one or more checks:
 //!
 //! - `first: X`   the top suggestion is X
@@ -152,7 +154,24 @@ impl Corpus {
             } else if let Some(table) = line.strip_prefix("table ") {
                 add_relation(&mut corpus.schema, table, RelationKind::Table);
             } else if let Some(view) = line.strip_prefix("view ") {
-                add_relation(&mut corpus.schema, view, RelationKind::View);
+                // `view ns.name: columns := SELECT …` gives it a definition.
+                let (spec, definition) = match view.split_once(" := ") {
+                    Some((spec, definition)) => (spec, Some(definition.to_string())),
+                    None => (view, None),
+                };
+                add_relation(&mut corpus.schema, spec, RelationKind::View);
+                if let Some(namespace) = corpus
+                    .schema
+                    .namespaces
+                    .iter_mut()
+                    .find(|namespace| spec.trim().starts_with(&format!("{}.", namespace.name)))
+                {
+                    namespace
+                        .relations
+                        .last_mut()
+                        .expect("just added")
+                        .definition = definition;
+                }
             } else if let Some(title) = line.strip_prefix("== ") {
                 corpus.sections.push(Section {
                     title: title.to_string(),

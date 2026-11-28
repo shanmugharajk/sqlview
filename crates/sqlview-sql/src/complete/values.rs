@@ -37,12 +37,7 @@ pub(super) fn inside_string(
     let statement_text = &text[statement.clone()];
     let string_start = string.range.start - statement.start;
     let scope = analyze(statement_text, string_start, dialect);
-    let completer = Completer {
-        schema,
-        dialect,
-        scope: &scope,
-        statement: statement_text,
-    };
+    let completer = Completer::new(schema, dialect, &scope, statement_text);
     let column = compared_column(statement_text, string_start, dialect)?;
     let (values, type_name) = completer.allowed_values(&column)?;
 

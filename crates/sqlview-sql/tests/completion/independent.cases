@@ -17,7 +17,7 @@ table billing.invoices: id int pk, client_id int -> billing.clients(id), project
 table billing.invoice_lines: id int pk, invoice_id int -> billing.invoices(id), task_id int -> public.tasks(id), description text, hours numeric, rate numeric
 table billing.payments: id int pk, invoice_id int -> billing.invoices(id), amount numeric, method text, received_at timestamptz
 table audit.events: id bigint pk, actor_id int -> public.employees(id), action text, payload jsonb, at timestamptz
-view public.active_projects: id int, code text, title text, owner_id int
+view public.active_projects: id int, code text, title text, owner_id int := SELECT id, code, title, owner_id FROM projects WHERE started_on IS NOT NULL
 view billing.overdue_invoices: id int, client_id int, number text, amount numeric, days_late int
 
 == Statement starts
@@ -210,7 +210,6 @@ not: employees e ON e.id = t.assignee_id
 SELECT * FROM active_projects ap JOIN |
 has: employees
 first: employees e ON e.id = ap.owner_id
-gap: open, from the independent review
 SELECT * FROM projects p CROSS JOIN |
 has: employees
 not: employees e ON e.id = p.owner_id
@@ -268,7 +267,6 @@ first: employeeId
 # The derived table's column comes from tasks.assignee_id, which references employees.
 SELECT * FROM employees e JOIN (SELECT assignee_id, count(*) AS open_tasks FROM tasks GROUP BY assignee_id) j ON |
 first: j.assignee_id = e.id
-gap: open, from the independent review
 
 == Alias members
 SELECT e.| FROM employees e

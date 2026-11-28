@@ -18,7 +18,7 @@ mod words;
 
 use std::ops::Range;
 
-use crate::schema::Schema;
+use crate::schema::{Relation, Schema};
 use crate::scope::{Context, Scope, analyze};
 use crate::{Dialect, statement_at};
 use next::Next;
@@ -113,12 +113,7 @@ fn open_quote_ends(text: &str, tokens: &[crate::Token], cursor: usize) -> Option
 fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
     let statement = statement_around(text, cursor, dialect);
     let scope = analyze(&text[statement.clone()], cursor - statement.start, dialect);
-    let completer = Completer {
-        schema,
-        dialect,
-        scope: &scope,
-        statement: &text[statement.clone()],
-    };
+    let completer = Completer::new(schema, dialect, &scope, &text[statement.clone()]);
     let mut suggestions = completer.candidates();
     // Typing a quoted name (`"or|`): a name, never a keyword or function.
     if text[statement.start + scope.prefix_start..].starts_with('"') {
@@ -202,6 +197,24 @@ struct Completer<'a> {
     scope: &'a Scope,
     /// The statement's text, to see what's already written.
     statement: &'a str,
+    /// The subqueries and CTEs in `FROM`, seen as tables: their columns, and
+    /// the foreign keys those columns carry from the tables they come from.
+    /// Keyed by where the source is named.
+    derived: Vec<(usize, Relation)>,
+}
+
+impl<'a> Completer<'a> {
+    fn new(schema: &'a Schema, dialect: Dialect, scope: &'a Scope, statement: &'a str) -> Self {
+        let mut completer = Completer {
+            schema,
+            dialect,
+            scope,
+            statement,
+            derived: Vec::new(),
+        };
+        completer.derived = completer.derived_relations();
+        completer
+    }
 }
 
 /// A column a source provides: its name and type.

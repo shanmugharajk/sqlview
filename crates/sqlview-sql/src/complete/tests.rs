@@ -185,18 +185,8 @@ fn aliases_are_never_keywords() {
 fn names_are_quoted_only_when_sql_needs_it() {
     let schema = Schema::default();
     let scope = analyze("", 0, Dialect::Postgres);
-    let postgres = Completer {
-        schema: &schema,
-        dialect: Dialect::Postgres,
-        scope: &scope,
-        statement: "",
-    };
-    let sqlite = Completer {
-        schema: &schema,
-        dialect: Dialect::Sqlite,
-        scope: &scope,
-        statement: "",
-    };
+    let postgres = Completer::new(&schema, Dialect::Postgres, &scope, "");
+    let sqlite = Completer::new(&schema, Dialect::Sqlite, &scope, "");
     assert_eq!(postgres.identifier("type"), "type", "not reserved");
     assert_eq!(postgres.identifier("order"), "\"order\"");
     assert_eq!(
