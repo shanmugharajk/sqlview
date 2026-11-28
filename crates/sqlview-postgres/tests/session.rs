@@ -1,0 +1,275 @@
+//! Tests against a real Postgres. Start one with:
+//!
+//! ```sh
+//! docker compose -f dev/compose.yaml up -d
+//! ```
+//!
+//! Without a server on localhost:54329 the tests print a note and pass, so
+//! `cargo test` still works anywhere.
+
+use std::thread;
+use std::time::Duration;
+
+use sqlview_driver::{
+    Cell, Column, ExecutionError, ExecutionEvent, Flow, PostgresConfig, RelationKind, RowBatch,
+    Session, SslMode, TypeKind,
+};
+use sqlview_postgres::PostgresSession;
+
+fn dev_server() -> PostgresConfig {
+    PostgresConfig {
+        host: "localhost".into(),
+        port: 54329,
+        ssl_mode: SslMode::Disable,
+        connect_timeout_seconds: 2,
+        ..PostgresConfig::new("sqlview", "shop")
+    }
+}
+
+/// A session on the dev server, or `None` (with a note) when it isn't running.
+fn connect() -> Option<PostgresSession> {
+    match sqlview_postgres::open(&dev_server(), Some("sqlview")) {
+        Ok(session) => Some(session),
+        Err(error) => {
+            eprintln!("skipping: no dev Postgres ({error})");
+            None
+        }
+    }
+}
+
+/// Runs `sql` and returns the columns and rows of its last result.
+fn query(session: &mut PostgresSession, sql: &str) -> (Vec<Column>, Vec<RowBatch>) {
+    let mut columns = Vec::new();
+    let mut batches = Vec::new();
+    session
+        .execute(sql, &mut |event| {
+            match event {
+                ExecutionEvent::ResultStarted {
+                    columns: started, ..
+                } => {
+                    columns = started;
+                    batches.clear();
+                }
+                ExecutionEvent::Rows(batch) => batches.push(batch),
+                _ => {}
+            }
+            Flow::Continue
+        })
+        .expect("query runs");
+    (columns, batches)
+}
+
+#[test]
+fn every_built_in_type_comes_through_as_postgres_prints_it() {
+    let Some(mut session) = connect() else { return };
+    let (columns, batches) = query(&mut session, "SELECT * FROM public.every_type ORDER BY id");
+    let row = &batches[0];
+
+    let cell = |name: &str| {
+        let index = columns
+            .iter()
+            .position(|column| column.name == name)
+            .unwrap();
+        row.cell(0, index)
+    };
+    // The type spike's findings, kept as a test. Print them with --nocapture.
+    for (index, column) in columns.iter().enumerate() {
+        println!(
+            "{:<14} {:<12} {:?}",
+            column.name,
+            column.type_name,
+            row.cell(0, index)
+        );
+    }
+
+    assert_eq!(cell("a_bigint"), Cell::Int(i64::MAX));
+    assert_eq!(cell("a_bool"), Cell::Bool(true));
+    assert_eq!(
+        cell("a_numeric"),
+        Cell::Decimal("12345678901234567890.123456789")
+    );
+    assert_eq!(cell("a_double"), Cell::Float(0.1));
+    assert_eq!(cell("a_money"), Cell::Decimal("$1,234.56"));
+    assert_eq!(cell("a_text"), Cell::Text("héllo, wörld"));
+    assert_eq!(cell("a_bytea"), Cell::Bytes(&[0xde, 0xad, 0xbe, 0xef]));
+    assert_eq!(
+        cell("a_interval"),
+        Cell::Other("1 year 2 mons 3 days 04:05:06")
+    );
+    assert_eq!(cell("a_int_range"), Cell::Other("[1,10)"));
+    assert_eq!(cell("an_int_array"), Cell::Other("{1,2,3}"));
+    assert_eq!(cell("an_enum"), Cell::Other("paid"));
+
+    let kind = |name: &str| {
+        columns
+            .iter()
+            .find(|column| column.name == name)
+            .unwrap()
+            .kind
+    };
+    assert_eq!(kind("a_numeric"), TypeKind::Numeric);
+    assert_eq!(kind("a_timestamptz"), TypeKind::Temporal);
+    assert_eq!(kind("a_jsonb"), TypeKind::Json);
+    assert_eq!(kind("a_text_array"), TypeKind::Array);
+
+    // The second row is all NULLs, except its id.
+    assert!((1..columns.len()).all(|index| row.cell(1, index) == Cell::Null));
+}
+
+#[test]
+fn scripts_with_dollar_quoted_bodies_run_statement_by_statement() {
+    let Some(mut session) = connect() else { return };
+    let script = "CREATE TEMP TABLE t (n int);
+                  DO $$ BEGIN INSERT INTO t VALUES (1); RAISE NOTICE 'inserted'; END $$;
+                  INSERT INTO t VALUES (2), (3);
+                  SELECT count(*) FROM t;";
+    let mut notices = Vec::new();
+    let mut rows_affected = Vec::new();
+    session
+        .execute(script, &mut |event| {
+            match event {
+                ExecutionEvent::Notice(notice) => notices.push(notice),
+                ExecutionEvent::StatementDone { summary, .. } => {
+                    rows_affected.push(summary.rows_affected)
+                }
+                _ => {}
+            }
+            Flow::Continue
+        })
+        .unwrap();
+    assert_eq!(rows_affected, [None, None, Some(2), None]);
+    assert_eq!(notices, ["NOTICE: inserted"]);
+}
+
+#[test]
+fn errors_point_into_the_whole_script() {
+    let Some(mut session) = connect() else { return };
+    let script = "SELECT 1;\nSELECT nme FROM public.customers;";
+    let outcome = session.execute(script, &mut |_| Flow::Continue);
+    let Err(ExecutionError::Statement { message, position }) = outcome else {
+        panic!("expected a statement error, got {outcome:?}");
+    };
+    assert!(message.contains("nme"), "{message}");
+    assert_eq!(position, script.find("nme"));
+}
+
+#[test]
+fn transactions_are_followed() {
+    let Some(mut session) = connect() else { return };
+    session.execute("BEGIN", &mut |_| Flow::Continue).unwrap();
+    assert!(session.in_transaction());
+    session
+        .execute("ROLLBACK", &mut |_| Flow::Continue)
+        .unwrap();
+    assert!(!session.in_transaction());
+}
+
+#[test]
+fn stopping_early_cancels_on_the_server() {
+    let Some(mut session) = connect() else { return };
+    let mut batches = 0;
+    let mut stopped_early = false;
+    session
+        .execute(
+            "SELECT g FROM generate_series(1, 5000000) g",
+            &mut |event| match event {
+                ExecutionEvent::Rows(_) => {
+                    batches += 1;
+                    Flow::Stop
+                }
+                ExecutionEvent::StatementDone { summary, .. } => {
+                    stopped_early = summary.stopped_early;
+                    Flow::Continue
+                }
+                _ => Flow::Continue,
+            },
+        )
+        .unwrap();
+    assert_eq!(batches, 1);
+    assert!(stopped_early);
+    query(&mut session, "SELECT 1"); // The session is still usable.
+}
+
+#[test]
+fn cancel_interrupts_a_running_query() {
+    let Some(mut session) = connect() else { return };
+    let cancel = session.cancel_handle();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        cancel.cancel();
+    });
+    let outcome = session.execute("SELECT pg_sleep(10)", &mut |_| Flow::Continue);
+    canceller.join().unwrap();
+    assert_eq!(outcome, Err(ExecutionError::Cancelled));
+}
+
+#[test]
+fn read_only_sessions_refuse_writes() {
+    let config = PostgresConfig {
+        read_only: true,
+        ..dev_server()
+    };
+    let Ok(mut session) = sqlview_postgres::open(&config, Some("sqlview")) else {
+        return;
+    };
+    let outcome = session.execute("DELETE FROM public.products", &mut |_| Flow::Continue);
+    let Err(ExecutionError::Statement { message, .. }) = outcome else {
+        panic!("expected the write to fail, got {outcome:?}");
+    };
+    assert!(message.contains("read-only"), "{message}");
+}
+
+#[test]
+fn schema_has_namespaces_views_and_composite_foreign_keys() {
+    let Some(mut session) = connect() else { return };
+    let schema = session.load_schema().unwrap();
+    let namespace = |name: &str| schema.namespaces.iter().find(|n| n.name == name).unwrap();
+    let relation = |namespace_name: &str, name: &str| {
+        namespace(namespace_name)
+            .relations
+            .iter()
+            .find(|relation| relation.name == name)
+            .unwrap()
+            .clone()
+    };
+
+    assert_eq!(relation("sales", "open_orders").kind, RelationKind::View);
+    assert!(
+        relation("sales", "open_orders")
+            .definition
+            .unwrap()
+            .contains("JOIN")
+    );
+    assert_eq!(
+        relation("sales", "revenue_by_country").kind,
+        RelationKind::MaterializedView
+    );
+
+    let lines = relation("sales", "order_lines");
+    assert_eq!(lines.primary_key, ["order_id", "line_no"]);
+    assert_eq!(lines.columns[4].type_name, "numeric(10,2)");
+
+    let notes = relation("sales", "line_notes");
+    assert_eq!(notes.foreign_keys.len(), 1);
+    assert_eq!(notes.foreign_keys[0].columns, ["order_id", "line_no"]);
+    assert_eq!(
+        notes.foreign_keys[0].referenced_columns,
+        ["order_id", "line_no"]
+    );
+
+    let orders = relation("sales", "orders");
+    assert_eq!(orders.foreign_keys[0].referenced_namespace, "public");
+    assert_eq!(orders.foreign_keys[0].referenced_relation, "customers");
+}
+
+#[test]
+fn a_wrong_password_says_so() {
+    let error = match sqlview_postgres::open(&dev_server(), Some("wrong")) {
+        Err(error) => error,
+        Ok(_) => panic!("connected with a wrong password"),
+    };
+    if error.message.contains("Couldn't connect") {
+        return; // No dev server.
+    }
+    assert!(error.message.contains("password"), "{}", error.message);
+}

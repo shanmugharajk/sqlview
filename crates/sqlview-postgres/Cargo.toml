@@ -1,0 +1,16 @@
+[package]
+name = "sqlview-postgres"
+description = "sqlview's Postgres driver"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro"] }
+native-tls = "0.2"
+postgres-native-tls = "0.5"
+sqlview-driver = { path = "../sqlview-driver" }
+sqlview-sql = { path = "../sqlview-sql" }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
