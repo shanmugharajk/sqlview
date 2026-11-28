@@ -584,7 +584,9 @@ fn parenthesis_groups(text: &str, tokens: &[&Token]) -> Vec<Range<usize>> {
             _ => {}
         }
     }
-    let mut stack: Vec<Range<usize>> = Vec::from([0..text.len()]);
+    let whole_statement = 0..text.len();
+    let mut stack: Vec<Range<usize>> = Vec::new();
+    stack.push(whole_statement);
     for (index, token) in tokens.iter().enumerate() {
         match token.kind {
             TokenKind::OpenParen => {
