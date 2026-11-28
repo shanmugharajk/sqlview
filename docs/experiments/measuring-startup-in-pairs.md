@@ -36,7 +36,11 @@ Restoring a tab still reads more noisily (33.6 vs 39.5 ms): it draws a full work
 - **A steadier check can deliver bad news.** It showed startup is over budget by about 5 ms and always was. That's the number to work against now, not one we can explain away as platform overhead.
 - **Look at where the time goes before guessing.** Most of it is GPUI starting up (about 73 ms until the platform is ready, about 35 more until the app launches), then building the window.
 
+## Where the 25 ms goes
+
+Trace marks around sqlview's own window setup (building the sidebar, tabs and welcome screen) put it at **0.14 ms**. Everything else in building the window is GPUI and AppKit: about 47 ms creating the native window and its Metal renderer before our code runs, about 12 ms of GPUI's first layout after it, then 15 to 20 ms until the first frame is on screen. The empty-window floor does the native part too, so the 25 ms difference is what GPUI does on top. An earlier profile ([how fast can a Mac window open](how-fast-can-a-mac-window-open.md)) found two candidates there: about 15 ms of macOS answering GPUI's window-tabbing question, and about 9 ms of a keyboard-layout lookup that could wait until after the first frame.
+
 ## What's left
 
-- Bring startup back under 20 ms. The first candidates are GPUI's shaders, compiled at launch (about 200 ms on the first launch after an update, and some every launch), and what building the first window does that an empty AppKit window doesn't.
+- Bring startup back under 20 ms. Our own code is already a fraction of a millisecond, so this means changing GPUI's window creation: skip the window-tabbing call, and move the keyboard-layout lookup after the first frame. That takes a patched copy of GPUI's macOS crate (it's Apache-licensed), which is a maintenance cost to decide on deliberately.
 - Restoring a tab is about 10 ms more than starting empty, and noisier; drawing the editor and its font is the place to look.
