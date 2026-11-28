@@ -88,21 +88,37 @@ SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>/dev/null || tru
 app_times=()
 restoring_times=()
 floor_times=()
-for _ in $(seq "$RUNS"); do
-    app_times+=("$(SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
-    restoring_times+=("$(SQLVIEW_HOME="$(restoring_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }')")
-    floor_times+=("$("$FLOOR")")
+# Each round launches all three back to back, in an order that alternates,
+# and the budget is judged on the difference within each round: whatever
+# else the machine was doing then slows both alike and cancels out.
+app_over=()
+restoring_over=()
+measure_app() { SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }'; }
+measure_restoring() { SQLVIEW_HOME="$(restoring_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }'; }
+for round in $(seq "$RUNS"); do
+    if (( round % 2 )); then
+        floor=$("$FLOOR"); app=$(measure_app); restoring=$(measure_restoring)
+    else
+        restoring=$(measure_restoring); app=$(measure_app); floor=$("$FLOOR")
+    fi
+    app_times+=("$app")
+    restoring_times+=("$restoring")
+    floor_times+=("$floor")
+    app_over+=("$(awk -v a="$app" -v f="$floor" 'BEGIN { print a - f }')")
+    restoring_over+=("$(awk -v a="$restoring" -v f="$floor" 'BEGIN { print a - f }')")
 done
 read -r app_median app_p10 app_p90 <<<"$(printf '%s\n' "${app_times[@]}" | stats)"
 read -r restoring_median restoring_p10 restoring_p90 <<<"$(printf '%s\n' "${restoring_times[@]}" | stats)"
 read -r floor_median floor_p10 floor_p90 <<<"$(printf '%s\n' "${floor_times[@]}" | stats)"
-startup_over_floor=$(awk -v a="$app_median" -v f="$floor_median" 'BEGIN { printf "%.1f", a - f }')
-restoring_over_floor=$(awk -v a="$restoring_median" -v f="$floor_median" 'BEGIN { printf "%.1f", a - f }')
+read -r startup_over_floor over_p10 over_p90 <<<"$(printf '%s\n' "${app_over[@]}" | stats)"
+read -r restoring_over_floor restoring_over_p10 restoring_over_p90 <<<"$(printf '%s\n' "${restoring_over[@]}" | stats)"
 
 echo
 echo "sqlview first frame:     median $app_median ms (p10 $app_p10, p90 $app_p90)"
 echo "  restoring a tab:        median $restoring_median ms (p10 $restoring_p10, p90 $restoring_p90)"
 echo "empty AppKit window:     median $floor_median ms (p10 $floor_p10, p90 $floor_p90)"
+echo "over the window, per round: median $startup_over_floor ms (p10 $over_p10, p90 $over_p90)"
+echo "  restoring a tab:            median $restoring_over_floor ms (p10 $restoring_over_p10, p90 $restoring_over_p90)"
 echo
 
 is_within "$startup_over_floor" "$STARTUP_BUDGET_MS" && ok=1 || ok=0
