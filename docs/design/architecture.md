@@ -120,11 +120,11 @@ Known costs we keep off the startup path:
 
 | Budget | Target | How it's measured | Latest |
 |---|---|---|---|
-| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen, median of 20 runs. Both sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) run as app bundles, alternately, so the platform's launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | 12.7 ms over (168 vs 155 ms) |
-| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 13.4 MB |
-| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open | 51 MB |
-| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle | 0.01 s |
+| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen, median of 20 runs. Both sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) run as app bundles, alternately, so the platform's launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | 11.1 ms over |
+| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 18.8 MB |
+| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open | 53 MB |
+| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle | 0.00 s |
+| A large result | ≤ 96 MB | Footprint growth after loading all 1M rows × 5 columns of the benchmark database's `orders` through a real session ([experiment](../experiments/what-a-million-rows-cost.md)) | 80.5 MB |
 | Connection ready → usable | ≤ 30 ms **(planned)** | From the driver reporting "connected" to the tab's schema, completion and Run button being live, for SQLite and Postgres | — |
-| Memory with a large result | to be set in M1 **(planned)** | Footprint after loading a 1M-row result | — |
 
 *Latest: 2026-11-27, Apple Silicon (M1 Pro class) laptop, macOS 27.*
