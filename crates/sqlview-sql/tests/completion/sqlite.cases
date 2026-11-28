@@ -323,7 +323,7 @@ gap: open, from the second independent review
 SELECT * FROM archive.Play ap JOIN |
 has: Track t ON t.TrackId = ap.TrackId
 has: Listener l ON l.ListenerId = ap.ListenerId
-gap: open, from the second independent review
+gap: declined: no key is declared, and joins guessed from column names alone are out of scope
 SELECT * FROM Track t NAT|
 first: NATURAL JOIN
 # A natural join takes no condition.
@@ -806,9 +806,10 @@ WITH Track AS (SELECT TrackId AS Id FROM main.Track) SELECT t.| FROM main.Track 
 first: TrackId
 has: Title
 not: Id
+# Ruling: a select list also offers functions and names, so not `exactly`; but no outer columns.
 WITH doomed AS (SELECT TrackId FROM Track WHERE Bytes = 0) DELETE FROM Play WHERE TrackId IN (SELECT | FROM doomed)
-exactly: TrackId
-gap: open, from the second independent review
+first: TrackId
+not: Play.PlayId
 WITH fresh AS (SELECT 1) INSERT INTO |
 has: Track
 has: fresh
