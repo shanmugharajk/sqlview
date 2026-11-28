@@ -98,19 +98,28 @@ is_within "$size_mb" "$SIZE_BUDGET_MB" && ok=1 || ok=0
 report "app size" "$size_mb" "$SIZE_BUDGET_MB" MB "$ok"
 
 # Idle: open the welcome screen, let it settle, then read memory and watch
-# CPU time for ten seconds.
-SQLVIEW_HOME="$(fresh_store)" "$BINARY" &
-pid=$!
+# CPU time for ten seconds. Three launches, the median of each: a single one
+# swings with whatever else the machine is doing.
+pid=""
 trap 'kill "$pid" 2>/dev/null || true; rm -rf "$STORES"' EXIT
-disown "$pid"
-sleep 3
-memory_mb=$(footprint -p "$pid" | awk '/phys_footprint:/ { print $2; exit }')
 cpu_seconds() { ps -o time= -p "$pid" | awk -F'[:.]' '{ printf "%.2f", $1 * 60 + $2 + $3 / 100 }'; }
-cpu_before=$(cpu_seconds)
-sleep 10
-cpu_after=$(cpu_seconds)
-kill "$pid"
-idle_cpu=$(awk -v a="$cpu_after" -v b="$cpu_before" 'BEGIN { printf "%.2f", a - b }')
+median_of() { sort -n | awk '{ values[NR] = $1 } END { print values[int((NR + 1) / 2)] }'; }
+memories=()
+cpus=()
+for _ in 1 2 3; do
+    SQLVIEW_HOME="$(fresh_store)" "$BINARY" &
+    pid=$!
+    disown "$pid"
+    sleep 3
+    memories+=("$(footprint -p "$pid" | awk '/phys_footprint:/ { print $2; exit }')")
+    cpu_before=$(cpu_seconds)
+    sleep 10
+    cpu_after=$(cpu_seconds)
+    kill "$pid"
+    cpus+=("$(awk -v a="$cpu_after" -v b="$cpu_before" 'BEGIN { printf "%.2f", a - b }')")
+done
+memory_mb=$(printf '%s\n' "${memories[@]}" | median_of)
+idle_cpu=$(printf '%s\n' "${cpus[@]}" | median_of)
 
 is_within "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" && ok=1 || ok=0
 report "idle memory" "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" MB "$ok"
