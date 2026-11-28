@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::next::{self, Clause};
 use super::tables::relation_kind;
 use super::{ColumnOf, Completer, Suggestion, SuggestionKind};
-use crate::schema::{Relation, Schema};
+use crate::schema::{ColumnInfo, Relation, Schema};
 use crate::scope::{Cte, Source, SourceRelation};
 
 impl<'a> Completer<'a> {
@@ -582,18 +582,18 @@ impl<'a> Completer<'a> {
     /// The relation a source reads: a table or view in the schema, or a
     /// subquery or CTE seen as one (in no namespace).
     pub(super) fn resolve_named(&self, source: &Source) -> Option<(&str, &Relation)> {
-        if let Some((_, derived)) = self
+        if let Some((_, namespace, derived)) = self
             .derived
             .iter()
-            .find(|(position, _)| *position == source.position)
+            .find(|(position, _, _)| *position == source.position)
         {
-            return Some(("", derived));
+            return Some((namespace.as_str(), derived));
         }
         self.resolve_in_schema(source)
     }
 
     /// The schema relation a named source refers to, if it isn't a CTE.
-    fn resolve_in_schema(&self, source: &Source) -> Option<(&'a str, &'a Relation)> {
+    pub(super) fn resolve_in_schema(&self, source: &Source) -> Option<(&'a str, &'a Relation)> {
         match &source.relation {
             SourceRelation::Named { namespace, name }
                 if namespace.is_some() || self.cte(name).is_none() =>
@@ -604,94 +604,169 @@ impl<'a> Completer<'a> {
         }
     }
 
-    /// Every subquery and CTE source as a relation: its output columns, and
-    /// for each one that's a column of a table it reads, that column's
-    /// foreign keys. `(SELECT assignee_id … FROM tasks) j` joins to employees
-    /// just as `tasks` would.
-    pub(super) fn derived_relations(&self) -> Vec<(usize, Relation)> {
-        let views = self.scope.all_sources.iter().filter_map(|source| {
-            let (_, view) = self.resolve_in_schema(source)?;
-            let keys = self.view_keys(view)?;
-            let relation = Relation {
-                foreign_keys: keys,
-                ..view.clone()
-            };
-            Some((source.position, relation))
-        });
-        let subqueries = self.scope.all_sources.iter().filter_map(|source| {
-            let (columns, body) = match &source.relation {
-                SourceRelation::Derived { columns, body, .. } => (columns, body),
-                SourceRelation::Named {
-                    namespace: None,
-                    name,
-                } => {
-                    let cte = self.cte(name)?;
-                    (&cte.columns, &cte.body)
-                }
-                SourceRelation::Named { .. } => return None,
-            };
-            let readers: Vec<&Relation> = self
-                .scope
-                .all_sources
-                .iter()
-                .filter(|inner| inner.group == *body)
-                .filter_map(|inner| self.resolve_in_schema(inner).map(|(_, relation)| relation))
-                .collect();
-            let foreign_keys = columns
-                .iter()
-                .flat_map(|column| {
-                    readers.iter().flat_map(move |relation| {
-                        relation.foreign_keys.iter().filter(move |key| {
-                            key.columns.len() == 1 && key.columns[0].eq_ignore_ascii_case(column)
-                        })
-                    })
-                })
-                .cloned()
-                .collect();
-            let relation = Relation {
-                name: source.reference_name()?.to_string(),
-                kind: crate::schema::RelationKind::View,
-                columns: Vec::new(),
-                primary_key: Vec::new(),
-                foreign_keys,
-                definition: None,
-            };
-            Some((source.position, relation))
-        });
-        views.chain(subqueries).collect()
+    /// Every subquery, CTE and view the query reads, seen as a table for
+    /// joining: with the foreign keys its columns carry from the tables it
+    /// reads, and standing for a table whose primary key it carries.
+    /// `(SELECT assignee_id … FROM tasks) j` joins to employees as `tasks`
+    /// would; a CTE that selects `GenreId` from `Genre` joins as `Genre` does.
+    pub(super) fn derived_relations(&self) -> Vec<(usize, String, Relation)> {
+        self.scope
+            .all_sources
+            .iter()
+            .filter_map(|source| {
+                let (namespace, relation) = match &source.relation {
+                    SourceRelation::Derived {
+                        columns,
+                        body,
+                        origins,
+                        ..
+                    } => self.lineage(
+                        source.reference_name()?,
+                        columns,
+                        origins,
+                        self.readers(body),
+                    ),
+                    SourceRelation::Named {
+                        namespace: None,
+                        name,
+                    } if self.cte(name).is_some() => self.cte_relation(self.cte(name)?),
+                    SourceRelation::Named { .. } => {
+                        let (_, view) = self.resolve_in_schema(source)?;
+                        self.view_relation(view)?
+                    }
+                };
+                Some((source.position, namespace, relation))
+            })
+            .collect()
     }
 
-    /// The foreign keys a view's columns carry from the tables its definition
-    /// reads, when it has a definition and no keys of its own.
-    fn view_keys(&self, view: &Relation) -> Option<Vec<crate::schema::ForeignKey>> {
+    /// A CTE seen as a table.
+    pub(super) fn cte_relation(&self, cte: &Cte) -> (String, Relation) {
+        self.lineage(
+            &cte.name,
+            &cte.columns,
+            &cte.origins,
+            self.readers(&cte.body),
+        )
+    }
+
+    /// The schema tables read directly in the query whose group is `body`.
+    fn readers(&self, body: &Range<usize>) -> Vec<(&'a str, &'a Relation)> {
+        self.scope
+            .all_sources
+            .iter()
+            .filter(|inner| inner.group == *body)
+            .filter_map(|inner| self.resolve_in_schema(inner))
+            .collect()
+    }
+
+    /// A view with a definition and no keys of its own, seen as a table
+    /// through the tables its definition reads.
+    fn view_relation(&self, view: &Relation) -> Option<(String, Relation)> {
         let definition = view.definition.as_deref()?;
         if view.kind == crate::schema::RelationKind::Table || !view.foreign_keys.is_empty() {
             return None;
         }
         let scope = crate::scope::analyze(definition, definition.len(), self.dialect);
-        let readers: Vec<&Relation> = scope
+        let readers: Vec<(&'a str, &'a Relation)> = scope
             .sources
             .iter()
             .filter_map(|source| match &source.relation {
-                SourceRelation::Named { namespace, name } => self
-                    .find_relation(namespace.as_deref(), name)
-                    .map(|(_, relation)| relation),
+                SourceRelation::Named { namespace, name } => {
+                    self.find_relation(namespace.as_deref(), name)
+                }
                 SourceRelation::Derived { .. } => None,
             })
             .collect();
-        let keys: Vec<_> = view
+        let columns: Vec<String> = view
             .columns
             .iter()
-            .flat_map(|column| {
-                readers.iter().flat_map(move |relation| {
-                    relation.foreign_keys.iter().filter(move |key| {
-                        key.columns.len() == 1 && key.columns[0].eq_ignore_ascii_case(&column.name)
-                    })
-                })
-            })
-            .cloned()
+            .map(|column| column.name.clone())
             .collect();
-        (!keys.is_empty()).then_some(keys)
+        let (namespace, relation) = self.lineage(&view.name, &columns, &[], readers);
+        let carries_keys = !relation.foreign_keys.is_empty() || !relation.primary_key.is_empty();
+        carries_keys.then_some((namespace, relation))
+    }
+
+    /// The table-like relation `name` makes of output `columns` (each plainly
+    /// reading the column in `origins`, or one of its own name) over `readers`.
+    fn lineage(
+        &self,
+        name: &str,
+        columns: &[String],
+        origins: &[Option<String>],
+        readers: Vec<(&'a str, &'a Relation)>,
+    ) -> (String, Relation) {
+        let origin = |position: usize| -> &str {
+            origins
+                .get(position)
+                .and_then(Option::as_deref)
+                .unwrap_or(&columns[position])
+        };
+        // Output column `position` reads `column` of `relation`.
+        let output_reading = |relation: &Relation, column: &str| {
+            (0..columns.len()).find(|&position| {
+                origin(position).eq_ignore_ascii_case(column)
+                    && relation
+                        .columns
+                        .iter()
+                        .any(|own| own.name.eq_ignore_ascii_case(column))
+            })
+        };
+        let mut foreign_keys = Vec::new();
+        let mut stands_for: Option<(&str, &Relation, Vec<String>)> = None;
+        for (namespace, relation) in &readers {
+            for key in &relation.foreign_keys {
+                let renamed: Option<Vec<String>> = key
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        output_reading(relation, column).map(|position| columns[position].clone())
+                    })
+                    .collect();
+                if let Some(renamed) = renamed {
+                    foreign_keys.push(crate::schema::ForeignKey {
+                        columns: renamed,
+                        ..key.clone()
+                    });
+                }
+            }
+            let key: Option<Vec<String>> = relation
+                .primary_key
+                .iter()
+                .map(|column| {
+                    output_reading(relation, column).map(|position| columns[position].clone())
+                })
+                .collect();
+            if stands_for.is_none()
+                && let Some(key) = key.filter(|key| !key.is_empty())
+            {
+                stands_for = Some((namespace, relation, key));
+            }
+        }
+        let column_infos = columns
+            .iter()
+            .map(|column| ColumnInfo {
+                name: column.clone(),
+                type_name: String::new(),
+                nullable: true,
+                values: Vec::new(),
+            })
+            .collect();
+        let (namespace, relation_name, primary_key) = match stands_for {
+            // Standing for a table: its key, under its name, so keys to it reach here too.
+            Some((namespace, relation, key)) => (namespace.to_string(), relation.name.clone(), key),
+            None => (String::new(), name.to_string(), Vec::new()),
+        };
+        let relation = Relation {
+            name: relation_name,
+            kind: crate::schema::RelationKind::View,
+            columns: column_infos,
+            primary_key,
+            foreign_keys,
+            definition: None,
+        };
+        (namespace, relation)
     }
 
     /// A relation by name: in the given namespace, or else in the default

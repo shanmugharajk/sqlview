@@ -130,7 +130,21 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let ctes = reader.ctes();
     let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
-    let sources = visible_sources(&all_sources, &ctes, &cursor_group, statement.len());
+    let set_operations = reader.set_operations();
+    let sources: Vec<Source> = visible_sources(&all_sources, &ctes, &cursor_group, statement.len())
+        .into_iter()
+        // `A UNION B`: each side is its own query, blind to the other's tables.
+        .filter(|source| {
+            let (from, to) = if source.position < prefix_start {
+                (source.position, prefix_start)
+            } else {
+                (prefix_start, source.position)
+            };
+            !set_operations
+                .iter()
+                .any(|(group, at)| *group == source.group && from < *at && *at < to)
+        })
+        .collect();
     let output_names = reader.output_names(&cursor_group);
     let recursive = reader.is_recursive();
     let context = if inside_text_or_comment(statement, &tokens, cursor)
@@ -335,6 +349,14 @@ impl<'a> Reader<'a> {
     }
 
     /// The parenthesis group around byte `offset`.
+    /// Every `UNION`, `INTERSECT` and `EXCEPT`: the group it joins queries in, and where.
+    fn set_operations(&self) -> Vec<(Range<usize>, usize)> {
+        (0..self.tokens.len())
+            .filter(|&index| self.is_any_word(index, &["UNION", "INTERSECT", "EXCEPT"]))
+            .map(|index| (self.groups[index].clone(), self.tokens[index].range.start))
+            .collect()
+    }
+
     /// Whether the statement's `WITH` is `WITH RECURSIVE`.
     fn is_recursive(&self) -> bool {
         let mut index = 0;

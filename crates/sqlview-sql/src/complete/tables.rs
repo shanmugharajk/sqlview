@@ -52,7 +52,7 @@ impl Completer<'_> {
 
     /// The CTEs the cursor can name: inside a CTE's body, only those defined
     /// before it (and itself, in `WITH RECURSIVE`).
-    fn visible_ctes(&self) -> impl Iterator<Item = &crate::scope::Cte> {
+    pub(super) fn visible_ctes(&self) -> impl Iterator<Item = &crate::scope::Cte> {
         let at = self.scope.prefix_start;
         let inside = self
             .scope

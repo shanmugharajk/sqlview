@@ -318,7 +318,6 @@ first: PlaylistTrack pt ON pt.TrackId = t.TrackId
 SELECT * FROM TrackDetail td JOIN |
 has: Play p ON p.TrackId = td.TrackId
 has: PlaylistTrack pt ON pt.TrackId = td.TrackId
-gap: open, from the second independent review
 # The archive copy has no declared keys, but its columns plainly name the main tables' keys.
 SELECT * FROM archive.Play ap JOIN |
 has: Track t ON t.TrackId = ap.TrackId
@@ -770,7 +769,6 @@ has: Track
 # The recursive CTE reads Genre, so it joins back along Genre's own key.
 WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.Depth + 1 FROM Genre g JOIN tree ON |
 first: tree.GenreId = g.ParentGenreId
-gap: open, from the second independent review
 WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.| FROM Genre g JOIN tree ON tree.GenreId = g.ParentGenreId) SELECT * FROM tree
 exactly: GenreId, Name, ParentGenreId, Depth
 WITH RECURSIVE tree AS (SELECT GenreId, Name, ParentGenreId, 0 AS Depth FROM Genre WHERE ParentGenreId IS NULL UNION ALL SELECT g.GenreId, g.Name, g.ParentGenreId, tree.Depth + 1 FROM Genre g JOIN tree ON tree.GenreId = g.ParentGenreId) SELECT t.| FROM tree t
@@ -784,10 +782,8 @@ first: n
 # The recursive term has to read the CTE itself.
 WITH RECURSIVE refs AS (SELECT ListenerId, ReferredBy FROM Listener WHERE ListenerId = 1 UNION SELECT l.ListenerId, l.ReferredBy FROM Listener l JOIN |
 has: refs r ON r.ListenerId = l.ReferredBy
-gap: open, from the second independent review
 WITH RECURSIVE refs AS (SELECT ListenerId, ReferredBy FROM Listener WHERE ListenerId = 1 UNION SELECT l.ListenerId, l.ReferredBy FROM Listener l JOIN re|
 first: refs r ON r.ListenerId = l.ReferredBy
-gap: open, from the second independent review
 WITH top AS (SELECT TrackId, count(*) AS Plays FROM Play GROUP BY TrackId) SELECT * FROM top JOIN |
 first: Track t ON t.TrackId = top.TrackId
 WITH top AS (SELECT TrackId, count(*) AS Plays FROM Play GROUP BY TrackId) SELECT * FROM Track t JOIN top ON |

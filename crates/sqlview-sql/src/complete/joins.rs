@@ -20,6 +20,7 @@ impl<'a> Completer<'a> {
             .iter()
             .filter_map(|source| source.reference_name().map(str::to_lowercase))
             .collect();
+        let mut recursive = Vec::new();
         let mut fresh = Vec::new();
         let mut reused = Vec::new();
         for source in joined.iter().rev() {
@@ -28,6 +29,62 @@ impl<'a> Completer<'a> {
             else {
                 continue;
             };
+            // CTEs join like the tables they stand for. Inside a recursive
+            // CTE's own body, joining to itself is the point: those lead.
+            for cte in self.visible_ctes() {
+                let (cte_namespace, cte_relation) = self.cte_relation(cte);
+                let inside_it = cte.body.start <= self.scope.prefix_start
+                    && self.scope.prefix_start <= cte.body.end;
+                let mut links = Vec::new();
+                for key in &relation.foreign_keys {
+                    if key
+                        .referenced_namespace
+                        .eq_ignore_ascii_case(&cte_namespace)
+                        && key
+                            .referenced_relation
+                            .eq_ignore_ascii_case(&cte_relation.name)
+                    {
+                        let pairs = referenced_columns(key, &cte_relation)
+                            .into_iter()
+                            .zip(key.columns.iter().cloned())
+                            .collect();
+                        links.push(Link { pairs });
+                    }
+                }
+                for key in &cte_relation.foreign_keys {
+                    if key.referenced_namespace.eq_ignore_ascii_case(namespace)
+                        && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
+                    {
+                        let pairs = key
+                            .columns
+                            .iter()
+                            .cloned()
+                            .zip(referenced_columns(key, relation))
+                            .collect();
+                        links.push(Link { pairs });
+                    }
+                }
+                for link in links {
+                    let alias = unique_alias(&cte.name, &taken, self.dialect);
+                    let condition = link.condition(&alias, reference, |name| self.identifier(name));
+                    let clause = format!(
+                        "{} {alias} {} {condition}",
+                        self.identifier(&cte.name),
+                        self.keyword_case("ON"),
+                    );
+                    let suggestion = Suggestion {
+                        label: clause.clone(),
+                        insert: clause,
+                        kind: SuggestionKind::Join,
+                        detail: "FK".into(),
+                    };
+                    if inside_it && self.scope.recursive {
+                        recursive.push(suggestion);
+                    } else {
+                        reused.push(suggestion);
+                    }
+                }
+            }
             for (candidate_namespace, candidate, link) in self.links_from(namespace, relation) {
                 let already_joined = joined.iter().any(|other| {
                     other.reference_name().is_some_and(|other_name| {
@@ -65,8 +122,9 @@ impl<'a> Completer<'a> {
                 }
             }
         }
-        fresh.extend(reused);
-        fresh
+        recursive.extend(fresh);
+        recursive.extend(reused);
+        recursive
     }
 
     /// The tables `relation` joins to along a foreign key, as (namespace,

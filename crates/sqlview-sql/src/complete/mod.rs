@@ -224,7 +224,7 @@ struct Completer<'a> {
     /// The subqueries and CTEs in `FROM`, seen as tables: their columns, and
     /// the foreign keys those columns carry from the tables they come from.
     /// Keyed by where the source is named.
-    derived: Vec<(usize, Relation)>,
+    derived: Vec<(usize, String, Relation)>,
     /// Tables the schema doesn't have: created earlier in the script, or
     /// built into the database. By namespace.
     extra: &'a [(String, Relation)],
