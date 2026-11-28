@@ -1,0 +1,305 @@
+//! The completion corpus: every case in `tests/completion/*.cases`, scored.
+//!
+//! Each file starts with the schema it runs against, then lists cases:
+//!
+//! ```text
+//! table sales.orders: id int pk, customer_id int -> public.customers(id), status text
+//!
+//! == Joins
+//! # What the case checks.
+//! SELECT * FROM sales.orders o JOIN |
+//! first: customers c ON c.id = o.customer_id
+//! ```
+//!
+//! `|` marks the cursor and `\n` a line break. A case holds one or more checks:
+//!
+//! - `first: X`   the top suggestion is X
+//! - `top: X`     X is among the first three
+//! - `has: X`     X is offered somewhere
+//! - `not: X`     X is not offered
+//! - `exactly: A, B, C`  the whole menu, in order
+//! - `none`       no menu at all
+//! - `gap: why`   a known gap: reported, but doesn't fail the run
+//!
+//! `cargo test -p sqlview-sql --test corpus -- --nocapture` prints the scorecard.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use sqlview_sql::Dialect;
+use sqlview_sql::complete::complete;
+use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
+
+#[test]
+fn completion_corpus() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/completion");
+    let mut files: Vec<_> = fs::read_dir(&directory)
+        .expect("tests/completion exists")
+        .map(|entry| entry.expect("readable").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "cases")
+        })
+        .collect();
+    files.sort();
+
+    let mut report = String::new();
+    let mut unexpected = Vec::new();
+    let (mut passed, mut total) = (0, 0);
+    for path in files {
+        let corpus = Corpus::parse(&fs::read_to_string(&path).expect("readable"));
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        for section in &corpus.sections {
+            let results: Vec<(&Case, Vec<String>)> = section
+                .cases
+                .iter()
+                .map(|case| (case, case.failures(&corpus)))
+                .collect();
+            let section_passed = results
+                .iter()
+                .filter(|(_, failures)| failures.is_empty())
+                .count();
+            passed += section_passed;
+            total += results.len();
+            let _ = writeln!(
+                report,
+                "{:>3}/{:<3} {name} · {}",
+                section_passed,
+                results.len(),
+                section.title
+            );
+            for (case, failures) in results {
+                match (&case.gap, failures.is_empty()) {
+                    (Some(gap), false) => {
+                        let _ = writeln!(report, "        gap  {}  ({gap})", case.display());
+                    }
+                    (Some(_), true) => unexpected.push(format!(
+                        "{name}:{}: {} now passes; drop its `gap:` line",
+                        case.line,
+                        case.display()
+                    )),
+                    (None, false) => unexpected.push(format!(
+                        "{name}:{}: {}\n    {}",
+                        case.line,
+                        case.display(),
+                        failures.join("\n    ")
+                    )),
+                    (None, true) => {}
+                }
+            }
+        }
+    }
+    println!("{report}\n{passed}/{total} cases pass");
+    assert!(unexpected.is_empty(), "\n{}\n", unexpected.join("\n\n"));
+}
+
+struct Corpus {
+    dialect: Dialect,
+    schema: Schema,
+    sections: Vec<Section>,
+}
+
+struct Section {
+    title: String,
+    cases: Vec<Case>,
+}
+
+struct Case {
+    line: usize,
+    sql: String,
+    checks: Vec<Check>,
+    gap: Option<String>,
+}
+
+enum Check {
+    First(String),
+    Top(String),
+    Has(String),
+    Not(String),
+    Exactly(Vec<String>),
+    Nothing,
+}
+
+impl Corpus {
+    fn parse(text: &str) -> Corpus {
+        let mut corpus = Corpus {
+            dialect: Dialect::Postgres,
+            schema: Schema::default(),
+            sections: Vec::new(),
+        };
+        for (index, line) in text.lines().enumerate() {
+            let line_number = index + 1;
+            let line = line.trim_end();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(dialect) = line.strip_prefix("dialect ") {
+                corpus.dialect = match dialect {
+                    "sqlite" => Dialect::Sqlite,
+                    _ => Dialect::Postgres,
+                };
+            } else if let Some(table) = line.strip_prefix("table ") {
+                add_relation(&mut corpus.schema, table, RelationKind::Table);
+            } else if let Some(view) = line.strip_prefix("view ") {
+                add_relation(&mut corpus.schema, view, RelationKind::View);
+            } else if let Some(title) = line.strip_prefix("== ") {
+                corpus.sections.push(Section {
+                    title: title.to_string(),
+                    cases: Vec::new(),
+                });
+            } else if let Some(check) = Check::parse(line) {
+                let case = corpus
+                    .sections
+                    .last_mut()
+                    .and_then(|section| section.cases.last_mut())
+                    .unwrap_or_else(|| panic!("line {line_number}: a check before any case"));
+                match check {
+                    Ok(check) => case.checks.push(check),
+                    Err(gap) => case.gap = Some(gap),
+                }
+            } else {
+                let section = corpus.sections.last_mut().unwrap_or_else(|| {
+                    panic!("line {line_number}: a case before any `==` section")
+                });
+                assert!(
+                    line.contains('|'),
+                    "line {line_number}: a case needs a `|` for the cursor: {line}"
+                );
+                section.cases.push(Case {
+                    line: line_number,
+                    sql: line.replace("\\n", "\n"),
+                    checks: Vec::new(),
+                    gap: None,
+                });
+            }
+        }
+        corpus
+    }
+}
+
+/// `schema.name: col type [pk] [-> schema.table(col)], …`
+fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
+    let (qualified, columns) = spec.split_once(':').expect("`name: columns`");
+    let (namespace, name) = qualified.trim().split_once('.').expect("schema.name");
+    let mut relation = Relation {
+        name: name.to_string(),
+        kind,
+        columns: Vec::new(),
+        primary_key: Vec::new(),
+        foreign_keys: Vec::new(),
+        definition: None,
+    };
+    for column in columns.split(',') {
+        let (column, reference) = match column.split_once("->") {
+            Some((column, reference)) => (column, Some(reference.trim())),
+            None => (column, None),
+        };
+        let mut words = column.split_whitespace();
+        let column_name = words.next().expect("a column name").to_string();
+        let type_name = words.next().unwrap_or("text").to_string();
+        if words.next() == Some("pk") {
+            relation.primary_key.push(column_name.clone());
+        }
+        if let Some(reference) = reference {
+            let (table, referenced) = reference.split_once('(').expect("schema.table(col)");
+            let (referenced_namespace, referenced_relation) =
+                table.split_once('.').expect("schema.table");
+            relation.foreign_keys.push(ForeignKey {
+                columns: vec![column_name.clone()],
+                referenced_namespace: referenced_namespace.to_string(),
+                referenced_relation: referenced_relation.to_string(),
+                referenced_columns: vec![referenced.trim_end_matches(')').to_string()],
+            });
+        }
+        relation.columns.push(ColumnInfo {
+            name: column_name,
+            type_name,
+            nullable: true,
+        });
+    }
+    match schema
+        .namespaces
+        .iter_mut()
+        .find(|existing| existing.name == namespace)
+    {
+        Some(existing) => existing.relations.push(relation),
+        None => schema.namespaces.push(Namespace {
+            name: namespace.to_string(),
+            relations: vec![relation],
+        }),
+    }
+}
+
+impl Check {
+    /// A check line, `Err` holding a gap's reason, or `None` if the line isn't one.
+    fn parse(line: &str) -> Option<Result<Check, String>> {
+        if line == "none" {
+            return Some(Ok(Check::Nothing));
+        }
+        let (keyword, value) = line.split_once(": ")?;
+        let value = value.to_string();
+        let check = match keyword {
+            "first" => Check::First(value),
+            "top" => Check::Top(value),
+            "has" => Check::Has(value),
+            "not" => Check::Not(value),
+            "exactly" => Check::Exactly(value.split(", ").map(str::to_string).collect()),
+            "gap" => return Some(Err(value)),
+            _ => return None,
+        };
+        Some(Ok(check))
+    }
+}
+
+impl Case {
+    fn display(&self) -> String {
+        self.sql.replace('\n', "\\n")
+    }
+
+    /// What went wrong, one line per failed check. Empty when the case passes.
+    fn failures(&self, corpus: &Corpus) -> Vec<String> {
+        let cursor = self.sql.find('|').expect("checked when parsing");
+        let text = self.sql.replacen('|', "", 1);
+        let labels: Vec<String> = complete(&text, cursor, &corpus.schema, corpus.dialect)
+            .suggestions
+            .into_iter()
+            .map(|suggestion| suggestion.label)
+            .collect();
+        let shown = || {
+            let head: Vec<&str> = labels.iter().take(6).map(String::as_str).collect();
+            format!(
+                "got [{}{}]",
+                head.join(", "),
+                if labels.len() > 6 { ", …" } else { "" }
+            )
+        };
+        self.checks
+            .iter()
+            .filter_map(|check| {
+                let failed = match check {
+                    Check::First(label) => labels.first() != Some(label),
+                    Check::Top(label) => !labels.iter().take(3).any(|got| got == label),
+                    Check::Has(label) => !labels.contains(label),
+                    Check::Not(label) => labels.contains(label),
+                    Check::Exactly(expected) => labels != *expected,
+                    Check::Nothing => !labels.is_empty(),
+                };
+                failed.then(|| format!("{}: {}", check.describe(), shown()))
+            })
+            .collect()
+    }
+}
+
+impl Check {
+    fn describe(&self) -> String {
+        match self {
+            Check::First(label) => format!("expected `{label}` first"),
+            Check::Top(label) => format!("expected `{label}` in the top three"),
+            Check::Has(label) => format!("expected `{label}` offered"),
+            Check::Not(label) => format!("expected no `{label}`"),
+            Check::Exactly(labels) => format!("expected exactly [{}]", labels.join(", ")),
+            Check::Nothing => "expected no menu".to_string(),
+        }
+    }
+}

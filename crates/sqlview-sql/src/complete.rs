@@ -674,15 +674,24 @@ fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<String> {
 }
 
 /// A short alias for a table: the first letters of its words
-/// (`order_lines` → `ol`), made unique against the aliases already taken
-/// and never a keyword (`order_refunds` → `or2`, not `or`).
+/// (`order_lines` → `ol`, `UserAccounts` → `ua`), made unique against the
+/// aliases already taken and never a keyword (`order_refunds` → `or2`, not `or`).
 fn unique_alias(table: &str, taken: &[String], dialect: Dialect) -> String {
-    let initials: String = table
-        .split(['_', ' '])
-        .filter_map(|word| word.chars().next())
-        .flat_map(char::to_lowercase)
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
+    let mut initials = String::new();
+    let mut previous: Option<char> = None;
+    for c in table.chars() {
+        // A word starts the name, follows a separator, or is a capital after a small letter.
+        let starts_word = match previous {
+            None => true,
+            Some(before) => {
+                !before.is_alphanumeric() || (before.is_lowercase() && c.is_uppercase())
+            }
+        };
+        if starts_word && c.is_ascii_alphanumeric() {
+            initials.push(c.to_ascii_lowercase());
+        }
+        previous = Some(c);
+    }
     let base = match initials.chars().next() {
         Some(first) if first.is_ascii_alphabetic() => initials,
         _ => "t".to_string(),
@@ -1110,6 +1119,8 @@ mod tests {
             "as2"
         );
         assert_eq!(unique_alias("2fa_codes", &[], Dialect::Postgres), "t");
+        assert_eq!(unique_alias("UserAccounts", &[], Dialect::Postgres), "ua");
+        assert_eq!(unique_alias("HTTPLog", &[], Dialect::Postgres), "h");
     }
 
     #[test]

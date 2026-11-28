@@ -1,0 +1,221 @@
+# Completion cases for Postgres, run by tests/corpus.rs.
+# Each case is a cursor position someone really types at, and what a good client should offer there.
+
+dialect postgres
+table public.customers: id int pk, name text, email text, country text, created_at timestamptz
+table public.products: id int pk, sku text, name text, price numeric
+table sales.orders: id int pk, customer_id int -> public.customers(id), status text, total numeric, created_at timestamptz
+table sales.order_lines: id int pk, order_id int -> sales.orders(id), product_id int -> public.products(id), quantity int
+table sales.refunds: id int pk, order_id int -> sales.orders(id), amount numeric
+table public.UserAccounts: userId int pk, displayName text
+table public.sessions: id int pk, userId int -> public.UserAccounts(userId), order int
+view public.recent_orders: id int, customer_id int, total numeric
+
+== Starting a statement
+|
+first: SELECT
+sel|
+first: select
+SELECT 1;\n|
+first: SELECT
+WITH x AS (SELECT 1) |
+has: SELECT
+
+== Tables after FROM, JOIN, UPDATE, INTO
+SELECT * FROM |
+has: customers
+has: orders
+has: sales
+SELECT * FROM cus|
+first: customers
+SELECT * FROM sales.|
+exactly: orders, order_lines, refunds
+SELECT * FROM sales.ord|
+first: orders
+SELECT * FROM ordln|
+first: order_lines
+UPDATE |
+has: customers
+INSERT INTO |
+has: products
+DELETE FROM sales.|
+has: refunds
+SELECT * FROM rec|
+first: recent_orders
+WITH big AS (SELECT 1) SELECT * FROM b|
+first: big
+TABLE |
+has: customers
+CREATE INDEX ON |
+has: customers
+gap: tables after CREATE INDEX … ON
+TRUNCATE |
+has: customers
+gap: tables after TRUNCATE
+
+== Join clauses from foreign keys
+SELECT * FROM sales.orders o JOIN |
+first: customers c ON c.id = o.customer_id
+SELECT * FROM customers c JOIN |
+first: sales.orders o ON o.customer_id = c.id
+SELECT * FROM sales.orders o JOIN cu|
+first: customers c ON c.id = o.customer_id
+SELECT * FROM sales.orders o JOIN c|
+first: customers c ON c.id = o.customer_id
+SELECT * FROM sales.orders o LEFT JOIN |
+first: customers c ON c.id = o.customer_id
+SELECT * FROM sales.orders o JOIN sales.order_lines ol ON ol.order_id = o.id JOIN |
+has: products p ON p.id = ol.product_id
+has: customers c ON c.id = o.customer_id
+SELECT * FROM customers c JOIN sales.orders o ON o.customer_id = c.id JOIN |
+has: sales.refunds r ON r.order_id = o.id
+SELECT * FROM UserAccounts ua JOIN |
+first: sessions s ON s."userId" = ua."userId"
+SELECT * FROM sales.orders AS o JOIN |
+first: customers c ON c.id = o.customer_id
+SELECT * FROM sales.orders JOIN |
+first: customers c ON c.id = orders.customer_id
+SELECT * FROM customers c, sales.orders o JOIN |
+has: sales.order_lines ol ON ol.order_id = o.id
+
+== Join conditions after ON
+SELECT * FROM sales.orders o JOIN customers c ON |
+first: c.id = o.customer_id
+SELECT * FROM customers c JOIN sales.orders o ON | JOIN sales.order_lines l ON l.order_id = o.id
+first: o.customer_id = c.id
+SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id AND |
+not: c.id = o.customer_id
+gap: AND inside a join re-offers the condition already written
+SELECT * FROM sales.orders o JOIN customers c USING (|
+exactly: id
+gap: USING ( should offer only shared columns
+
+== Columns after a qualifier
+SELECT o.| FROM sales.orders o
+exactly: id, customer_id, status, total, created_at
+SELECT o.cu| FROM sales.orders o
+first: customer_id
+SELECT c.| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+first: id
+has: email
+SELECT orders.| FROM sales.orders
+first: id
+SELECT * FROM sales.orders o WHERE o.|
+first: id
+SELECT * FROM sales.orders o ORDER BY o.|
+has: created_at
+SELECT ua.| FROM UserAccounts ua
+exactly: userId, displayName
+SELECT ua."dis| FROM UserAccounts ua
+first: displayName
+gap: completion inside a quoted name
+SELECT s.| FROM sessions s
+has: order
+UPDATE sales.orders o SET status = 'x' WHERE o.|
+has: status
+DELETE FROM sales.orders o USING customers c WHERE c.|
+has: email
+
+== Columns in clauses
+SELECT | FROM customers
+first: id
+has: email
+SELECT na| FROM customers
+first: name
+SELECT * FROM customers WHERE |
+first: id
+SELECT * FROM customers WHERE em|
+first: email
+SELECT | FROM customers c JOIN sales.orders o ON o.customer_id = c.id
+has: c.id
+has: o.id
+has: email
+not: id
+SELECT * FROM customers ORDER BY cr|
+first: created_at
+SELECT country, count(*) FROM customers GROUP BY |
+first: id
+UPDATE customers SET |
+first: id
+has: email
+UPDATE customers SET name = 'x' WHERE |
+has: email
+INSERT INTO customers (|
+first: id
+has: email
+SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM sales.orders o WHERE o.customer_id = c.|
+first: id
+
+== CTEs and subqueries
+WITH recent AS (SELECT id, total FROM sales.orders) SELECT r.| FROM recent r
+exactly: id, total
+WITH recent AS (SELECT * FROM sales.orders) SELECT r.| FROM recent r
+exactly: id, customer_id, status, total, created_at
+WITH recent AS (SELECT o.*, c.name FROM sales.orders o JOIN customers c ON c.id = o.customer_id) SELECT r.| FROM recent r
+has: status
+has: name
+WITH t (a, b) AS (SELECT 1, 2) SELECT t.| FROM t
+exactly: a, b
+SELECT d.| FROM (SELECT id, email AS mail FROM customers) d
+exactly: id, mail
+SELECT d.| FROM (SELECT * FROM customers) d
+first: id
+WITH a AS (SELECT * FROM customers), b AS (SELECT * FROM a) SELECT b.| FROM b
+first: id
+WITH b AS (SELECT | FROM sales.orders) SELECT 1 FROM customers
+has: status
+not: email
+EXPLAIN WITH r AS (SELECT id FROM customers) SELECT r.| FROM r
+exactly: id
+SELECT * FROM customers c, LATERAL (SELECT count(*) AS n FROM sales.orders o WHERE o.customer_id = c.id) x WHERE x.|
+exactly: n
+SELECT g.| FROM generate_series(1, 10) g
+none
+
+== Staying quiet
+SELECT 'cust|'
+none
+SELECT 1 -- cus|
+none
+SELECT 1 /* cus| */
+none
+SELECT * FROM customers LIMIT 1|
+none
+SELECT count(*) AS to|
+none
+SELECT * FROM customers c|
+none
+SELECT * FROM "Us|
+none
+SELECT 1;\n-- next: cus|
+none
+SELECT $$ cus| $$
+none
+SELECT 3.1|
+none
+
+== Keywords
+SELECT * FROM customers WH|
+first: WHERE
+select * from customers wh|
+first: where
+SELECT * FROM customers c JOIN sales.orders o ON o.customer_id = c.id jo|
+first: join
+SELECT * FROM customers WHERE id IN (sel|
+first: select
+UPDATE sales.orders o se|
+first: set
+SELECT * FROM customers GR|
+first: GROUP BY
+SELECT * FROM customers OR|
+first: ORDER BY
+select * from customers where |
+has: and
+SELECT * FROM customers WHERE id IS DISTINCT FROM 1 AND |
+first: id
+
+== Naming and quoting
+SELECT * FROM sessions s WHERE s.|
+has: order
+SELECT * FROM sessions s JOIN |
+first: "UserAccounts" ua ON ua."userId" = s."userId"
