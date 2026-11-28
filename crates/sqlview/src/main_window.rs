@@ -1239,8 +1239,10 @@ impl MainWindow {
             .pl(TRAFFIC_LIGHTS_WIDTH)
             .pr(px(10.))
             .bg(theme.sidebar)
-            .border_b_1()
-            .border_color(theme.border)
+            // An empty strip (the welcome screen) needs no line under it.
+            .when(has_connections, |strip| {
+                strip.border_b_1().border_color(theme.border)
+            })
             .window_control_area(WindowControlArea::Drag)
             .children(tabs)
             .when(has_connections, |strip| {
@@ -1259,8 +1261,56 @@ impl MainWindow {
 
     fn render_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
         let is_active = index == self.active && self.postgres_form.is_none();
-        let connection_name = tab.query.read(cx).connection().read(cx).name();
+        // The connection's name only says something when tabs are on different ones.
+        let connection = tab.query.read(cx).connection().clone();
+        let one_connection = self
+            .tabs
+            .iter()
+            .all(|other| other.query.read(cx).connection() == &connection);
+        let connection_name = (!one_connection).then(|| connection.read(cx).name());
         let theme = cx.theme();
+        // The close button shows on the tab showing and on hover. A tab with
+        // unsaved changes shows a dot in its place instead, as editors do.
+        let close = Button::new(("close-tab", index))
+            .icon(IconName::Close)
+            .ghost()
+            .xsmall()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_tab(index, window, cx)
+            }));
+        let slot = div()
+            .flex_none()
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center();
+        let close_slot = if tab.dirty {
+            slot.child(
+                div()
+                    .group_hover("tab", |style| style.invisible())
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.6)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .invisible()
+                    .group_hover("tab", |style| style.visible())
+                    .child(close),
+            )
+        } else {
+            slot.child(
+                div()
+                    .when(!is_active, |button| {
+                        button
+                            .invisible()
+                            .group_hover("tab", |style| style.visible())
+                    })
+                    .child(close),
+            )
+        };
         div()
             .id(("tab", index))
             .group("tab")
@@ -1283,44 +1333,15 @@ impl MainWindow {
             })
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
             .child(div().flex_none().child(tab.title()))
-            // A dot while it has changes its file doesn't.
-            .when(tab.dirty, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(theme.foreground.opacity(0.6)),
-                )
-            })
-            .child(
+            .children(connection_name.map(|name| {
                 div()
                     .min_w(px(0.))
                     .truncate()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(connection_name),
-            )
-            .child(
-                // The close button shows on the tab showing, and on hover.
-                div()
-                    .flex_none()
-                    .when(!is_active, |close| {
-                        close
-                            .invisible()
-                            .group_hover("tab", |style| style.visible())
-                    })
-                    .child(
-                        Button::new(("close-tab", index))
-                            .icon(IconName::Close)
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(index, window, cx)
-                            })),
-                    ),
-            )
+                    .child(name)
+            }))
+            .child(close_slot)
     }
 
     /// What shows beside the sidebar: the tab showing, or a hint.

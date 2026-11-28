@@ -17,7 +17,7 @@ use gpui_kit::component::input::Editor;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{FocusableExt, Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{Dialect, DriverError, ExecutionError, ExecutionEvent, StatementKind};
@@ -80,6 +80,8 @@ pub struct QueryTab {
     shown_table: Option<TableView>,
     /// The grid cell last right-clicked, which its menu acts on.
     menu_cell: Option<(usize, usize)>,
+    /// The connection's state as the toolbar last drew it.
+    shown_state: State,
 }
 
 /// SQL waiting to run, and where it starts in the editor.
@@ -151,8 +153,15 @@ impl QueryTab {
         // Nothing on screen changes with it, so the tab doesn't redraw: the
         // frame that shows a connection's tables stays cheap.
         cx.observe(&connection, |this, connection, cx| {
-            if let Some(schema) = connection.read(cx).completion_schema() {
+            let connection = connection.read(cx);
+            if let Some(schema) = connection.completion_schema() {
                 this.completion.set_schema(schema.clone());
+            }
+            // The toolbar's dot shows the connection's state: redraw when that
+            // changes, not when a schema arrives.
+            if *connection.state() != this.shown_state {
+                this.shown_state = connection.state().clone();
+                cx.notify();
             }
         })
         .detach();
@@ -225,6 +234,7 @@ impl QueryTab {
             committing: false,
             shown_table: None,
             menu_cell: None,
+            shown_state: State::Closed,
         }
     }
 
@@ -872,12 +882,14 @@ impl QueryTab {
             (connection.description(), connection.read_only())
         };
         let theme = cx.theme();
-        // A pill: a dot that says the tab's session is live (amber when
-        // read-only, hollow until its first run), then the connection's name.
-        let dot = match (self.session.is_some(), read_only) {
-            (false, _) => theme.muted_foreground.opacity(0.4),
-            (true, true) => theme.warning,
-            (true, false) => theme.success,
+        // A pill: a dot that says how the connection is, the same as the
+        // sidebar's (green open, amber read-only or connecting, red failed,
+        // grey closed), then its name.
+        let dot = match (self.connection.read(cx).state(), read_only) {
+            (State::Open, false) => theme.success,
+            (State::Open, true) | (State::Connecting, _) => theme.warning,
+            (State::Failed(_), _) => theme.danger,
+            (State::Closed, _) => theme.muted_foreground.opacity(0.4),
         };
         div()
             .flex()
@@ -931,7 +943,10 @@ impl QueryTab {
             }
             return area.child(
                 div().flex_1().min_h_0().child(
+                    // The selected cell shows where focus is; a ring around
+                    // the whole grid only reads as a stray line.
                     DataTable::new(&self.results)
+                        .focus_ring(false)
                         .bordered(false)
                         .with_size(px(GRID_ROW_HEIGHT))
                         .header_row_height(px(GRID_HEADER_HEIGHT)),
@@ -939,22 +954,19 @@ impl QueryTab {
             );
         }
         let theme = cx.theme();
+        let hint = "Run a query, or pick a table on the left, to see rows here.";
         let (message, detail, color) = match &self.run {
-            RunState::Idle => (
-                "Run a query, or pick a table on the left, to see rows here.".to_string(),
+            RunState::Idle => (hint.to_string(), None, theme.muted_foreground),
+            RunState::Running(_) => ("Running…".to_string(), None, theme.muted_foreground),
+            // How long it took is in the status line; here, only what changed.
+            RunState::Finished(run, RunOutcome::Succeeded { .. }) if run.rows_affected > 0 => (
+                format!("{} changed", count_of(run.rows_affected as usize, "row")),
                 None,
                 theme.muted_foreground,
             ),
-            RunState::Running(_) => ("Running…".to_string(), None, theme.muted_foreground),
-            RunState::Finished(run, RunOutcome::Succeeded { elapsed }) => (
-                if run.rows_affected > 0 {
-                    format!("{} changed", count_of(run.rows_affected as usize, "row"))
-                } else {
-                    "Done".to_string()
-                },
-                Some(format!("in {}", format_duration(*elapsed))),
-                theme.muted_foreground,
-            ),
+            RunState::Finished(_, RunOutcome::Succeeded { .. }) => {
+                (hint.to_string(), None, theme.muted_foreground)
+            }
             RunState::Finished(_, RunOutcome::Cancelled) => {
                 ("Cancelled".to_string(), None, theme.muted_foreground)
             }
@@ -970,16 +982,17 @@ impl QueryTab {
                         .flex()
                         .gap(px(10.))
                         .p(px(12.))
-                        .rounded(theme.radius_lg)
+                        .rounded(theme.radius)
                         .bg(theme.danger.opacity(0.08))
                         .border_1()
                         .border_color(theme.danger.opacity(0.25))
                         .child(
+                            // Centred on the title's first line.
                             Icon::new(IconName::CircleX)
                                 .small()
                                 .text_color(theme.danger)
                                 .flex_none()
-                                .mt(px(1.)),
+                                .mt(px(3.)),
                         )
                         .child(
                             div()
@@ -1032,7 +1045,7 @@ impl QueryTab {
                 .items_center()
                 .gap(px(12.))
                 .p(px(14.))
-                .rounded(theme.radius_lg)
+                .rounded(theme.radius)
                 .bg(theme.muted)
                 .border_1()
                 .border_color(theme.border)
@@ -1077,7 +1090,7 @@ impl QueryTab {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(14.))
-                .rounded(theme.radius_lg)
+                .rounded(theme.radius)
                 .bg(theme.warning.opacity(0.08))
                 .border_1()
                 .border_color(theme.warning.opacity(0.3))
@@ -1100,7 +1113,7 @@ impl QueryTab {
                         .gap(px(8.))
                         .child(
                             Button::new("confirm-run")
-                                .label("Run")
+                                .label("Run anyway")
                                 .danger()
                                 .small()
                                 .tooltip_with_action("Run", &RunQuery, Some("QueryTab"))
@@ -1221,6 +1234,7 @@ impl QueryTab {
                 .flex()
                 .flex_none()
                 .mr(px(14.))
+                .gap(px(10.))
                 .child(button("export-csv", "Export CSV", export::Format::Csv))
                 .child(button("export-json", "Export JSON", export::Format::Json)),
         )

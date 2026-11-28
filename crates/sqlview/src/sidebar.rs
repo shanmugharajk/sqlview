@@ -117,14 +117,31 @@ impl Sidebar {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // FILES, then the folder's own name as it's written, and a close
+        // button centred on the same line.
+        let label = muted.opacity(0.8);
         let heading = div()
             .flex()
             .items_center()
-            .pr(px(8.))
+            .gap(px(6.))
+            .pl(px(8.))
+            .pt(px(10.))
+            .pb(px(2.))
+            .text_size(px(11.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(label)
+                    .child("FILES"),
+            )
             .child(
                 div()
                     .flex_1()
-                    .child(section_heading(format!("Files · {folder_name}"), cx)),
+                    .min_w_0()
+                    .truncate()
+                    .text_color(label)
+                    .child(folder_name),
             )
             .child(
                 Button::new("close-workspace")
@@ -325,7 +342,9 @@ impl Sidebar {
         let row = row.context_menu(move |menu, _, _| {
             if has_tabs {
                 // Removing it would take its tabs' SQL with it.
-                return menu.item(PopupMenuItem::new("Close its tabs to remove it").disabled(true));
+                return menu.item(
+                    PopupMenuItem::new("Remove Connection (close its tabs first)").disabled(true),
+                );
             }
             let (sidebar, removed) = (sidebar.clone(), removed.clone());
             menu.item(

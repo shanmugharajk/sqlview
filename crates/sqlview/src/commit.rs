@@ -175,7 +175,10 @@ mod tests {
         };
         let statement = row_edits::statement(&table, &delete, Dialect::Sqlite);
         commit(session.as_mut(), &[statement]).unwrap();
-        assert_eq!(value(session.as_mut(), "SELECT group_concat(v) FROM loose"), "text");
+        assert_eq!(
+            value(session.as_mut(), "SELECT group_concat(v) FROM loose"),
+            "text"
+        );
     }
 
     #[test]
@@ -196,7 +199,10 @@ mod tests {
              INSERT INTO notes VALUES (1, '{\"a\": 1}', 'x')",
         )
         .unwrap();
-        let schema = value(session.as_mut(), "SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()");
+        let schema = value(
+            session.as_mut(),
+            "SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()",
+        );
         let table = row_edits::Table {
             namespace: &schema,
             name: "notes",
@@ -222,10 +228,20 @@ mod tests {
         run(session.as_mut(), "BEGIN; SET LOCAL lock_timeout = '7s'").unwrap();
         let statement = row_edits::statement(&table, &update, Dialect::Postgres);
         commit(session.as_mut(), &[statement]).unwrap();
-        assert_eq!(value(session.as_mut(), "SHOW lock_timeout"), "7s", "the user's own, put back");
+        assert_eq!(
+            value(session.as_mut(), "SHOW lock_timeout"),
+            "7s",
+            "the user's own, put back"
+        );
         run(session.as_mut(), "COMMIT").unwrap();
-        assert_eq!(value(session.as_mut(), "SELECT doc::text FROM notes"), "{\"a\": 2}");
-        assert_eq!(value(session.as_mut(), "SELECT path FROM notes"), r"C:\temp\");
+        assert_eq!(
+            value(session.as_mut(), "SELECT doc::text FROM notes"),
+            "{\"a\": 2}"
+        );
+        assert_eq!(
+            value(session.as_mut(), "SELECT path FROM notes"),
+            r"C:\temp\"
+        );
     }
 
     #[test]

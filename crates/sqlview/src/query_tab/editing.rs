@@ -315,24 +315,28 @@ impl QueryTab {
                         })
                         .child(summary),
                 )
-                .child(
-                    Button::new("add-row")
-                        .label("Add Row")
-                        .ghost()
-                        .xsmall()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.add_row(&AddRow, window, cx)),
-                        ),
-                )
+                .when(!self.reviewing, |bar| {
+                    bar.child(
+                        Button::new("add-row")
+                            .label("Add row")
+                            .outline()
+                            .xsmall()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.add_row(&AddRow, window, cx)
+                                }),
+                            ),
+                    )
+                })
                 .when(count > 0, |bar| {
                     bar.child(
                         Button::new("review-edits")
                             .label(if self.reviewing {
-                                "Back to Rows"
+                                "Back to rows"
                             } else {
                                 "Review SQL"
                             })
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 // A cell still being typed in is part of what's reviewed.
@@ -344,7 +348,7 @@ impl QueryTab {
                     .child(
                         Button::new("discard-edits")
                             .label("Discard")
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.discard_edits(&DiscardEdits, window, cx)
