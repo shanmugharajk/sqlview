@@ -1,5 +1,6 @@
 //! Reading a connection URL like `postgres://user:secret@host:5432/shop?sslmode=require`.
 
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use sqlview_driver::{DriverError, PostgresConfig, SslMode};
@@ -16,8 +17,9 @@ pub fn parse_url(url: &str) -> Result<(PostgresConfig, Option<String>), DriverEr
             "A connection URL starts with postgres:// or postgresql://",
         ));
     }
-    // tokio-postgres doesn't know every sslmode, so we read that one ourselves.
-    let (url, ssl_mode) = take_ssl_mode(url)?;
+    // tokio-postgres doesn't know every TLS setting, or reads them differently
+    // from libpq, so we read those ourselves.
+    let (url, settings) = take_settings(url)?;
     let parsed = tokio_postgres::Config::from_str(&url)
         .map_err(|error| DriverError::new(format!("That URL doesn't look right: {error}")))?;
 
@@ -38,9 +40,11 @@ pub fn parse_url(url: &str) -> Result<(PostgresConfig, Option<String>), DriverEr
     let mut config = PostgresConfig::new(user, database);
     config.host = host;
     config.port = parsed.get_ports().first().copied().unwrap_or(5432);
-    config.ssl_mode = ssl_mode;
-    if let Some(timeout) = parsed.get_connect_timeout() {
-        config.connect_timeout_seconds = timeout.as_secs().max(1);
+    config.ssl_mode = settings.ssl_mode;
+    config.root_certificate = settings.root_certificate.map(PathBuf::from);
+    if let Some(seconds) = settings.connect_timeout_seconds {
+        // As in libpq, 0 means wait as long as it takes.
+        config.connect_timeout_seconds = seconds;
     }
     let password = parsed
         .get_password()
@@ -48,16 +52,35 @@ pub fn parse_url(url: &str) -> Result<(PostgresConfig, Option<String>), DriverEr
     Ok((config, password))
 }
 
-/// The URL without its `sslmode` parameter, and that parameter's meaning.
-fn take_ssl_mode(url: &str) -> Result<(String, SslMode), DriverError> {
+/// The URL parameters we read ourselves rather than through tokio-postgres.
+#[derive(Default)]
+struct Settings {
+    ssl_mode: SslMode,
+    root_certificate: Option<String>,
+    connect_timeout_seconds: Option<u64>,
+}
+
+/// The URL without the parameters in [`Settings`], and their values.
+fn take_settings(url: &str) -> Result<(String, Settings), DriverError> {
+    let mut settings = Settings::default();
     let Some((base, query)) = url.split_once('?') else {
-        return Ok((url.to_string(), SslMode::default()));
+        return Ok((url.to_string(), settings));
     };
-    let mut ssl_mode = SslMode::default();
     let mut kept = Vec::new();
     for parameter in query.split('&').filter(|parameter| !parameter.is_empty()) {
         match parameter.split_once('=') {
-            Some(("sslmode", value)) => ssl_mode = parse_ssl_mode(value)?,
+            Some(("sslmode", value)) => settings.ssl_mode = parse_ssl_mode(value)?,
+            Some(("sslrootcert", path)) => {
+                settings.root_certificate = Some(path.replace("%2F", "/"));
+            }
+            Some(("connect_timeout", seconds)) => {
+                let seconds = seconds.parse().map_err(|_| {
+                    DriverError::new(format!(
+                        "connect_timeout \"{seconds}\" isn't a number of seconds"
+                    ))
+                })?;
+                settings.connect_timeout_seconds = Some(seconds);
+            }
             _ => kept.push(parameter),
         }
     }
@@ -66,7 +89,7 @@ fn take_ssl_mode(url: &str) -> Result<(String, SslMode), DriverError> {
     } else {
         format!("{base}?{}", kept.join("&"))
     };
-    Ok((url, ssl_mode))
+    Ok((url, settings))
 }
 
 fn parse_ssl_mode(value: &str) -> Result<SslMode, DriverError> {
@@ -97,6 +120,20 @@ mod tests {
         assert_eq!(config.database, "shop");
         assert_eq!(config.ssl_mode, SslMode::VerifyFull);
         assert_eq!(config.connect_timeout_seconds, 5);
+    }
+
+    #[test]
+    fn reads_a_ca_certificate_and_an_unlimited_timeout() {
+        let (config, _) = parse_url(
+            "postgres://ada@db/shop?sslmode=verify-ca&sslrootcert=/etc/ssl/rds.pem&connect_timeout=0",
+        )
+        .unwrap();
+        assert_eq!(config.ssl_mode, SslMode::VerifyCa);
+        assert_eq!(
+            config.root_certificate,
+            Some(PathBuf::from("/etc/ssl/rds.pem"))
+        );
+        assert_eq!(config.connect_timeout_seconds, 0);
     }
 
     #[test]

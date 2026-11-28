@@ -23,39 +23,47 @@ pub fn password_from_pgpass(config: &PostgresConfig) -> Option<String> {
     find_password(&contents, config)
 }
 
-/// The password on the first line that matches, as libpq reads it.
+/// The password on the first line that matches, as libpq reads it: lines
+/// starting with `#` are comments, the first four fields end at a `:`, and
+/// the password is the rest of the line. A Unix socket host matches `localhost`.
 fn find_password(contents: &str, config: &PostgresConfig) -> Option<String> {
     let port = config.port.to_string();
+    let host = if config.host.starts_with('/') {
+        "localhost"
+    } else {
+        config.host.as_str()
+    };
     contents
         .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .map(split_fields)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(split_fields)
         .find(|fields| {
-            fields.len() == 5
-                && matches(&fields[0], &config.host)
+            matches(&fields[0], host)
                 && matches(&fields[1], &port)
                 && matches(&fields[2], &config.database)
                 && matches(&fields[3], &config.user)
         })
-        .map(|mut fields| fields.remove(4))
+        .map(|[.., password]| password)
 }
 
 fn matches(pattern: &str, value: &str) -> bool {
     pattern == "*" || pattern == value
 }
 
-/// Splits a line on `:`, where `\:` and `\\` stand for themselves.
-fn split_fields(line: &str) -> Vec<String> {
-    let mut fields = vec![String::new()];
+/// Splits a line into host, port, database, user and password. `\:` and
+/// `\\` stand for themselves; the password takes the rest of the line.
+fn split_fields(line: &str) -> Option<[String; 5]> {
+    let mut fields: [String; 5] = Default::default();
+    let mut field = 0;
     let mut characters = line.chars();
     while let Some(character) = characters.next() {
         match character {
-            '\\' => fields.last_mut().unwrap().extend(characters.next()),
-            ':' => fields.push(String::new()),
-            other => fields.last_mut().unwrap().push(other),
+            '\\' => fields[field].extend(characters.next()),
+            ':' if field < 4 => field += 1,
+            other => fields[field].push(other),
         }
     }
-    fields
+    (field == 4).then_some(fields)
 }
 
 #[cfg(test)]
@@ -75,6 +83,7 @@ mod tests {
 db.example.com:5432:shop:ada:first\\:secret
 *:*:*:ada:fallback
 localhost:54329:*:*:local\\\\pw
+localhost:5432:*:carol:has:a:colon
 ";
 
     #[test]
@@ -92,5 +101,10 @@ localhost:54329:*:*:local\\\\pw
             Some("local\\pw")
         );
         assert_eq!(find_password(FILE, &config("other", 1, "x", "bob")), None);
+        assert_eq!(
+            find_password(FILE, &config("/tmp", 5432, "x", "carol")).as_deref(),
+            Some("has:a:colon"),
+            "a socket matches localhost, and the password is the rest of the line"
+        );
     }
 }

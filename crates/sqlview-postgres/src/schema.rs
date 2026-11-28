@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use sqlview_driver::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
+use sqlview_driver::{
+    ColumnInfo, DriverError, ForeignKey, Namespace, Relation, RelationKind, Schema,
+};
 use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow};
 
 /// Schemas shown: everything but the system's own, plus this session's temp schema.
@@ -24,7 +26,7 @@ const NOT_FROM_AN_EXTENSION: &str = "
         WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
     )";
 
-pub async fn load(client: &Client) -> Result<Schema, tokio_postgres::Error> {
+pub async fn load(client: &Client) -> Result<Schema, DriverError> {
     let relations_query = format!(
         "SELECT n.nspname, c.relname, c.relkind::text,
                 CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END,
@@ -60,11 +62,17 @@ pub async fn load(client: &Client) -> Result<Schema, tokio_postgres::Error> {
     );
 
     let batch = format!("{relations_query};\n{keys_query};\n{foreign_keys_query}");
-    let mut results = rows_per_statement(client.simple_query(&batch).await?).into_iter();
+    let messages = client
+        .simple_query(&batch)
+        .await
+        .map_err(|error| DriverError::new(format!("Couldn't read the schema: {error}")))?;
+    let mut results = rows_per_statement(messages).into_iter();
     let (Some(relation_rows), Some(key_rows), Some(foreign_key_rows)) =
         (results.next(), results.next(), results.next())
     else {
-        unreachable!("three statements return three results");
+        return Err(DriverError::new(
+            "The server answered the schema queries unexpectedly.",
+        ));
     };
 
     // Namespace name → relation name → relation, kept in name order.

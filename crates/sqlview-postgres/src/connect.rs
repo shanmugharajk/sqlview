@@ -87,10 +87,17 @@ fn server_config(config: &PostgresConfig, password: Option<&str>) -> tokio_postg
 }
 
 /// TLS through macOS's Security.framework, checking as much as `sslmode` asks.
+///
+/// As in libpq, `require` with a CA certificate given also checks the server's
+/// certificate against that CA.
 fn tls_connector(config: &PostgresConfig) -> Result<MakeTlsConnector, DriverError> {
     let mut builder = TlsConnector::builder();
+    let has_ca = config.root_certificate.is_some();
     match config.ssl_mode {
         SslMode::Disable | SslMode::VerifyFull => {}
+        SslMode::Require if has_ca => {
+            builder.danger_accept_invalid_hostnames(true);
+        }
         SslMode::Prefer | SslMode::Require => {
             builder
                 .danger_accept_invalid_certs(true)
