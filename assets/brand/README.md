@@ -8,7 +8,7 @@ cargo xtask icon   # writes AppIcon.icns and icon-512.png
 
 ## Mark
 
-A results table with one row lit: the row you're looking at, the *view*. The lit row breaks out of the card like a lens. The tile is opaque deep ink with a soft light rim, so it reads the same on light and dark docks.
+A database: three stacked glass discs, the symbol everyone already knows. The middle disc is lit in the accent gradient. That's the data you're looking at, and it's what makes the mark ours. The tile is opaque deep ink with a soft light rim, so it reads the same on light and dark docks, and the shape stays legible down to 16 px.
 
 ## Palette
 
