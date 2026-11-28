@@ -47,7 +47,7 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 - ✅ Shared column names are offered qualified; fuzzy matching (`ordln` → `order_lines`); keywords follow your case
 - ✅ Nothing inside strings or comments
 - ✅ Measured: 0.08 ms per keystroke on a typical script, 0.5 ms on 2,400 lines (`cargo run --release -p sqlview-sql --example lex_speed`)
-- ⬜ Independent review of completion, and fixes
+- ✅ Independent review of completion, and fixes ([review](../discussions/completion-review.md))
 
 ## Next · Design pass 🚧
 
