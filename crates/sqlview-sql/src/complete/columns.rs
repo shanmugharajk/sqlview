@@ -92,7 +92,7 @@ impl<'a> Completer<'a> {
         }
         // A correlated subquery can use the outer query's columns, qualified.
         if correlated {
-            for source in outer {
+            for source in &outer {
                 if let Some(reference) = source.reference_name() {
                     for column in self.columns_of(source) {
                         suggestions.push(self.column_suggestion(Some(reference), &column));
@@ -100,15 +100,97 @@ impl<'a> Completer<'a> {
                 }
             }
         }
-        // `x IN (SELECT |`: the column matching `x` comes first.
+        // `x IN (SELECT |`: the column matching `x` comes first, or when `x`
+        // is the outer table's key, the inner key pointing back at it.
         if let Some(compared) = own_group.as_ref().and_then(|group| {
             super::values::compared_column(self.statement, group.start, self.dialect)
         }) {
+            let back_references = self.keys_back_to(&outer, &own, &compared.name);
             suggestions.sort_by_key(|suggestion| {
-                suggestion.label.rsplit('.').next() != Some(compared.name.as_str())
+                let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+                if back_references
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(name))
+                {
+                    0
+                } else if name == compared.name {
+                    1
+                } else {
+                    2
+                }
             });
         }
+        // `coalesce(assignee_id, |`: another key to the same table.
+        self.sibling_argument_first(&mut suggestions, &own);
         self.order_for_clause(suggestions)
+    }
+
+    /// The columns of `inner` tables whose foreign keys point at the `outer`
+    /// table whose primary key is `key`.
+    fn keys_back_to(&self, outer: &[&Source], inner: &[&Source], key: &str) -> Vec<String> {
+        let Some((outer_namespace, outer_relation)) = outer.iter().find_map(|source| {
+            self.resolve_in_schema(source).filter(|(_, relation)| {
+                relation.primary_key.len() == 1 && relation.primary_key[0].eq_ignore_ascii_case(key)
+            })
+        }) else {
+            return Vec::new();
+        };
+        inner
+            .iter()
+            .filter_map(|source| self.resolve_in_schema(source))
+            .flat_map(|(_, relation)| &relation.foreign_keys)
+            .filter(|foreign| {
+                foreign.columns.len() == 1
+                    && foreign
+                        .referenced_namespace
+                        .eq_ignore_ascii_case(outer_namespace)
+                    && foreign
+                        .referenced_relation
+                        .eq_ignore_ascii_case(&outer_relation.name)
+            })
+            .map(|foreign| foreign.columns[0].clone())
+            .collect()
+    }
+
+    /// In `coalesce(a, |` and its kin, columns that are keys to the same table as `a` first.
+    fn sibling_argument_first(&self, suggestions: &mut [Suggestion], own: &[&Source]) {
+        let Some(function) = self.enclosing_function() else {
+            return;
+        };
+        if !["coalesce", "greatest", "least", "nullif", "ifnull"].contains(&function.as_str()) {
+            return;
+        }
+        let before = &self.statement[..self.scope.prefix_start];
+        let Some(previous) = before.rsplit(['(', ',']).nth(1).map(|argument| {
+            argument
+                .trim()
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        }) else {
+            return;
+        };
+        let keys: Vec<&crate::schema::ForeignKey> = own
+            .iter()
+            .filter_map(|source| self.resolve_in_schema(source))
+            .flat_map(|(_, relation)| &relation.foreign_keys)
+            .filter(|key| key.columns.len() == 1)
+            .collect();
+        let Some(target) = keys
+            .iter()
+            .find(|key| key.columns[0].eq_ignore_ascii_case(&previous))
+        else {
+            return;
+        };
+        suggestions.sort_by_key(|suggestion| {
+            let name = suggestion.label.rsplit('.').next().unwrap_or_default();
+            !keys.iter().any(|key| {
+                key.referenced_relation == target.referenced_relation
+                    && key.columns[0].eq_ignore_ascii_case(name)
+                    && !name.eq_ignore_ascii_case(&previous)
+            })
+        });
     }
 
     /// Orders columns for the clause being written: in a select list, those

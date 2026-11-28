@@ -133,7 +133,10 @@ const AFTER_JOIN_CONDITION: &[&str] = &[
 ];
 const AFTER_HAVING: &[&str] = &["AND", "OR", "ORDER BY", "LIMIT"];
 const AFTER_SELECT_ITEM: &[&str] = &["FROM", "AS"];
-const AFTER_CALL: &[&str] = &["OVER", "FILTER", "AS", "FROM"];
+const AFTER_CALL: &[&str] = &["FROM", "AS", "OVER", "FILTER"];
+/// After a whole predicate (`status = 'open' |`): no operators, the next condition or clause.
+const AFTER_PREDICATE: &[&str] = &["AND", "OR", "GROUP BY", "ORDER BY", "LIMIT", "UNION", "ESCAPE"];
+const AFTER_PREDICATE_CHANGING: &[&str] = &["AND", "OR", "RETURNING", "ESCAPE"];
 const AFTER_ORDER_ITEM: &[&str] = &[
     "ASC",
     "DESC",
@@ -447,7 +450,11 @@ impl<'a> Before<'a> {
         let next = match keyword.as_str() {
             "SELECT" | "DISTINCT" if self.ends_call(last) => AFTER_CALL,
             "SELECT" | "DISTINCT" => AFTER_SELECT_ITEM,
+            "WHERE" | "AND" | "OR" if changing && self.completes_predicate(last) => {
+                AFTER_PREDICATE_CHANGING
+            }
             "WHERE" | "AND" | "OR" if changing => AFTER_CONDITION_CHANGING,
+            "WHERE" if self.completes_predicate(last) => AFTER_PREDICATE,
             "WHERE" => AFTER_CONDITION,
             "ON" => AFTER_JOIN_CONDITION,
             "HAVING" => AFTER_HAVING,
@@ -668,6 +675,45 @@ impl<'a> Before<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the operand ending at `last` is the right side of a comparison,
+    /// so the predicate is whole: `status = 'open'`, `paid_at IS NULL`.
+    fn completes_predicate(&self, last: usize) -> bool {
+        let mut start = last;
+        if self.kind(last) == Some(TokenKind::CloseParen) {
+            let mut depth = 0usize;
+            while start > 0 {
+                match self.kind(start) {
+                    Some(TokenKind::CloseParen) => depth += 1,
+                    Some(TokenKind::OpenParen) => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                start -= 1;
+            }
+            if start > 0 && self.kind(start - 1) == Some(TokenKind::Word) {
+                start -= 1;
+            }
+        }
+        while start >= 2 && self.kind(start - 1) == Some(TokenKind::Dot) {
+            start -= 2;
+        }
+        let Some(before) = start.checked_sub(1) else {
+            return false;
+        };
+        let comparison = self.kind(before) == Some(TokenKind::Operator)
+            && matches!(
+                self.text_of(before),
+                "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">="
+            );
+        comparison
+            || self.is_any(before, &["IS", "LIKE", "ILIKE", "GLOB", "NOT"])
+            || self.is(last, "NULL")
     }
 
     /// Whether token `index` closes a function call: `count(*)`.
