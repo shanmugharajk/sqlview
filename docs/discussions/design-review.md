@@ -53,4 +53,6 @@ An independent reviewer went through all 29 screens in both themes again, now wi
 - **The grid's edit bar** uses one button style (bordered, with Commit filled), sentence case, and hides "Add row" while reviewing the SQL. The whole-grid focus ring, which read as a stray blue line, is off.
 - **Smaller:** the Files heading is aligned and keeps the folder's own name; the error card's icon sits on its title's line and its corners match the other controls; Export CSV and Export JSON are spaced apart; the destructive confirmation says "Run anyway".
 
-Still open from this pass: one header style for every sidebar group (Tables and Views have no chevron or count), a quieter Filter field border, the SQL review in colour, and the context menu's placement.
+Then: every sidebar group has the same header (chevron, label, count), with Tables and Views open to begin with, and the Filter field is a soft fill with no border.
+
+Still open from this pass: the SQL review in colour, and the context menu's placement (gpui-component's).
