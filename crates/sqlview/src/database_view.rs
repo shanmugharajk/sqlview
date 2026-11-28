@@ -98,7 +98,7 @@ impl DatabaseView {
                 .await
                 .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
             let _ = this.update(cx, |this, cx| match outcome {
-                Ok(_) => this.reload_schema(cx),
+                Ok(_) => crate::trace::connected(),
                 Err(error) => this
                     .sidebar
                     .update(cx, |sidebar, cx| sidebar.show_failure(error.message, cx)),
@@ -126,7 +126,7 @@ impl DatabaseView {
                 .row_selectable(true)
         });
 
-        Self {
+        let mut view = Self {
             dialect,
             session,
             schema: None,
@@ -134,7 +134,10 @@ impl DatabaseView {
             editor,
             results,
             run: RunState::Idle,
-        }
+        };
+        // Queued now, so the worker loads the schema the moment it has connected.
+        view.reload_schema(cx);
+        view
     }
 
     fn reload_schema(&mut self, cx: &mut Context<Self>) {
@@ -146,6 +149,7 @@ impl DatabaseView {
                 .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
             let _ = this.update(cx, |this, cx| match loaded {
                 Ok(schema) => {
+                    crate::trace::schema_loaded();
                     let schema = Arc::new(schema);
                     this.schema = Some(schema.clone());
                     this.sidebar
