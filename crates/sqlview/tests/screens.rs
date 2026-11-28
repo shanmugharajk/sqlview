@@ -123,6 +123,15 @@ fn main() {
         screen.settle_for(Duration::from_millis(300));
         screen.type_text("SELECT count(*) FROM customers;");
         screen.save(&output_dir.join(format!("tabs-{theme_name}.png")));
+        // ⌘W then ⌘⇧T brings the tab back, text and all.
+        screen.press("cmd-w");
+        screen.press("cmd-shift-t");
+        screen.settle_for(Duration::from_millis(300));
+        screen.save(&output_dir.join(format!("reopened-{theme_name}.png")));
+        screen.press("cmd-w");
+        // Opening a database from a tab already on one opens a tab of its own.
+        screen.open_database(&database);
+        screen.save(&output_dir.join(format!("second-database-{theme_name}.png")));
         screen.press("cmd-w");
 
         // Hot exit: what was typed comes back in a new window, on its database.

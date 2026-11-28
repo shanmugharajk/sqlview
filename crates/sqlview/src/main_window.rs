@@ -18,7 +18,9 @@ use sqlview_driver::{ConnectionConfig, SqliteConfig};
 use sqlview_store::tabs::{Manifest, Saved, SavedTab, Snapshot, next_untitled_number};
 use sqlview_store::{SavedConnection, Store};
 
-use crate::actions::{CloseTab, ConnectToPostgres, NewTab, NextTab, OpenSqliteFile, PreviousTab};
+use crate::actions::{
+    CloseTab, ConnectToPostgres, NewTab, NextTab, OpenSqliteFile, PreviousTab, ReopenClosedTab,
+};
 use crate::database_view::{DatabaseView, Edited, KeychainChoice, Password};
 use crate::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::welcome::Welcome;
@@ -48,7 +50,21 @@ pub struct MainWindow {
     pending_save: Option<Task<()>>,
     /// How many save snapshots were taken, to number the next one.
     snapshots_taken: u64,
+    /// Tabs closed this session, the latest last, for ⌘⇧T to bring back.
+    closed: Vec<ClosedTab>,
 }
+
+/// A closed tab's database, text and place, enough to open it again.
+struct ClosedTab {
+    index: usize,
+    config: ConnectionConfig,
+    password: Password,
+    text: String,
+    cursor: usize,
+}
+
+/// How many closed tabs ⌘⇧T can bring back.
+const CLOSED_TABS_KEPT: usize = 20;
 
 /// One tab: Untitled-N, and what it shows.
 struct Tab {
@@ -126,6 +142,7 @@ impl MainWindow {
             next_id,
             pending_save: None,
             snapshots_taken: 0,
+            closed: Vec::new(),
         };
         if main.tabs.is_empty() {
             let tab = main.welcome_tab(cx);
@@ -211,6 +228,12 @@ impl MainWindow {
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(closed) = self.closed_tab(index, cx) {
+            if self.closed.len() == CLOSED_TABS_KEPT {
+                self.closed.remove(0);
+            }
+            self.closed.push(closed);
+        }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
             let tab = self.welcome_tab(cx);
@@ -225,6 +248,53 @@ impl MainWindow {
             self.active
         };
         self.activate(active, window, cx);
+    }
+
+    /// What it takes to bring tab `index` back, if it has a database.
+    fn closed_tab(&self, index: usize, cx: &App) -> Option<ClosedTab> {
+        let tab = &self.tabs[index];
+        let (config, password, text, cursor) = match &tab.screen {
+            Screen::Unopened(saved) => {
+                let text = self.store.as_ref()?.load_tab_text(saved.id);
+                let config = ConnectionConfig::from(saved.connection.as_ref()?);
+                (config, Password::default(), text, saved.cursor)
+            }
+            screen => {
+                let database = screen.database()?.read(cx);
+                let (config, password) = database.reopen();
+                (config, password, database.text(cx), database.cursor(cx))
+            }
+        };
+        Some(ClosedTab {
+            index,
+            config,
+            password,
+            text,
+            cursor,
+        })
+    }
+
+    /// ⌘⇧T: brings back the tab closed last, with its text, where it was.
+    fn reopen_closed_tab(
+        &mut self,
+        _: &ReopenClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(closed) = self.closed.pop() else {
+            return;
+        };
+        let database = self.new_database(closed.config, closed.password, window, cx);
+        database.update(cx, |database, cx| {
+            database.restore_text(&closed.text, closed.cursor, window, cx)
+        });
+        let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
+        let mut tab = self.tab(untitled, Screen::Database(database));
+        // Its text isn't on disk any more: the next save writes it.
+        tab.saved_text = None;
+        let index = closed.index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.activate(index, window, cx);
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,10 +549,8 @@ impl MainWindow {
                 }
                 ConnectEvent::Cancel => this.leave_postgres_form(window, cx),
             });
-        let previous = match self.screen() {
-            Screen::Database(database) => Some(database.clone()),
-            _ => None,
-        };
+        // Showing the form again keeps the database it goes back to.
+        let previous = self.screen().database().cloned();
         self.set_screen(Screen::ConnectPostgres {
             form,
             previous,
@@ -513,10 +581,27 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A tab already on a database keeps it, and its text: the new one
+        // opens in a tab of its own.
+        let in_new_tab = self.screen().database().is_some();
+        if let Screen::ConnectPostgres {
+            previous: Some(previous),
+            ..
+        } = self.screen()
+        {
+            self.set_screen(Screen::Database(previous.clone()));
+        }
         let database = self.new_database(config, password, window, cx);
-        self.set_screen(Screen::Database(database));
-        self.save_soon(cx);
-        cx.notify();
+        if in_new_tab {
+            let untitled = next_untitled_number(self.tabs.iter().map(|tab| tab.untitled));
+            let tab = self.tab(untitled, Screen::Database(database));
+            self.tabs.insert(self.active + 1, tab);
+            self.activate(self.active + 1, window, cx);
+        } else {
+            self.set_screen(Screen::Database(database));
+            self.save_soon(cx);
+            cx.notify();
+        }
     }
 
     fn show_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -714,6 +799,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::show_postgres_form))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_active_tab))
+            .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_drop(cx.listener(Self::open_dropped_paths))

@@ -2,7 +2,7 @@
 
 use gpui_kit::{App, Menu, MenuItem};
 
-use crate::actions::{CloseTab, ConnectToPostgres, NewTab, OpenSqliteFile, Quit};
+use crate::actions::{CloseTab, ConnectToPostgres, NewTab, OpenSqliteFile, Quit, ReopenClosedTab};
 
 pub fn install(cx: &mut App) {
     cx.set_menus([
@@ -13,6 +13,7 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Connect to Postgres…", ConnectToPostgres),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
         ]),
     ]);
 }

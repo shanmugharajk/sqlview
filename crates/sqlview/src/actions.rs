@@ -27,6 +27,8 @@ actions!(
         NewTab,
         /// Close the tab showing.
         CloseTab,
+        /// Bring back the tab closed last.
+        ReopenClosedTab,
         /// Show the tab to the right.
         NextTab,
         /// Show the tab to the left.
@@ -43,6 +45,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
