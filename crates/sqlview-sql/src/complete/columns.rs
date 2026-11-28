@@ -771,12 +771,15 @@ impl<'a> Completer<'a> {
                 body,
                 origins,
                 ..
-            } => self.named_columns(columns, origins, body, depth),
+            } => self.named_columns(columns, origins, Some(body), depth),
+            SourceRelation::Renamed { columns, .. } => {
+                self.named_columns(columns, &[], None, depth)
+            }
             SourceRelation::Named { namespace, name } => {
                 if namespace.is_none()
                     && let Some(cte) = self.cte(name)
                 {
-                    return self.named_columns(&cte.columns, &cte.origins, &cte.body, depth);
+                    return self.named_columns(&cte.columns, &cte.origins, Some(&cte.body), depth);
                 }
                 self.find_relation(namespace.as_deref(), name)
                     .map(|(_, relation)| ColumnOf::all_of(relation))
@@ -786,12 +789,12 @@ impl<'a> Completer<'a> {
     }
 
     /// Columns a CTE or subquery's select list names. `*` expands to every
-    /// column of the tables its body reads, and `t.*` to those of `t`.
+    /// column of the tables its `body` reads, and `t.*` to those of `t`.
     pub(super) fn named_columns(
         &self,
         names: &'a [String],
         origins: &[Option<String>],
-        body: &Range<usize>,
+        body: Option<&Range<usize>>,
         depth: usize,
     ) -> Vec<ColumnOf<'a>> {
         const MAX_DEPTH: usize = 4;
@@ -799,7 +802,7 @@ impl<'a> Completer<'a> {
             .scope
             .all_sources
             .iter()
-            .filter(|source| source.group == *body)
+            .filter(|source| Some(&source.group) == body)
             .collect();
         // What the body reads, worked out once (not once per column, which
         // multiplies through a chain of CTEs).
@@ -910,6 +913,9 @@ impl<'a> Completer<'a> {
                         origins,
                         self.readers(body),
                     ),
+                    SourceRelation::Renamed { columns, .. } => {
+                        self.lineage(source.reference_name()?, columns, &[], Vec::new())
+                    }
                     SourceRelation::Named {
                         namespace: None,
                         name,
@@ -959,7 +965,7 @@ impl<'a> Completer<'a> {
                 SourceRelation::Named { namespace, name } => {
                     self.find_relation(namespace.as_deref(), name)
                 }
-                SourceRelation::Derived { .. } => None,
+                SourceRelation::Renamed { .. } | SourceRelation::Derived { .. } => None,
             })
             .collect();
         let columns: Vec<String> = view

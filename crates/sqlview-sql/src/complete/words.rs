@@ -211,8 +211,8 @@ impl Completer<'_> {
         }
     }
 
-    /// Keywords follow the case the user types: `sel` suggests `select`.
-    /// Keywords follow the case being typed, or else the case the statement already uses.
+    /// Keywords follow the case being typed (`sel` suggests `select`), or
+    /// else the case the statement already uses.
     pub(super) fn typing_lowercase(&self) -> bool {
         let prefix = &self.scope.prefix;
         if prefix.is_empty() {

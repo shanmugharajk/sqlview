@@ -102,11 +102,11 @@ fn pragma_values(pragma: &str) -> Option<&'static [&'static str]> {
 
 impl Before<'_> {
     /// The grammar of the statement's own kind, when it isn't a query.
-    pub(super) fn statement_words(&self, last: usize, typed: &str) -> Option<Next> {
+    pub(super) fn statement_words(&self, last: usize) -> Option<Next> {
         let first = self.tokens.word(0)?.to_ascii_uppercase();
         match first.as_str() {
             "PRAGMA" => self.pragma(last),
-            "CREATE" => self.create(last, typed),
+            "CREATE" => self.create(last),
             "DROP" => self.drop(last),
             "ALTER" => self.alter(last),
             "EXPLAIN" => self.explain(last),
@@ -248,7 +248,7 @@ impl Before<'_> {
         Some(next)
     }
 
-    fn create(&self, last: usize, typed: &str) -> Option<Next> {
+    fn create(&self, last: usize) -> Option<Next> {
         if last == 0 {
             return Some(Next::Only(match self.dialect {
                 Dialect::Sqlite => SQLITE_CREATE,
@@ -278,7 +278,7 @@ impl Before<'_> {
             return Some(Next::Nothing);
         }
         match kind.as_str() {
-            "TABLE" => self.create_table(last, kind_at, typed),
+            "TABLE" => self.create_table(last, kind_at),
             "INDEX" => self.create_index(last, kind_at),
             "TRIGGER" => self.create_trigger(last, kind_at),
             "VIEW" if self.name_ends_at(kind_at, last) => Some(Next::Only(&["AS"])),
@@ -307,7 +307,7 @@ impl Before<'_> {
             || (last == start + 2 && self.tokens.kind(start + 1) == Some(crate::TokenKind::Dot))
     }
 
-    fn create_table(&self, last: usize, kind_at: usize, _typed: &str) -> Option<Next> {
+    fn create_table(&self, last: usize, kind_at: usize) -> Option<Next> {
         if self.tokens.preceded_by(kind_at, "VIRTUAL")
             || self.tokens.is(kind_at.saturating_sub(1), "VIRTUAL")
         {

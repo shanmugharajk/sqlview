@@ -60,6 +60,13 @@ pub enum SourceRelation {
         namespace: Option<String>,
         name: String,
     },
+    /// A table or table function whose alias renames its columns
+    /// (`generate_series(1, 3) AS g (n)`): only the names it gives are known.
+    Renamed {
+        namespace: Option<String>,
+        name: String,
+        columns: Vec<String>,
+    },
     /// A subquery in `FROM`, with the columns its select list produces.
     Derived {
         columns: Vec<String>,
@@ -78,7 +85,7 @@ impl Source {
         match (&self.alias, &self.relation) {
             (Some(alias), _) => Some(alias),
             (None, SourceRelation::Named { name, .. }) => Some(name),
-            (None, SourceRelation::Derived { .. }) => None,
+            (None, SourceRelation::Renamed { .. } | SourceRelation::Derived { .. }) => None,
         }
     }
 }
@@ -346,8 +353,9 @@ impl<'a> Reader<'a> {
             .rev()
             .find(|&index| self.groups[index] == *group)
             .map_or(start, |last| last + 1);
-        self.select_list_names(start, end)
+        self.select_list_items(start, end)
             .into_iter()
+            .map(|(name, _)| name)
             .filter(|name| !name.ends_with('*'))
             .collect()
     }
@@ -412,19 +420,12 @@ impl<'a> Reader<'a> {
         ctes
     }
 
-    /// The column names a `SELECT` between token indexes `start..end` produces.
+    /// The items of the `SELECT` (or `RETURNING`) between token indexes
+    /// `start..end`: each one's output name, with the column it plainly reads, if any.
     ///
     /// Each item's name is its alias (`expr AS name` or `expr name`), or the
     /// last part of a column reference (`t.id` → `id`). `*` and `t.*` are kept
     /// as written, for the caller to expand.
-    fn select_list_names(&self, start: usize, end: usize) -> Vec<String> {
-        self.select_list_items(start, end)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect()
-    }
-
-    /// Each select-list item's name, with the column it plainly reads, if any.
     fn select_list_items(&self, start: usize, end: usize) -> Vec<(String, Option<String>)> {
         // The query's own select list, or what a data change returns.
         let group = self.groups.get(start).cloned();
@@ -712,20 +713,26 @@ impl<'a> Reader<'a> {
         if alias.is_some() && self.tokens.kind(alias_index + 1) == Some(TokenKind::OpenParen) {
             let close = self.matching_paren(alias_index + 1);
             let columns = self.tokens.names_in(alias_index + 2..close);
-            let (body, lateral, origins) = match relation {
+            relation = match relation {
+                SourceRelation::Named { namespace, name }
+                | SourceRelation::Renamed {
+                    namespace, name, ..
+                } => SourceRelation::Renamed {
+                    namespace,
+                    name,
+                    columns,
+                },
                 SourceRelation::Derived {
                     body,
                     lateral,
                     origins,
                     ..
-                } => (body, lateral, origins),
-                SourceRelation::Named { .. } => (0..0, false, Vec::new()),
-            };
-            relation = SourceRelation::Derived {
-                columns,
-                body,
-                lateral,
-                origins,
+                } => SourceRelation::Derived {
+                    columns,
+                    body,
+                    lateral,
+                    origins,
+                },
             };
         }
         Some(Source {
@@ -1040,7 +1047,11 @@ mod tests {
                         None => qualified,
                     }
                 }
-                (SourceRelation::Derived { columns, .. }, alias) => {
+                (
+                    SourceRelation::Renamed { columns, .. }
+                    | SourceRelation::Derived { columns, .. },
+                    alias,
+                ) => {
                     format!(
                         "({}) {}",
                         columns.join(","),

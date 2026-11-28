@@ -221,7 +221,7 @@ impl<'a> Before<'a> {
         let Some(last) = self.tokens.len().checked_sub(1) else {
             return None; // The statement's first word: the context offers statements.
         };
-        self.statement_words(last, typed)
+        self.statement_words(last)
             .or_else(|| self.after_word(last, typed))
             .or_else(|| self.naming(last))
             .or_else(|| self.in_parentheses(last))
@@ -469,7 +469,6 @@ impl<'a> Before<'a> {
             "UPDATE" => AFTER_UPDATE_TABLE,
             "FROM" if self.statement_is("DELETE") => AFTER_DELETE_TABLE,
             "USING" if self.statement_is("DELETE") => &["WHERE", "RETURNING"],
-            "INTO" if self.tokens.kind(last) == Some(TokenKind::CloseParen) => AFTER_INSERT_TABLE,
             "INTO" => AFTER_INSERT_TABLE,
             // Right after a bare table, people type its alias: stay out of the
             // way until two letters show they mean a keyword.
