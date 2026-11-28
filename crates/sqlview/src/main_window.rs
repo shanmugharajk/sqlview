@@ -13,6 +13,14 @@ pub struct MainWindow {
     welcome: Entity<Welcome>,
 }
 
+impl MainWindow {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            welcome: cx.new(|_| Welcome),
+        }
+    }
+}
+
 pub fn open(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -32,9 +40,7 @@ pub fn open(cx: &mut App) {
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         theme::observe_appearance_changes(window);
         startup_trace::quit_after_first_frame(window);
-        cx.new(|cx| MainWindow {
-            welcome: cx.new(|_| Welcome),
-        })
+        cx.new(MainWindow::new)
     });
     if let Err(error) = opened {
         eprintln!("sqlview could not open its window: {error:#}");
