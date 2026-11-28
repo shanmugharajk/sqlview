@@ -1,0 +1,17 @@
+# A local Postgres for developing and testing sqlview.
+#
+#   docker compose -f dev/compose.yaml up -d
+#
+# Connects at postgres://sqlview:sqlview@localhost:54329/shop
+# The sample schema in postgres-sample.sql loads on first start.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sqlview
+      POSTGRES_PASSWORD: sqlview
+      POSTGRES_DB: shop
+    ports:
+      - "54329:5432"
+    volumes:
+      - ./postgres-sample.sql:/docker-entrypoint-initdb.d/sample.sql:ro
