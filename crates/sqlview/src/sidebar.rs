@@ -15,7 +15,7 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::{ConnectionConfig, ObjectKind, Relation, RelationKind, Schema};
+use sqlview_driver::{ConnectionConfig, Namespace, ObjectKind, Relation, RelationKind, Schema};
 
 use crate::connection::{Connection, State};
 
@@ -268,7 +268,6 @@ impl Sidebar {
         };
 
         let filter = self.filter_text(cx);
-        let matches = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
         let mut elements = Vec::new();
         let show_namespace = schema.namespaces.len() > 1;
         for (namespace_index, namespace) in schema.namespaces.iter().enumerate() {
@@ -291,7 +290,7 @@ impl Sidebar {
                     .iter()
                     .enumerate()
                     .filter(|(_, relation)| {
-                        kinds.contains(&relation.kind) && matches(&relation.name)
+                        kinds.contains(&relation.kind) && passes(&relation.name, &filter)
                     })
                     .peekable();
                 if relations.peek().is_none() {
@@ -325,51 +324,34 @@ impl Sidebar {
                 }
             }
             // The rest, in groups that open on a click (or when filtering).
-            let functions: Vec<Member> = namespace
-                .functions
-                .iter()
-                .filter(|function| matches(&function.name))
-                .map(|function| Member {
-                    name: function.name.clone(),
-                    detail: Some(format!("({})", function.arguments)),
-                    definition: function.definition.clone(),
-                })
-                .collect();
-            let objects_of = |kind: ObjectKind| -> Vec<Member> {
-                namespace
-                    .objects
-                    .iter()
-                    .filter(|object| object.kind == kind && matches(&object.name))
-                    .map(|object| Member {
-                        name: object.name.clone(),
-                        detail: object.table.clone(),
-                        definition: object.definition.clone(),
-                    })
-                    .collect()
-            };
-            for (label, members) in [
-                ("Functions", functions),
-                ("Indexes", objects_of(ObjectKind::Index)),
-                ("Triggers", objects_of(ObjectKind::Trigger)),
-                ("Sequences", objects_of(ObjectKind::Sequence)),
+            // Rows are built only for open groups: a closed group of
+            // thousands of functions costs a count.
+            for group in [
+                Group::Functions,
+                Group::Indexes,
+                Group::Triggers,
+                Group::Sequences,
             ] {
-                if members.is_empty() {
+                let count = group_count(namespace, group, &filter);
+                if count == 0 {
                     continue;
                 }
+                let label = group.label();
                 // Remembered by the connection's key; named on screen by its
                 // place, like tables, so ids stay short and predictable.
-                let group = format!("{connection_key}|{}|{label}", namespace.name);
+                let group_key = format!("{connection_key}|{}|{label}", namespace.name);
                 let id = format!("{connection_index}:{:?}:{label}", namespace.name);
-                let open = !filter.is_empty() || self.expanded_groups.contains(&group);
+                let open = !filter.is_empty() || self.expanded_groups.contains(&group_key);
                 elements.push(self.render_group_heading(
-                    &group,
+                    &group_key,
                     &id,
                     heading_for(label),
-                    members.len(),
+                    count,
                     open,
                     cx,
                 ));
                 if open {
+                    let members = group_members(namespace, group, &filter);
                     for (index, member) in members.into_iter().enumerate() {
                         let id = format!("{id}:{index}");
                         elements.push(self.render_member(id, member, connection, cx));
@@ -402,7 +384,7 @@ impl Sidebar {
             relation.name.clone(),
         );
         let opened = connection.clone();
-        let definition = relation_definition(connection, namespace_name, relation, cx);
+        let names = (namespace_name.to_string(), relation.name.clone());
         let sidebar = cx.entity().downgrade();
         let shown = connection.clone();
         let icon = if relation.kind == RelationKind::Table {
@@ -453,9 +435,10 @@ impl Sidebar {
             .child(Icon::default().path(icon).xsmall().text_color(muted))
             .child(div().truncate().child(relation.name.clone()));
 
-        // Right-click for its definition, when the database keeps one.
-        let row = row.context_menu(move |menu, _, _| {
-            let Some(sql) = definition.clone() else {
+        // Right-click for its definition, when the database keeps one. It's
+        // worked out when the menu opens, not on every render.
+        let row = row.context_menu(move |menu, _, cx| {
+            let Some(sql) = relation_definition(&shown, &names.0, &names.1, cx) else {
                 return menu;
             };
             let (sidebar, shown) = (sidebar.clone(), shown.clone());
@@ -506,9 +489,11 @@ impl Sidebar {
 fn relation_definition(
     connection: &Entity<Connection>,
     namespace: &str,
-    relation: &Relation,
+    name: &str,
     cx: &App,
 ) -> Option<String> {
+    let schema = connection.read(cx).schema()?;
+    let relation = schema.relation(namespace, name)?;
     let definition = relation.definition.as_ref()?;
     if definition.trim_start().to_uppercase().starts_with("CREATE") {
         return Some(definition.clone());
@@ -524,6 +509,83 @@ fn relation_definition(
         "CREATE {kind} {name} AS\n{}",
         definition.trim_start()
     ))
+}
+
+/// The groups under each schema, after its tables and views.
+#[derive(Clone, Copy)]
+enum Group {
+    Functions,
+    Indexes,
+    Triggers,
+    Sequences,
+}
+
+impl Group {
+    fn label(self) -> &'static str {
+        match self {
+            Group::Functions => "Functions",
+            Group::Indexes => "Indexes",
+            Group::Triggers => "Triggers",
+            Group::Sequences => "Sequences",
+        }
+    }
+
+    /// The kind of schema object the group lists; `None` for functions.
+    fn object_kind(self) -> Option<ObjectKind> {
+        match self {
+            Group::Functions => None,
+            Group::Indexes => Some(ObjectKind::Index),
+            Group::Triggers => Some(ObjectKind::Trigger),
+            Group::Sequences => Some(ObjectKind::Sequence),
+        }
+    }
+}
+
+/// Whether `name` passes the filter (lowercased; empty passes everything).
+fn passes(name: &str, filter: &str) -> bool {
+    filter.is_empty() || name.to_lowercase().contains(filter)
+}
+
+/// How many of the group's members pass the filter.
+fn group_count(namespace: &Namespace, group: Group, filter: &str) -> usize {
+    match group.object_kind() {
+        None => namespace
+            .functions
+            .iter()
+            .filter(|function| passes(&function.name, filter))
+            .count(),
+        Some(kind) => namespace
+            .objects
+            .iter()
+            .filter(|object| object.kind == kind && passes(&object.name, filter))
+            .count(),
+    }
+}
+
+/// The group's members that pass the filter, as rows to show.
+fn group_members(namespace: &Namespace, group: Group, filter: &str) -> Vec<Member> {
+    match group.object_kind() {
+        None => namespace
+            .functions
+            .iter()
+            .filter(|function| passes(&function.name, filter))
+            .map(|function| Member {
+                name: function.name.clone(),
+                detail: Some(format!("({})", function.arguments)),
+                definition: function.definition.clone(),
+            })
+            .collect(),
+        Some(kind) => namespace
+            .objects
+            .iter()
+            .filter(|object| object.kind == kind && passes(&object.name, filter))
+            .map(|object| Member {
+                name: object.name.clone(),
+                detail: object.table.clone(),
+                definition: object.definition.clone(),
+            })
+            .collect(),
+    }
 }
 
 /// A function, index, trigger or sequence, as a group lists it.

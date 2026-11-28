@@ -17,7 +17,7 @@ pub mod scope;
 mod statements;
 mod tokens;
 
-pub use classify::StatementKind;
+pub use classify::{StatementKind, ends_a_transaction};
 pub use danger::dangers;
 pub use dialect::Dialect;
 pub use keywords::is_keyword;

@@ -44,6 +44,26 @@ impl StatementKind {
     }
 }
 
+/// Whether `sql` (one or more statements) ends a transaction or rolls part
+/// of one back, which can undo schema changes: `COMMIT`, `END`, `ROLLBACK`
+/// (with or without `TO SAVEPOINT`), `ABORT`.
+pub fn ends_a_transaction(sql: &str, dialect: Dialect) -> bool {
+    crate::split_statements(sql, dialect)
+        .into_iter()
+        .any(|range| {
+            let statement = &sql[range];
+            let first_word = tokenize(statement, dialect)
+                .into_iter()
+                .find(|token| !token.is_trivia())
+                .filter(|token| token.kind == TokenKind::Word)
+                .map(|token| statement[token.range].to_ascii_uppercase());
+            matches!(
+                first_word.as_deref(),
+                Some("COMMIT" | "END" | "ROLLBACK" | "ABORT")
+            )
+        })
+}
+
 fn kind_of_keyword(word: &str) -> StatementKind {
     let is_any = |keywords: &[&str]| {
         keywords
@@ -77,6 +97,16 @@ fn kind_of_keyword(word: &str) -> StatementKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_which_statements_end_a_transaction() {
+        let ends = |sql| ends_a_transaction(sql, Dialect::Postgres);
+        assert!(ends("COMMIT"));
+        assert!(ends("UPDATE t SET a = 1; rollback to savepoint s"));
+        assert!(!ends("BEGIN"));
+        assert!(!ends("SAVEPOINT s; RELEASE s"));
+        assert!(!ends("SELECT 'COMMIT'"));
+    }
 
     fn kind(sql: &str) -> StatementKind {
         StatementKind::of(sql, Dialect::Postgres)

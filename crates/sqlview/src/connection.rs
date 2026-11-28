@@ -230,6 +230,8 @@ impl Connection {
                         let schema = Arc::new(schema);
                         crate::schema_cache::save(this.saved.key(), schema.clone(), cx);
                         this.schema = Some(schema);
+                        // The live schema replaces the cached one; don't keep both.
+                        this.cached_schema = None;
                     }
                     // Only an open connection's error is about reading the
                     // tables; otherwise connecting failed, and says so itself.

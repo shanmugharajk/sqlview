@@ -96,6 +96,10 @@ struct Run {
     cut_off: bool,
     /// Whether a statement may have changed tables or views, so the sidebar should reload.
     schema_may_have_changed: bool,
+    /// Whether the SQL ends a transaction or rolls one back: only then can a
+    /// transaction statement change the schema (by undoing DDL). A `BEGIN`
+    /// or `SAVEPOINT` never does, and reloading a big schema isn't free.
+    ends_a_transaction: bool,
 }
 
 enum RunOutcome {
@@ -395,9 +399,11 @@ impl QueryTab {
         self.history = None;
         let execution = session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
+        let ends_a_transaction = sqlview_sql::ends_a_transaction(&sql, self.dialect);
         self.run = RunState::Running(Run {
             id,
             started: Instant::now(),
+            ends_a_transaction,
             sql,
             editor_start,
             first_rows_after: None,
@@ -493,11 +499,11 @@ impl QueryTab {
                 run.statements_done += 1;
                 run.rows_affected += summary.rows_affected.unwrap_or(0);
                 run.cut_off |= summary.stopped_early;
-                // A rollback can undo DDL, so it counts too.
-                run.schema_may_have_changed |= matches!(
-                    summary.kind,
-                    StatementKind::SchemaChange | StatementKind::Transaction
-                );
+                run.schema_may_have_changed |= match summary.kind {
+                    StatementKind::SchemaChange => true,
+                    StatementKind::Transaction => run.ends_a_transaction,
+                    _ => false,
+                };
             }
             ExecutionUpdate::Event(ExecutionEvent::Notice(_)) => {}
             ExecutionUpdate::Transaction(open) => self.in_transaction = open,
