@@ -58,6 +58,7 @@ pub fn open(
         tls,
         notices,
         in_transaction: false,
+        cancels_in_flight: Default::default(),
     })
 }
 

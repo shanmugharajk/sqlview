@@ -11,7 +11,10 @@ mod schema;
 mod types;
 mod url;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use postgres_native_tls::MakeTlsConnector;
 use sqlview_driver::{
@@ -32,7 +35,12 @@ pub struct PostgresSession {
     /// Notices (`RAISE NOTICE`, warnings) the server sent, waiting to be reported.
     notices: mpsc::Receiver<String>,
     in_transaction: bool,
+    /// Cancels sent from other threads that the server hasn't received yet.
+    cancels_in_flight: Arc<AtomicUsize>,
 }
+
+/// How long a statement waits for an earlier cancel to be delivered before starting.
+const CANCEL_DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Session for PostgresSession {
     fn dialect(&self) -> Dialect {
@@ -45,14 +53,19 @@ impl Session for PostgresSession {
         on_event: &mut dyn FnMut(ExecutionEvent) -> Flow,
     ) -> Result<(), ExecutionError> {
         for statement in sqlview_sql::split_statements(sql, Dialect::Postgres) {
+            self.wait_for_cancels_to_land();
             let text = &sql[statement.clone()];
-            let cancel = self.client.cancel_token();
+            let stopper = execute::Stopper {
+                token: self.client.cancel_token(),
+                tls: &self.tls,
+                in_transaction: self.in_transaction,
+            };
             let outcome = self.runtime.block_on(execute::run_statement(
                 &self.client,
                 text,
                 statement.start,
                 on_event,
-                || cancel_in_background(cancel.clone(), self.tls.clone()),
+                stopper,
             ));
             self.report_notices(on_event);
             if outcome.is_err() && self.client.is_closed() {
@@ -84,11 +97,24 @@ impl Session for PostgresSession {
         Box::new(PostgresCancelHandle {
             token: self.client.cancel_token(),
             tls: self.tls.clone(),
+            in_flight: self.cancels_in_flight.clone(),
         })
     }
 }
 
 impl PostgresSession {
+    /// A cancel is a separate connection to the server that interrupts
+    /// whatever is running when it arrives. Waiting for any sent earlier keeps
+    /// one from landing on the statement about to start.
+    fn wait_for_cancels_to_land(&self) {
+        let started = Instant::now();
+        while self.cancels_in_flight.load(Ordering::Acquire) > 0
+            && started.elapsed() < CANCEL_DELIVERY_TIMEOUT
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn report_notices(&self, on_event: &mut dyn FnMut(ExecutionEvent) -> Flow) {
         for notice in self.notices.try_iter() {
             on_event(ExecutionEvent::Notice(notice));
@@ -122,24 +148,25 @@ fn transaction_state_after(statement: &str, was_in_transaction: bool) -> bool {
 struct PostgresCancelHandle {
     token: CancelToken,
     tls: MakeTlsConnector,
+    in_flight: Arc<AtomicUsize>,
 }
 
 impl CancelHandle for PostgresCancelHandle {
     fn cancel(&self) {
-        cancel_in_background(self.token.clone(), self.tls.clone());
+        let (token, tls, in_flight) =
+            (self.token.clone(), self.tls.clone(), self.in_flight.clone());
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            if let Ok(runtime) = runtime {
+                // If the cancel can't reach the server, the statement simply runs to the end.
+                let _ = runtime.block_on(token.cancel_query(tls));
+            }
+            in_flight.fetch_sub(1, Ordering::AcqRel);
+        });
     }
-}
-
-fn cancel_in_background(token: CancelToken, tls: MakeTlsConnector) {
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        if let Ok(runtime) = runtime {
-            // If the cancel can't reach the server, the statement simply runs to the end.
-            let _ = runtime.block_on(token.cancel_query(tls));
-        }
-    });
 }
 
 #[cfg(test)]
