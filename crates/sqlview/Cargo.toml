@@ -15,6 +15,7 @@ sqlview-sql = { path = "../sqlview-sql" }
 sqlview-sqlite = { path = "../sqlview-sqlite" }
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

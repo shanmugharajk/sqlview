@@ -13,6 +13,7 @@ STARTUP_BUDGET_MS=20      # over the empty AppKit window
 SIZE_BUDGET_MB=50
 IDLE_MEMORY_BUDGET_MB=60  # provisional, measured on the welcome screen
 IDLE_CPU_BUDGET_SECONDS=0.05  # CPU time used over 10 idle seconds
+LARGE_RESULT_BUDGET_MB=96  # memory growth for 1M rows x 5 columns
 
 APP=target/dist/sqlview.app
 BINARY="$APP/Contents/MacOS/sqlview"
@@ -37,6 +38,8 @@ stats() {
 
 echo "Building…"
 cargo xtask bundle >/dev/null
+[[ -f target/bench/bench.db ]] || cargo xtask bench-db >/dev/null
+cargo build --quiet --release -p sqlview --example result_memory
 # The floor runs from an app bundle too, because macOS does extra launch work
 # for bundled apps (about 30 ms on our test machine).
 mkdir -p "$FLOOR_APP/Contents/MacOS"
@@ -104,5 +107,10 @@ is_within "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" && ok=1 || ok=0
 report "idle memory" "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" MB "$ok"
 is_within "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" && ok=1 || ok=0
 report "idle CPU (10 s)" "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" s "$ok"
+
+# A large result: every row of 1M orders, loaded the way the app loads them.
+large_result_mb=$(target/release/examples/result_memory target/bench/bench.db | awk '/footprint growth/ { print $3 }')
+is_within "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" && ok=1 || ok=0
+report "1M-row result memory" "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" MB "$ok"
 
 exit "$failures"
