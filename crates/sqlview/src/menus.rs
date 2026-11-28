@@ -1,0 +1,25 @@
+//! The macOS menu bar.
+
+use gpui_kit::{App, Menu, MenuItem};
+
+use crate::actions::{ConnectToPostgres, OpenSqliteFile, Quit};
+
+pub fn install(cx: &mut App) {
+    cx.set_menus([
+        Menu::new("sqlview").items([MenuItem::action("Quit sqlview", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Open SQLite File…", OpenSqliteFile),
+            MenuItem::action("Connect to Postgres…", ConnectToPostgres),
+        ]),
+    ]);
+}
+
+/// sqlview is a single-window app for now: closing the window quits it.
+pub fn quit_when_the_window_closes(cx: &mut App) {
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}

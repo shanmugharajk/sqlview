@@ -37,7 +37,7 @@ impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        warm_fonts_after_first_frame(window);
+        finish_setup_after_first_frame(window);
         Self {
             screen: Screen::Welcome(cx.new(|_| Welcome)),
             focus_handle,
@@ -218,11 +218,12 @@ pub fn open(to_open: Option<String>, cx: &mut App) {
     trace::mark("window open");
 }
 
-/// Loads the fonts the database screen uses, but the welcome screen doesn't,
-/// right after the first frame. Loading a font costs a few milliseconds, so
-/// doing it now keeps that cost off the moment a database opens.
-fn warm_fonts_after_first_frame(window: &Window) {
+/// Work nobody needs before the window appears, done right after its first
+/// frame: the menu bar, and the fonts the database screen uses but the welcome
+/// screen doesn't (loading a font costs a few milliseconds).
+fn finish_setup_after_first_frame(window: &Window) {
     window.on_next_frame(|window, cx| {
+        crate::menus::install(cx);
         let theme = cx.theme();
         let fonts = [
             font(theme.mono_font_family.clone()),
