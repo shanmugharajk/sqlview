@@ -316,3 +316,53 @@ fn measure_schema_load() {
         println!("{sql}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     }
 }
+
+#[test]
+fn no_prepared_statements_are_left_on_the_server() {
+    let Some(mut session) = connect() else { return };
+    let script = "CREATE TEMP TABLE t (n int);".to_string()
+        + &"INSERT INTO t VALUES (1);".repeat(50)
+        + "SELECT * FROM t; SELECT 'paid'::sales.order_status FROM generate_series(1, 3000);";
+    session.execute(&script, &mut |_| Flow::Continue).unwrap();
+    let (_, batches) = query(
+        &mut session,
+        "SELECT count(*) FROM pg_prepared_statements \
+         WHERE statement NOT LIKE '%pg_prepared_statements%' \
+           AND statement NOT LIKE 'SELECT t.typname%' \
+           AND statement NOT LIKE 'SELECT enumlabel%' \
+           AND statement NOT LIKE 'SELECT attname%'",
+    );
+    // Only tokio-postgres's own type lookups (prepared once per connection, on
+    // purpose) and this query itself may remain; every statement we ran is closed.
+    assert_eq!(batches[0].cell(0, 0), Cell::Int(0));
+}
+
+#[test]
+fn stopping_early_inside_a_transaction_keeps_it_usable() {
+    let Some(mut session) = connect() else { return };
+    session.execute("BEGIN", &mut |_| Flow::Continue).unwrap();
+    session
+        .execute(
+            "SELECT g FROM generate_series(1, 200000) g",
+            &mut |event| match event {
+                ExecutionEvent::Rows(_) => Flow::Stop,
+                _ => Flow::Continue,
+            },
+        )
+        .unwrap();
+    // A cancel would have aborted the transaction; this would then fail with 25P02.
+    query(&mut session, "SELECT 1");
+    session
+        .execute("ROLLBACK", &mut |_| Flow::Continue)
+        .unwrap();
+}
+
+#[test]
+fn a_custom_type_is_typed_once_it_has_been_looked_up() {
+    let Some(mut session) = connect() else { return };
+    let sql = "SELECT 'paid'::sales.order_status AS status, 1 AS n FROM generate_series(1, 3000)";
+    query(&mut session, sql); // Looks the enum up, past the first batch.
+    let (columns, _) = query(&mut session, sql);
+    assert_eq!(columns[0].type_name, "order_status");
+    assert_eq!(columns[1].kind, TypeKind::Numeric);
+}

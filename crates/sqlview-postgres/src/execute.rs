@@ -6,23 +6,31 @@
 //! own text form. The types decide how values are shown; the text guarantees
 //! every type, including extension types, shows exactly as Postgres prints it.
 //!
-//! One subtlety: for a type Postgres doesn't build in (an enum, a domain),
-//! preparing needs extra lookups, and those queue behind the running query.
-//! So while we wait for the types we keep reading the query's messages, or
-//! the connection would stall with both sides waiting. If the types take
-//! longer than a batch of rows, the result is shown untyped instead.
+//! Two rules keep the connection healthy:
+//! - The prepare is always driven alongside reading the query's messages.
+//!   tokio-postgres buffers only a little per request, so if either one were
+//!   left unread the connection would stall with both sides waiting. (For a
+//!   type Postgres doesn't build in, like an enum, preparing needs extra
+//!   lookups that queue behind the running query.)
+//! - Every prepare that starts also finishes, so its statement is closed on
+//!   the server and its types are cached. Statements that can never return
+//!   rows (DDL, transaction control) skip the prepare altogether.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::pin::Pin;
 
+use futures_util::StreamExt;
 use futures_util::future::Either;
-use futures_util::{Stream, StreamExt, pin_mut};
+use postgres_native_tls::MakeTlsConnector;
 use sqlview_driver::{
     Column, Dialect, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementKind,
     StatementSummary, TypeKind,
 };
 use tokio_postgres::error::{ErrorPosition, SqlState};
-use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow, Statement};
+use tokio_postgres::{
+    CancelToken, Client, SimpleQueryMessage, SimpleQueryRow, SimpleQueryStream, Statement,
+};
 
 use crate::types::{CellKind, classify, push_cell};
 
@@ -30,59 +38,47 @@ use crate::types::{CellKind, classify, push_cell};
 const MAX_ROWS_PER_BATCH: usize = 1024;
 const MAX_BATCH_BYTES: usize = 1024 * 1024;
 
+/// How to stop the server sending rows when the caller has seen enough.
+pub struct Stopper<'a> {
+    pub token: CancelToken,
+    pub tls: &'a MakeTlsConnector,
+    /// Inside a transaction a cancel would abort it, so the rest of the rows
+    /// are read and dropped instead.
+    pub in_transaction: bool,
+}
+
 /// Runs `statement`, which starts at byte `offset` of the submitted SQL.
-///
-/// `cancel` is called if the caller stops reading rows, so the server stops
-/// sending them.
 pub async fn run_statement(
     client: &Client,
     statement: &str,
     offset: usize,
     on_event: &mut dyn FnMut(ExecutionEvent) -> Flow,
-    cancel: impl Fn(),
+    stopper: Stopper<'_>,
 ) -> Result<(), ExecutionError> {
     let range = offset..offset + statement.len();
     let kind = StatementKind::of(statement, Dialect::Postgres);
-    // Poll the prepare once so its request goes out first, then send the query.
-    let mut prepare = Box::pin(client.prepare(statement));
-    let _ = futures_util::poll!(prepare.as_mut());
-    let messages = client
-        .simple_query_raw(statement)
+    let mut incoming = Incoming::start(client, statement, kind)
         .await
         .map_err(|error| execution_error(&error, statement, offset))?;
-    pin_mut!(messages);
-
-    let mut prepare = Some(prepare);
-    let mut prepared: Option<Statement> = None;
-    let mut buffered = VecDeque::new();
-    // A finished stream must not be polled again; tokio-postgres would report "connection closed".
-    let mut stream_ended = false;
     let mut result: Option<ResultInProgress> = None;
     let mut stopped_early = false;
     let mut rows_affected = None;
 
     loop {
-        let message = match buffered.pop_front() {
-            Some(message) => message,
-            None if stream_ended => break,
-            None => match messages.next().await {
-                Some(message) => message,
-                None => break,
-            },
-        };
-        let message = match message {
-            Ok(message) => message,
-            Err(error) if stopped_early && is_cancelled(&error) => break,
-            Err(error) => return Err(execution_error(&error, statement, offset)),
+        let message = match incoming.next().await {
+            None => break,
+            Some(Ok(message)) => message,
+            Some(Err(error)) if stopped_early && is_cancelled(&error) => break,
+            Some(Err(error)) => {
+                incoming.finish_prepare().await;
+                return Err(execution_error(&error, statement, offset));
+            }
         };
         match message {
             SimpleQueryMessage::RowDescription(names) => {
-                if let Some(pending) = prepare.take() {
-                    (prepared, stream_ended) =
-                        wait_for_types(pending, messages.as_mut(), &mut buffered).await;
-                }
-                let columns = describe_columns(&names, prepared.as_ref());
-                result = Some(ResultInProgress::new(&columns));
+                let typed = incoming.types().await;
+                let (columns, cell_kinds) = describe_columns(&names, typed.as_ref());
+                result = Some(ResultInProgress::new(cell_kinds));
                 on_event(ExecutionEvent::ResultStarted {
                     statement: range.clone(),
                     columns,
@@ -95,16 +91,21 @@ pub async fn run_statement(
                 result.push(&row);
                 if result.is_full() && on_event(ExecutionEvent::Rows(result.take())) == Flow::Stop {
                     stopped_early = true;
-                    cancel();
+                    if !stopper.in_transaction {
+                        // Waiting for the cancel to be delivered keeps it from
+                        // landing on whatever runs next.
+                        let _ = stopper.token.cancel_query(stopper.tls.clone()).await;
+                    }
                 }
             }
-            SimpleQueryMessage::Row(_) => {} // Rows still in flight after we asked to stop.
+            SimpleQueryMessage::Row(_) => {} // Rows still in flight after we stopped.
             SimpleQueryMessage::CommandComplete(count) => {
                 rows_affected = (kind == StatementKind::DataChange).then_some(count);
             }
             _ => {}
         }
     }
+    incoming.finish_prepare().await;
 
     if let Some(mut result) = result
         && !stopped_early
@@ -126,28 +127,116 @@ pub async fn run_statement(
     }
 }
 
-/// Waits for the prepared statement's column types while still reading the
-/// query's messages into `buffered`, so the connection never stalls. Gives up
-/// on the types after a batch's worth of messages; some statements can't be
-/// prepared at all, and either way their columns are shown untyped.
-///
-/// Returns the prepared statement, if any, and whether the query's stream ended.
-async fn wait_for_types<F>(
-    mut prepare: Pin<Box<F>>,
-    mut messages: Pin<&mut impl Stream<Item = Result<SimpleQueryMessage, tokio_postgres::Error>>>,
-    buffered: &mut VecDeque<Result<SimpleQueryMessage, tokio_postgres::Error>>,
-) -> (Option<Statement>, bool)
-where
-    F: Future<Output = Result<Statement, tokio_postgres::Error>>,
-{
-    while buffered.len() < MAX_ROWS_PER_BATCH {
-        match futures_util::future::select(prepare.as_mut(), messages.next()).await {
-            Either::Left((prepared, _)) => return (prepared.ok(), false),
-            Either::Right((Some(message), _)) => buffered.push_back(message),
-            Either::Right((None, _)) => return (prepare.await.ok(), true),
+type Prepare<'a> = Pin<Box<dyn Future<Output = Result<Statement, tokio_postgres::Error>> + 'a>>;
+type Message = Result<SimpleQueryMessage, tokio_postgres::Error>;
+
+/// A running statement's messages, read while its prepare (if any) is driven
+/// to completion in step.
+struct Incoming<'a> {
+    messages: Pin<Box<SimpleQueryStream>>,
+    /// The prepare still in flight.
+    prepare: Option<Prepare<'a>>,
+    /// What the prepare produced, once it has.
+    prepared: Option<Statement>,
+    /// Messages read while waiting for the types, not yet handed out.
+    buffered: VecDeque<Message>,
+    /// A finished stream must not be polled again; tokio-postgres would say "connection closed".
+    ended: bool,
+}
+
+impl<'a> Incoming<'a> {
+    /// Sends the prepare (if the statement can return rows) and then the query.
+    async fn start(
+        client: &'a Client,
+        statement: &'a str,
+        kind: StatementKind,
+    ) -> Result<Incoming<'a>, tokio_postgres::Error> {
+        let can_return_rows = !matches!(
+            kind,
+            StatementKind::SchemaChange | StatementKind::Transaction
+        );
+        let mut prepare: Option<Prepare<'a>> =
+            can_return_rows.then(|| Box::pin(client.prepare(statement)) as Prepare<'a>);
+        let mut prepared = None;
+        // Poll the prepare once so its request goes out ahead of the query.
+        if let Some(pending) = prepare.as_mut()
+            && let std::task::Poll::Ready(done) = futures_util::poll!(pending.as_mut())
+        {
+            prepared = done.ok();
+            prepare = None;
+        }
+        let messages = match client.simple_query_raw(statement).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                if let Some(prepare) = prepare {
+                    let _ = prepare.await;
+                }
+                return Err(error);
+            }
+        };
+        Ok(Incoming {
+            messages: Box::pin(messages),
+            prepare,
+            prepared,
+            buffered: VecDeque::new(),
+            ended: false,
+        })
+    }
+
+    /// The next message, driving the prepare along the way.
+    async fn next(&mut self) -> Option<Message> {
+        if let Some(message) = self.buffered.pop_front() {
+            return Some(message);
+        }
+        if self.ended {
+            return None;
+        }
+        loop {
+            let Some(prepare) = self.prepare.as_mut() else {
+                let message = self.messages.next().await;
+                self.ended = message.is_none();
+                return message;
+            };
+            match futures_util::future::select(prepare.as_mut(), self.messages.next()).await {
+                Either::Left((done, _)) => {
+                    self.prepared = done.ok();
+                    self.prepare = None;
+                }
+                Either::Right((message, _)) => {
+                    self.ended = message.is_none();
+                    return message;
+                }
+            }
         }
     }
-    (None, false)
+
+    /// The column types, waiting for the prepare while buffering up to a
+    /// batch of messages. `None` if it can't be prepared, or takes too long.
+    async fn types(&mut self) -> Option<Statement> {
+        while self.prepare.is_some() && self.buffered.len() < MAX_ROWS_PER_BATCH && !self.ended {
+            let prepare = self.prepare.as_mut().expect("checked above");
+            match futures_util::future::select(prepare.as_mut(), self.messages.next()).await {
+                Either::Left((done, _)) => {
+                    self.prepared = done.ok();
+                    self.prepare = None;
+                }
+                Either::Right((Some(message), _)) => self.buffered.push_back(message),
+                Either::Right((None, _)) => self.ended = true,
+            }
+        }
+        if self.ended {
+            self.finish_prepare().await;
+        }
+        self.prepared.clone()
+    }
+
+    /// Lets the prepare run to the end, so its statement is closed on the
+    /// server and any type it looked up is cached for next time.
+    async fn finish_prepare(&mut self) {
+        if let Some(prepare) = self.prepare.take() {
+            self.prepared = prepare.await.ok();
+        }
+    }
 }
 
 /// A result's rows being collected into batches.
@@ -157,8 +246,7 @@ struct ResultInProgress {
 }
 
 impl ResultInProgress {
-    fn new(columns: &[Column]) -> Self {
-        let cell_kinds = columns.iter().map(cell_kind_for).collect::<Vec<_>>();
+    fn new(cell_kinds: Vec<CellKind>) -> Self {
         let batch = RowBatch::with_capacity(cell_kinds.len(), MAX_ROWS_PER_BATCH);
         Self { cell_kinds, batch }
     }
@@ -182,48 +270,41 @@ impl ResultInProgress {
     }
 }
 
-/// Column names from the result, with types from the prepared statement when
-/// it matches the result's shape.
+/// The result's columns, and how to store each one's values. Names come from
+/// the result; types from the prepared statement, when it matches the shape.
 fn describe_columns(
     names: &[tokio_postgres::SimpleColumn],
     prepared: Option<&Statement>,
-) -> Vec<Column> {
+) -> (Vec<Column>, Vec<CellKind>) {
     let types = prepared
         .map(Statement::columns)
         .filter(|typed| typed.len() == names.len());
     names
         .iter()
         .enumerate()
-        .map(
-            |(index, name)| match types.map(|typed| typed[index].type_()) {
-                Some(ty) => Column {
-                    name: name.name().to_string(),
-                    type_name: ty.name().to_string(),
-                    kind: classify(ty).0,
-                },
-                None => Column {
-                    name: name.name().to_string(),
-                    type_name: String::new(),
-                    kind: TypeKind::Other,
-                },
-            },
-        )
-        .collect()
-}
-
-fn cell_kind_for(column: &Column) -> CellKind {
-    match column.kind {
-        // Recover the exact cell kind from the type name we kept.
-        TypeKind::Numeric => match column.type_name.as_str() {
-            "int2" | "int4" | "int8" | "oid" => CellKind::Int,
-            "float4" | "float8" => CellKind::Float,
-            _ => CellKind::Decimal,
-        },
-        TypeKind::Boolean => CellKind::Bool,
-        TypeKind::Binary => CellKind::Bytes,
-        TypeKind::Text => CellKind::Text,
-        _ => CellKind::Other,
-    }
+        .map(|(index, name)| {
+            let name = name.name().to_string();
+            match types.map(|typed| typed[index].type_()) {
+                Some(ty) => {
+                    let (kind, cell_kind) = classify(ty);
+                    let column = Column {
+                        name,
+                        type_name: ty.name().to_string(),
+                        kind,
+                    };
+                    (column, cell_kind)
+                }
+                None => {
+                    let column = Column {
+                        name,
+                        type_name: String::new(),
+                        kind: TypeKind::Other,
+                    };
+                    (column, CellKind::Other)
+                }
+            }
+        })
+        .unzip()
 }
 
 fn is_cancelled(error: &tokio_postgres::Error) -> bool {
