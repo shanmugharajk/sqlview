@@ -6,9 +6,9 @@ use std::time::Instant;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{ExecutionEvent, Flow, PostgresConfig, Session, SslMode};
 
@@ -364,7 +364,7 @@ impl Render for PostgresConnect {
                                 })),
                         )
                         .child(
-                            Switch::new("read-only")
+                            Checkbox::new("read-only")
                                 .checked(self.read_only)
                                 .label("Read-only: nothing can be changed by accident")
                                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -403,24 +403,34 @@ impl Render for PostgresConnect {
 }
 
 impl PostgresConnect {
+    /// The TLS choices as one segmented control: the choice stands out, the rest stay quiet.
     fn render_ssl_modes(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
+        let theme = cx.theme();
+        let segments = div()
             .flex()
-            .gap(px(4.))
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(theme.radius)
+            .bg(theme.muted)
+            .border_1()
+            .border_color(theme.border)
             .children(SSL_MODES.iter().map(|(mode, label, meaning)| {
                 let mode = *mode;
+                let chosen = self.ssl_mode == mode;
                 Button::new(SharedString::from(format!("ssl-{label}")))
                     .label(*label)
                     .tooltip(*meaning)
                     .small()
                     .ghost()
-                    .selected(self.ssl_mode == mode)
+                    .when(!chosen, |button| button.text_color(theme.muted_foreground))
+                    .selected(chosen)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ssl_mode = mode;
                         cx.notify();
                     }))
-            }))
-            .into_any_element()
+            }));
+        // A row, so the control is as wide as its choices, not the form.
+        div().flex().child(segments).into_any_element()
     }
 
     fn render_test_result(&self, cx: &mut Context<Self>) -> impl IntoElement {
