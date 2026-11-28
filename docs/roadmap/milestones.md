@@ -61,7 +61,9 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Values an enum or `CHECK` allows, in every comparison and `VALUES` row
 - ✅ The database's own functions with their signatures; tables a script creates; SQLite's catalog
 - ✅ A third blind round on ranking quality: 145 → 218 of 220
-- ⬜ Keystroke-to-menu time measured in the running app
+- ✅ A completion keystroke measured end to end, with a budget: 0.72 ms on a 2,400-line script (≤ 5 ms)
+- ✅ Independent code review: crashes, stalls and misreadings fixed ([review](../discussions/completion-code-review.md))
+- 🚧 One shared token reader across the engine (refactor, no behaviour change)
 
 ## Next · Design pass 🚧
 
