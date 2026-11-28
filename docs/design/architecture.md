@@ -7,10 +7,10 @@ sqlview is a Cargo workspace. The app crate is the only one that knows about GPU
 ```
 crates/
   sqlview/            the macOS app: windows, views, actions, themes (GPUI + gpui-component)
-  sqlview-driver/     (planned) the driver abstraction: sessions, execution events, values, schema, row edits
-  sqlview-sqlite/     (planned) the SQLite driver (rusqlite, bundled SQLite)
-  sqlview-postgres/   (planned) the Postgres driver (tokio-postgres, TLS through macOS Security.framework)
-  sqlview-sql/        (planned) SQL language tools: lexer, statement splitting, scope, completion, formatting
+  sqlview-driver/     the driver abstraction: sessions, execution events, values, schema
+  sqlview-sqlite/     the SQLite driver (rusqlite, bundled SQLite)
+  sqlview-postgres/   the Postgres driver (tokio-postgres, TLS through macOS Security.framework)
+  sqlview-sql/        SQL language tools: lexer, statement splitting and classification; (planned) completion, formatting
   sqlview-store/      (planned) what we remember between launches: tabs, workspaces, recents, history, schema cache
 xtask/                developer tasks: `cargo xtask icon`, `cargo xtask bundle`
 assets/brand/         the icon and palette
@@ -18,15 +18,15 @@ scripts/              budget checks
 docs/                 this file, the roadmap, research, the decision log and experiments
 ```
 
-Dependencies point one way: `sqlview` → `sqlview-{sqlite,postgres,sql,store}` → `sqlview-driver`. The UI receives a `Box<dyn Driver>` and never names SQLite or Postgres.
+Dependencies point one way: `sqlview` → `sqlview-{sqlite,postgres}` → `sqlview-driver` → `sqlview-sql`. The UI holds a `Box<dyn Session>` and never names SQLite or Postgres; one small module (`drivers.rs`) picks the driver for a connection.
 
 ## The driver abstraction
 
-Everything a dialect knows lives behind traits in `sqlview-driver`:
+Everything a dialect knows lives behind the `Session` trait and its data types in `sqlview-driver`:
 
-- **`Driver`** opens sessions from a `ConnectionConfig` and describes its dialect: name, identifier quoting, keywords, functions, statement splitting, and what it supports (schemas, materialized views, sequences, and so on). Statement splitting belongs to the dialect because only it knows about `$tag$` bodies in Postgres or `;` inside SQLite trigger bodies.
-- **`Session`** is one live database session. It executes SQL, reports whether a transaction is open, loads schema, and applies row edits. It hands out a `CancelHandle`.
-- **`ConnectionConfig`** covers everything needed to connect: a SQLite path (or `:memory:`), or a Postgres host, port, Unix socket, user, database, `sslmode` and certificates, connect timeout and options. Passwords are never stored in it; they come from the Keychain or `.pgpass` at connect time.
+- **`ConnectionConfig`** says how to connect: a SQLite path, or a Postgres host, port (or Unix socket), user, database, `sslmode`, CA certificate, connect timeout and read-only flag. It never holds a password; the app reads that from the Keychain at connect time.
+- **`Session`** is one live database session. It executes SQL, reports whether a transaction is open, loads the schema, and hands out a `CancelHandle`.
+- **`Dialect`** (from `sqlview-sql`) covers what the language tools need: how to quote and qualify names, which words are keywords, how to split a script. Statement splitting belongs to the dialect because only it knows about `$tag$` bodies in Postgres or `;` inside SQLite trigger bodies.
 
 The traits are synchronous. Each session runs on its own worker thread (below), so blocking there is fine, and each driver can use its library's natural API.
 
@@ -36,19 +36,18 @@ Real SQL doesn't return "a result". A script can return several result sets, com
 
 ```
 ResultStarted { columns }   rows are coming for one statement
-Rows { batch }              a batch of rows; the sink answers "continue" or "stop"
-StatementDone { tag, rows_affected }
-Notice { message }
-Failed { message, position }
+Rows(batch)                 a batch of rows
+StatementDone { summary }   its kind, rows changed, whether it was cut short
+Notice(message)             a server notice, such as RAISE NOTICE
 ```
 
-The sink's answer gives back-pressure: the UI can stop a huge result without the driver buffering it.
+The caller answers each event with `Continue` or `Stop`. `Stop` on a batch closes that result; `Stop` on `StatementDone` ends the script there. A failing statement ends the script with an error that carries the database's message and, where it gave one, the error's byte position in the submitted SQL.
 
 ### Values
 
-Values cross the boundary as a small `Value` enum: null, bool, integer, float, **exact decimal (kept as text, never a float)**, text, bytes, and a raw fallback that holds the server's text form for types we don't decode (ranges, geometry, extension types). Each column carries a type-kind hint (numeric, text, temporal, boolean, binary, JSON, array, other) so the grid can align and format without knowing the dialect. SQLite values are tagged per cell, since a SQLite column can hold mixed types.
+Rows travel in compact `RowBatch`es (see [what a million rows cost](../experiments/what-a-million-rows-cost.md)). A cell is null, bool, integer, float, **exact decimal (kept as text, never a float)**, text, bytes, or "other": the server's own text for types we don't interpret (dates, JSON, arrays, ranges, extension types). Each column carries a type family (numeric, text, temporal, boolean, binary, JSON, array, other), so the grid can align and format without knowing the dialect. SQLite values are typed per cell, since a SQLite column can hold mixed types.
 
-Postgres type mapping gets its own spike before the driver is finished: render every built-in type and round-trip edits on each.
+Postgres values arrive as text through the simple query protocol, which is exactly how Postgres prints them, for every type. Each statement is also prepared in the same round trip, which gives its columns' exact types ([type spike results](../experiments/every-postgres-type.md)).
 
 ## Sessions and threads
 
@@ -64,13 +63,15 @@ Each session lives on its own worker thread. The app talks to it through a `Sess
 
 **Reconnecting:** when a session's connection drops (the laptop slept, the server restarted), the tab says so and reconnects on the next run, never silently mid-transaction.
 
-**Postgres:** `tokio-postgres` runs inside the worker thread on a small single-threaded Tokio runtime. That gives us connect timeouts, cancellation, notices and streaming without buffering. The runtime is created on the first Postgres connection, so SQLite users and startup never pay for it.
+**Postgres:** `tokio-postgres` runs inside the worker thread on a small single-threaded Tokio runtime. That gives us connect timeouts, cancellation, notices and streaming without buffering. The runtime is created on the first Postgres connection, so SQLite users and startup never pay for it. Transactions are followed from the statements that open and close them, since tokio-postgres doesn't report the server's transaction status.
+
+**Cancelling** marks the request as cancelled and interrupts the running statement. The mark catches a cancel that lands between two statements, where there's nothing to interrupt: the script stops at the next statement. Closing a tab cancels whatever it was running.
 
 ## Results
 
 Rows arrive in batches and the grid shows the first batch the moment it lands. Results are held in compact column-oriented blocks, not one allocation per cell.
 
-**Result lifecycle:** *streaming* → *complete*, or *streaming* → *capped* → *closed*. Each result has a memory cap counted in bytes, not rows, because one wide row can be large. When it's reached, sqlview stops reading, closes the statement and says so ("showing the first 48 MB of rows"). Nothing stays paused holding a cursor, a snapshot or a lock, so the session is immediately free for the next query or a row-edit commit. Fetching more re-runs with a bigger cap; exporting streams the full result straight to disk.
+**Result lifecycle:** *streaming* → *complete*, or *streaming* → *capped* → *closed*. Each run has a memory cap counted in bytes, across all its results, because one wide row can be large. When it's reached, sqlview stops reading, closes the statement (Postgres also gets a cancel, so the server stops sending) and says so. This cap is what bounds memory; the channel to the UI needs no limit of its own. Nothing stays paused holding a cursor, a snapshot or a lock, so the session is immediately free for the next query or a row-edit commit. Fetching more re-runs with a bigger cap; exporting streams the full result straight to disk.
 
 Large values (long text, big `bytea`) are stored in full up to a per-value limit, displayed truncated, and fetched in full on demand.
 
@@ -89,6 +90,7 @@ Row editing works on a **table data view** (opening a table shows its rows), whe
 `sqlview-sql` works on a forgiving lexer, not a full parser, because the text in an editor is half-written most of the time.
 
 - **Highlighting** comes from the lexer. We skip tree-sitter SQL grammars; one was ~13 MB of parse tables.
+- **Statement kinds** (query, data change, schema change, transaction) come from leading keywords, including past `WITH`. The UI uses them to reload the sidebar only after DDL.
 - **Completion** builds the scope around the cursor: tables, aliases, CTEs and subqueries in the current statement. It suggests columns per alias and `JOIN … ON` conditions from foreign keys. Foreign keys for a whole schema load in one query, so join suggestions work on tables you haven't opened.
 - **Formatting** runs behind our own `format(sql, dialect)` function. It starts on the `sqlformat` crate; if that falls short on Postgres specifics, we replace it without touching callers.
 
