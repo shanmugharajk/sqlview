@@ -68,6 +68,10 @@ impl Session for PostgresSession {
         self.in_transaction
     }
 
+    fn is_connected(&self) -> bool {
+        !self.client.is_closed()
+    }
+
     fn load_schema(&mut self) -> Result<Schema, DriverError> {
         self.runtime
             .block_on(schema::load(&self.client))

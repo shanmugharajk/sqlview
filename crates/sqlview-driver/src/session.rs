@@ -24,6 +24,12 @@ pub trait Session: Send {
     /// Whether a transaction is open, so commits and the UI can respect it.
     fn in_transaction(&self) -> bool;
 
+    /// Whether the connection is still usable. A network connection can drop
+    /// (the laptop slept, the server restarted); a file never does.
+    fn is_connected(&self) -> bool {
+        true
+    }
+
     fn load_schema(&mut self) -> Result<Schema, DriverError>;
 
     /// A handle that cancels whatever this session is running, from any thread.
