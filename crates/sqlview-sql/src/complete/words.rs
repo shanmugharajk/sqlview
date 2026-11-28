@@ -198,18 +198,10 @@ impl Completer<'_> {
 
     /// Whether the word before `qualifier.` puts a table here: `FROM`, `JOIN`, …
     pub(super) fn typing_a_table(&self) -> bool {
-        let before = self.statement[..self.scope.prefix_start]
-            .trim_end_matches('.')
-            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"')
-            .trim_end();
-        let word = before
-            .rsplit(|c: char| !c.is_alphanumeric())
-            .next()
-            .unwrap_or_default();
-        ["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "USING"]
-            .iter()
-            .any(|keyword| keyword.eq_ignore_ascii_case(word))
-            || before.ends_with(',')
+        self.word_before_qualifier_is(&["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "USING"])
+            || self
+                .before_qualifier()
+                .is_some_and(|index| self.tokens.kind(index) == Some(crate::TokenKind::Comma))
     }
 
     /// A function of the database, written `written`, showing its signature.

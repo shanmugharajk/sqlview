@@ -389,10 +389,6 @@ impl<'a> Completer<'a> {
         let Some((member_namespace, member_relation)) = self.resolve_named(member) else {
             return Vec::new();
         };
-        // Where `member.` starts, to read what's before it.
-        let before_member = self.statement[..self.scope.prefix_start]
-            .trim_end_matches('.')
-            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
         let others: Vec<&Source> = self
             .scope
             .sources
@@ -400,7 +396,7 @@ impl<'a> Completer<'a> {
             .filter(|source| !std::ptr::eq(*source, member))
             .collect();
         let mut linking = Vec::new();
-        if let Some(compared) = super::values::compared_column(self.tokens, before_member.len()) {
+        if let Some(compared) = self.compared_with_member() {
             for other in &others {
                 let names_it = compared.qualifier.as_ref().is_none_or(|qualifier| {
                     other
@@ -421,12 +417,7 @@ impl<'a> Completer<'a> {
             }
             return linking;
         }
-        let last_word = before_member
-            .trim_end()
-            .rsplit(|c: char| !c.is_alphanumeric())
-            .next()
-            .unwrap_or_default();
-        if !last_word.eq_ignore_ascii_case("ON") && !last_word.eq_ignore_ascii_case("AND") {
+        if !self.word_before_qualifier_is(&["ON", "AND"]) {
             return linking;
         }
         for other in others {
@@ -441,14 +432,7 @@ impl<'a> Completer<'a> {
 
     /// Whether the cursor is typing the table of a join: `JOIN billing.|`.
     pub(super) fn typing_after_join(&self) -> bool {
-        let before = self.statement[..self.scope.prefix_start]
-            .trim_end_matches('.')
-            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"')
-            .trim_end();
-        before
-            .rsplit(|c: char| !c.is_alphanumeric())
-            .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case("JOIN"))
+        self.word_before_qualifier_is(&["JOIN"])
     }
 
     /// Join clauses for the tables of `namespace`, written without it, for

@@ -345,6 +345,46 @@ impl<'a> Completer<'a> {
     }
 }
 
+/// Reading what's written before the cursor.
+impl Completer<'_> {
+    /// In `qualifier.|`, the qualifier's token.
+    fn qualifier(&self) -> Option<usize> {
+        let dot = self
+            .tokens
+            .ending_by(self.scope.prefix_start)
+            .checked_sub(1)?;
+        (self.tokens.kind(dot) == Some(TokenKind::Dot))
+            .then(|| dot.checked_sub(1))
+            .flatten()
+    }
+
+    /// Where `qualifier.` starts, in bytes, so what's before it can be read:
+    /// `WHERE x.id = y.|` compares with `x.id`.
+    fn qualifier_start(&self) -> usize {
+        self.qualifier()
+            .map_or(self.scope.prefix_start, |qualifier| {
+                self.tokens[qualifier].range.start
+            })
+    }
+
+    /// The token just before `qualifier.`.
+    fn before_qualifier(&self) -> Option<usize> {
+        self.qualifier()?.checked_sub(1)
+    }
+
+    /// Whether the word just before `qualifier.` is one of `keywords`: the
+    /// `JOIN` of `JOIN billing.|`.
+    fn word_before_qualifier_is(&self, keywords: &[&str]) -> bool {
+        self.before_qualifier()
+            .is_some_and(|index| self.tokens.is_any(index, keywords))
+    }
+
+    /// The column compared with `qualifier.|`: the `TrackId` of `TrackId = NEW.|`.
+    fn compared_with_member(&self) -> Option<values::ColumnRef> {
+        values::compared_column(self.tokens, self.qualifier_start())
+    }
+}
+
 /// A column a source provides: its name and type.
 struct ColumnOf<'a> {
     name: &'a str,

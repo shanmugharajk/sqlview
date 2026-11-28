@@ -473,10 +473,8 @@ impl<'a> Completer<'a> {
     /// - after `WHERE x.`, columns with allowed values (a status) first;
     /// - after `x.reporter_id = x.`, the other keys to the same table first.
     fn order_members(&self, suggestions: &mut [Suggestion], source: &Source, qualifier: &str) {
-        let before = self.statement[..self.scope.prefix_start]
-            .trim_end_matches('.')
-            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
-        let compared = super::values::compared_column(self.tokens, before.len());
+        let before = &self.statement[..self.qualifier_start()];
+        let compared = self.compared_with_member();
         let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
         match self.clause {
             Clause::Select => {
@@ -555,10 +553,8 @@ impl<'a> Completer<'a> {
     }
 
     /// After `TrackId = NEW.|`: the column named like the one compared comes first.
-    fn compared_name_first(&self, suggestions: &mut [Suggestion]) {
-        let before_member = self.statement[..self.scope.prefix_start]
-            .trim_end_matches('.')
-            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '"');
+    fn compared_name_first(&self, suggestions: &mut [Suggestion], qualifier: &str) {
+        let before_member = &self.statement[..self.qualifier_start()];
         // In `SET a = NEW.|` it's an assignment, not a comparison: no reordering.
         let nearest_clause = before_member
             .to_ascii_uppercase()
@@ -570,9 +566,7 @@ impl<'a> Completer<'a> {
             return;
         }
         // `x.a = x.|` compares within one row; `order_members` handles that.
-        let qualifier =
-            self.statement[before_member.len()..self.scope.prefix_start].trim_end_matches('.');
-        if let Some(compared) = super::values::compared_column(self.tokens, before_member.len()) {
+        if let Some(compared) = self.compared_with_member() {
             let same_row = compared
                 .qualifier
                 .as_deref()
@@ -684,7 +678,7 @@ impl<'a> Completer<'a> {
                 .iter()
                 .map(|column| self.column_suggestion(None, column))
                 .collect();
-            self.compared_name_first(&mut suggestions);
+            self.compared_name_first(&mut suggestions, qualifier);
             return suggestions;
         }
         // `ON CONFLICT … DO UPDATE SET x = EXCLUDED.|`: the row that wasn't inserted.
@@ -703,10 +697,7 @@ impl<'a> Completer<'a> {
                 })
                 .unwrap_or_default();
             // `SET name = EXCLUDED.|`: an upsert copies like to like.
-            let before = self.statement[..self.scope.prefix_start]
-                .trim_end_matches('.')
-                .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
-            if let Some(assigned) = super::values::compared_column(self.tokens, before.len()) {
+            if let Some(assigned) = self.compared_with_member() {
                 suggestions.sort_by_key(|suggestion| {
                     !suggestion.label.eq_ignore_ascii_case(&assigned.name)
                 });
@@ -753,7 +744,7 @@ impl<'a> Completer<'a> {
                     .unwrap_or(usize::MAX)
             });
             if linking.is_empty() {
-                self.compared_name_first(&mut suggestions);
+                self.compared_name_first(&mut suggestions, qualifier);
                 self.order_members(&mut suggestions, source, qualifier);
             }
             return suggestions;
