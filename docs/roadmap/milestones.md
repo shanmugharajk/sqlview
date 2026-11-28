@@ -85,10 +85,18 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run: Run, or ⌘↩ again
 - ✅ Export a result to CSV or JSON, streamed to disk in the background; the file appears only when complete
 - ✅ Independent review, and its fixes ([m3-code-review](../discussions/m3-code-review.md)); ⌘⇧T reopens closed tabs
-- 🚧 Startup when restoring a tab is ~25 ms over the empty window in the budget script (4–6 ms from an empty store): see the review's open question
+- Startup when restoring a tab was ~25 ms over the empty window, because every restored tab connected: resolved by M4's model, where tabs are files and connecting waits for the user ([connections and tabs](../discussions/connections-and-tabs.md))
 
-## M4 · Schema browser ⬜
+## M4 · Connections and schema browser 🚧
 
+Tabs are files, connections live in a tree ([connections and tabs](../discussions/connections-and-tabs.md)).
+
+- Saved connections in the store; every SQLite file opened and Postgres connection made is saved
+- The left sidebar lists saved connections; clicking one connects it and expands its schema
+- Tabs are files attached to a connection; a restored tab is text, with no connection
+- Running in a tab whose connection isn't open: SQLite opens silently, Postgres asks ("Connect and run?")
+- One session per tab, opened on its first run
+- The welcome screen only when there are no saved connections
 - Postgres: schemas, tables, views, materialized views, triggers, functions, indexes, sequences, each with its definition from the server's `pg_get_*def` functions
 - SQLite: tables, views, indexes, triggers, with their definitions
 - Filter the tree; extension-owned objects hidden by default
