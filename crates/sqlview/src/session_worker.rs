@@ -4,7 +4,7 @@
 //! over a channel, and its results come back over another one, which the UI
 //! awaits without blocking a frame. Requests run one at a time, in order.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use sqlview_driver::{
@@ -35,7 +35,7 @@ enum Request {
     Execute {
         id: RequestId,
         sql: String,
-        /// Stop reading a result once its rows take this many bytes.
+        /// Stop reading rows once this run's results take this many bytes.
         result_byte_cap: usize,
         updates: flume::Sender<ExecutionUpdate>,
     },
@@ -79,8 +79,8 @@ impl SessionHandle {
         (handle, connection_outcome)
     }
 
-    /// Runs `sql` (one or more statements). Results past `result_byte_cap`
-    /// bytes are cut off and closed.
+    /// Runs `sql` (one or more statements). Once the run's results hold
+    /// `result_byte_cap` bytes, further rows are cut off and their statements closed.
     pub fn execute(&mut self, sql: String, result_byte_cap: usize) -> Execution {
         let id = self.next_request_id;
         self.next_request_id += 1;
@@ -116,26 +116,59 @@ impl SessionHandle {
 
 /// Lets the UI cancel the running request from its own thread.
 ///
-/// The lock is held while switching requests and while cancelling, so a
-/// cancel aimed at one request can never land on the next.
+/// One lock covers switching requests and cancelling, so a cancel aimed at one
+/// request can never land on the next. The `cancelled` flag catches a cancel
+/// that arrives while nothing is executing, such as between two statements
+/// of a script: the worker stops at the next statement boundary.
 #[derive(Default)]
 struct Canceller {
-    session_cancel: OnceLock<Box<dyn CancelHandle>>,
-    running: Mutex<Option<RequestId>>,
+    state: Mutex<CancelState>,
+}
+
+#[derive(Default)]
+struct CancelState {
+    session_cancel: Option<Box<dyn CancelHandle>>,
+    running: Option<RequestId>,
+    cancelled: bool,
 }
 
 impl Canceller {
     fn cancel(&self, id: RequestId) {
-        let running = self.running.lock().expect("canceller lock");
-        if *running == Some(id)
-            && let Some(cancel) = self.session_cancel.get()
-        {
-            cancel.cancel();
+        let mut state = self.state.lock().expect("canceller lock");
+        if state.running == Some(id) {
+            state.cancelled = true;
+            if let Some(cancel) = &state.session_cancel {
+                cancel.cancel();
+            }
         }
     }
 
+    fn cancel_running(&self) {
+        let running = self.state.lock().expect("canceller lock").running;
+        if let Some(id) = running {
+            self.cancel(id);
+        }
+    }
+
+    fn set_session(&self, cancel: Box<dyn CancelHandle>) {
+        self.state.lock().expect("canceller lock").session_cancel = Some(cancel);
+    }
+
     fn set_running(&self, id: Option<RequestId>) {
-        *self.running.lock().expect("canceller lock") = id;
+        let mut state = self.state.lock().expect("canceller lock");
+        state.running = id;
+        state.cancelled = false;
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.state.lock().expect("canceller lock").cancelled
+    }
+}
+
+impl Drop for SessionHandle {
+    /// A closed tab shouldn't leave a long query running on the server.
+    fn drop(&mut self) {
+        self.canceller.cancel_running();
     }
 }
 
@@ -153,7 +186,7 @@ fn run_worker(
             return;
         }
     };
-    let _ = canceller.session_cancel.set(session.cancel_handle());
+    canceller.set_session(session.cancel_handle());
     let _ = connected.send(Ok(session.dialect()));
 
     for request in incoming.iter() {
@@ -165,7 +198,13 @@ fn run_worker(
                 updates,
             } => {
                 canceller.set_running(Some(id));
-                let outcome = execute(session.as_mut(), &sql, result_byte_cap, &updates);
+                let outcome = execute(
+                    session.as_mut(),
+                    &sql,
+                    result_byte_cap,
+                    &updates,
+                    &canceller,
+                );
                 canceller.set_running(None);
                 let _ = updates.send(ExecutionUpdate::Finished(outcome));
             }
@@ -176,28 +215,27 @@ fn run_worker(
     }
 }
 
-/// Runs the SQL, forwarding events and cutting off any result that grows past the cap.
+/// Runs the SQL, forwarding events, cutting off rows past the byte cap, and
+/// stopping at the next statement if the request was cancelled.
 fn execute(
     session: &mut dyn Session,
     sql: &str,
     result_byte_cap: usize,
     updates: &flume::Sender<ExecutionUpdate>,
+    canceller: &Canceller,
 ) -> Result<(), ExecutionError> {
-    let mut result_bytes = 0;
+    let mut run_bytes = 0;
     session.execute(sql, &mut |event| {
         let flow = match &event {
-            ExecutionEvent::ResultStarted { .. } => {
-                result_bytes = 0;
-                Flow::Continue
-            }
             ExecutionEvent::Rows(batch) => {
-                result_bytes += batch.byte_size();
-                if result_bytes >= result_byte_cap {
+                run_bytes += batch.byte_size();
+                if run_bytes >= result_byte_cap || canceller.is_cancelled() {
                     Flow::Stop
                 } else {
                     Flow::Continue
                 }
             }
+            ExecutionEvent::StatementDone { .. } if canceller.is_cancelled() => Flow::Stop,
             _ => Flow::Continue,
         };
         // If the UI has stopped listening, there's no point reading more rows.
@@ -295,6 +333,20 @@ mod tests {
 
         assert_eq!(finish(&running).1, Err(ExecutionError::Cancelled));
         finish(&queued).1.unwrap();
+    }
+
+    #[test]
+    fn cancelling_between_statements_stops_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut session, connected) = SessionHandle::connect(sqlite(&dir));
+        connected.recv().unwrap().unwrap();
+        // Many quick statements: the cancel almost certainly lands between two of them.
+        let script =
+            "CREATE TABLE t (x);".to_string() + &"INSERT INTO t VALUES (1);".repeat(20_000);
+        let running = session.execute(script, usize::MAX);
+        std::thread::sleep(Duration::from_millis(20));
+        session.cancel(running.id);
+        assert_eq!(finish(&running).1, Err(ExecutionError::Cancelled));
     }
 
     #[test]
