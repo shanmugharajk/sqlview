@@ -145,6 +145,18 @@ fn main() {
         let mut screen = Screen::open_with_store(mode, Some(store));
         screen.save(&output_dir.join(format!("restored-{theme_name}.png")));
 
+        // Every query run goes in the history; ⌘Y shows it.
+        screen.press("cmd-enter");
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM ordrs;");
+        screen.press("cmd-enter");
+        screen.press("cmd-a");
+        screen.type_text("SELECT status, count(*) FROM orders GROUP BY status;");
+        screen.press("cmd-enter");
+        screen.press("cmd-enter");
+        screen.press("cmd-y");
+        screen.save(&output_dir.join(format!("history-{theme_name}.png")));
+
         let mut screen = Screen::open(mode);
         screen.press("cmd-n");
         screen.save(&output_dir.join(format!("connect-{theme_name}.png")));

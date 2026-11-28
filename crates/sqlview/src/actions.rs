@@ -15,6 +15,8 @@ actions!(
         CancelQuery,
         /// Format the selection, or the whole script.
         FormatSql,
+        /// Show the queries run on this database, or hide them.
+        ShowHistory,
         /// Copy the selected cell, row or column of the results.
         CopySelection,
         /// Copy the row under the context menu, tab-separated.
@@ -50,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-enter", RunQuery, Some("DatabaseView > Input")),
         KeyBinding::new("cmd-.", CancelQuery, Some("DatabaseView")),
         KeyBinding::new("shift-alt-f", FormatSql, Some("DatabaseView")),
+        KeyBinding::new("cmd-y", ShowHistory, Some("DatabaseView")),
         KeyBinding::new("cmd-c", CopySelection, Some("DatabaseView > DataTable")),
         KeyBinding::new("escape", Cancel, Some("PostgresConnect")),
     ]);

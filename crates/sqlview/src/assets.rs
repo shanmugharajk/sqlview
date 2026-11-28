@@ -15,6 +15,7 @@ pub mod icon {
     pub const TABLE: &str = "icons/sqlview/table.svg";
     pub const VIEW: &str = "icons/sqlview/view.svg";
     pub const DATABASE: &str = "icons/sqlview/database.svg";
+    pub const HISTORY: &str = "icons/sqlview/history.svg";
 }
 
 const OWN_ICONS: &[(&str, &[u8])] = &[
@@ -27,6 +28,7 @@ const OWN_ICONS: &[(&str, &[u8])] = &[
         icon::DATABASE,
         include_bytes!("../assets/icons/database.svg"),
     ),
+    (icon::HISTORY, include_bytes!("../assets/icons/history.svg")),
 ];
 
 pub struct Assets;

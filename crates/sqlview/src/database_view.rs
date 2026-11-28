@@ -19,10 +19,12 @@ use sqlview_driver::{
 };
 use sqlview_sql::{destructive, split_statements, statement_at};
 
-use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery};
+use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery, ShowHistory};
 use crate::assets::icon;
 use crate::export;
 use crate::format::{count_of, format_duration, line_and_column};
+use crate::history_panel::{HistoryPanel, Picked};
+use crate::query_history;
 use crate::result_set::ResultSet;
 use crate::results_table::ResultsTable;
 use crate::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
@@ -84,6 +86,8 @@ pub struct DatabaseView {
     unconfirmed: Option<UnconfirmedRun>,
     /// How the last export went, for the status line.
     export_note: Option<String>,
+    /// The history panel, while it's open in place of the results.
+    history: Option<(Entity<HistoryPanel>, Subscription)>,
 }
 
 enum RunState {
@@ -227,6 +231,7 @@ impl DatabaseView {
             in_transaction: false,
             unconfirmed: None,
             export_note: None,
+            history: None,
         };
         // Queued now, so the worker loads the schema the moment it has connected.
         view.reload_schema(cx);
@@ -414,6 +419,7 @@ impl DatabaseView {
             self.session.cancel(run.id);
         }
         self.export_note = None;
+        self.history = None;
         let execution = self.session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
         self.run = RunState::Running(Run {
@@ -548,7 +554,68 @@ impl DatabaseView {
         if run.schema_may_have_changed {
             self.reload_schema(cx);
         }
+        self.record_in_history(&run, &outcome, cx);
         self.run = RunState::Finished(run, outcome);
+    }
+
+    /// Records SQL the user ran (not SQL we wrote, like opening a table).
+    fn record_in_history(&self, run: &Run, outcome: &RunOutcome, cx: &mut Context<Self>) {
+        if run.editor_start.is_none() {
+            return;
+        }
+        let mut recorded = sqlview_store::history::Run::now(run.sql.trim(), run.started.elapsed());
+        match outcome {
+            RunOutcome::Succeeded { .. } => {
+                let returned = self.results.read(cx).delegate().result().row_count();
+                let rows = if returned > 0 {
+                    returned as u64
+                } else {
+                    run.rows_affected
+                };
+                recorded.rows = Some(rows);
+            }
+            RunOutcome::Failed { message, .. } => recorded.error = Some(message.clone()),
+            RunOutcome::Cancelled => return,
+        }
+        let connection = sqlview_store::SavedConnection::from(&self.config).key();
+        query_history::record(connection, recorded, cx);
+    }
+
+    /// ⌘Y: opens the history in place of the results, or closes it.
+    fn toggle_history(&mut self, _: &ShowHistory, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.take().is_some() {
+            self.focus_editor(window, cx);
+        } else {
+            let connection = sqlview_store::SavedConnection::from(&self.config).key();
+            let panel = cx.new(|cx| HistoryPanel::new(connection, window, cx));
+            let subscription =
+                cx.subscribe_in(&panel, window, |this, _, Picked(sql), window, cx| {
+                    this.put_in_editor(sql, window, cx);
+                });
+            self.history = Some((panel, subscription));
+        }
+        cx.notify();
+    }
+
+    /// Adds `sql` at the end of the editor, as its own paragraph, with the
+    /// cursor on it ready for ⌘↩; closes the history.
+    fn put_in_editor(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.text().to_string();
+            let separator = match text.trim_end_matches([' ', '\t']) {
+                "" => "",
+                kept if kept.ends_with("\n\n") => "",
+                kept if kept.ends_with('\n') => "\n",
+                _ => "\n\n",
+            };
+            let end = text.len();
+            editor.set_selected_range(end..end, cx);
+            editor.insert(format!("{separator}{sql}"), window, cx);
+            editor.focus(window, cx);
+        });
+        cx.emit(Edited);
+        self.history = None;
+        cx.notify();
     }
 
     /// Changes which results the grid holds or shows, then refreshes it.
@@ -610,6 +677,7 @@ impl Render for DatabaseView {
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::cancel_query))
             .on_action(cx.listener(Self::format_sql))
+            .on_action(cx.listener(Self::toggle_history))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::copy_row))
             .size_full()
@@ -700,6 +768,21 @@ impl DatabaseView {
                         cx.listener(|this, _, window, cx| this.format_sql(&FormatSql, window, cx)),
                     ),
             )
+            .child(
+                Button::new("history")
+                    .icon(
+                        Icon::default()
+                            .path(icon::HISTORY)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .ghost()
+                    .small()
+                    .selected(self.history.is_some())
+                    .tooltip_with_action("History", &ShowHistory, Some("DatabaseView"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_history(&ShowHistory, window, cx)
+                    })),
+            )
             .child(div().flex_1())
             .children(self.in_transaction.then(|| render_transaction_badge(cx)))
             .child(self.render_connection_badge(cx))
@@ -748,6 +831,9 @@ impl DatabaseView {
         let area = div().flex_1().min_h_0().flex().flex_col();
         if let Some(unconfirmed) = &self.unconfirmed {
             return area.child(self.render_confirmation(unconfirmed, cx));
+        }
+        if let Some((panel, _)) = &self.history {
+            return area.child(panel.clone());
         }
         if has_columns {
             let switcher = (table.result_count() > 1).then(|| self.render_result_switcher(cx));

@@ -123,7 +123,9 @@ impl MainWindow {
             let tab = main.welcome_tab(cx);
             main.tabs.push(tab);
         }
-        if main.store.is_some() {
+        if let Some(store) = &main.store {
+            let history = store.history_path();
+            crate::query_history::open(history, cx);
             cx.on_app_quit(|this, cx| {
                 this.save_now(cx);
                 async {}

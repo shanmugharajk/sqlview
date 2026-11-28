@@ -33,6 +33,18 @@ pub fn format_duration(duration: Duration) -> String {
     }
 }
 
+/// How long ago something happened, `seconds` back: "just now", "5 min ago",
+/// "3 h ago", "2 days ago".
+pub fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "just now".to_string(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..86_400 => format!("{} h ago", seconds / 3_600),
+        86_400..172_800 => "yesterday".to_string(),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
 /// The 1-based line and column of byte `offset` in `text`. An offset inside a
 /// character, or past the end, counts as the end of that character or text.
 pub fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
@@ -55,6 +67,15 @@ pub fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_how_long_ago() {
+        assert_eq!(ago(5), "just now");
+        assert_eq!(ago(5 * 60 + 30), "5 min ago");
+        assert_eq!(ago(3 * 3_600), "3 h ago");
+        assert_eq!(ago(30 * 3_600), "yesterday");
+        assert_eq!(ago(9 * 86_400), "9 days ago");
+    }
 
     #[test]
     fn counts_read_naturally() {
