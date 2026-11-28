@@ -239,8 +239,11 @@ impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let drop_highlight = theme.drop_target;
+        let on_welcome = matches!(self.screen, Screen::Welcome(_));
         div()
-            .track_focus(&self.focus_handle)
+            // Only the welcome screen, which has no field of its own, holds focus
+            // at the root; elsewhere a click must never pull focus off the editor.
+            .when(on_welcome, |root| root.track_focus(&self.focus_handle))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)

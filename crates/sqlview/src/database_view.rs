@@ -24,6 +24,7 @@ use crate::result_set::ResultSet;
 use crate::results_table::ResultsTable;
 use crate::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
 use crate::sidebar::{OpenRelation, Sidebar};
+use crate::sql_completion::SqlCompletionProvider;
 use crate::sql_highlighter::SqlHighlighter;
 
 /// A run stops loading rows once its results hold this much; the status line says so.
@@ -37,6 +38,8 @@ pub struct DatabaseView {
     schema: Option<Arc<Schema>>,
     sidebar: Entity<Sidebar>,
     editor: Entity<EditorState>,
+    /// Suggests from the latest schema; shared with the editor.
+    completion: Rc<SqlCompletionProvider>,
     results: Entity<TableState<ResultsTable>>,
     run: RunState,
 }
@@ -86,9 +89,16 @@ impl DatabaseView {
     ) -> Self {
         let dialect = config.dialect();
         let sidebar = cx.new(|_| Sidebar::new(config.display_name().into()));
-        cx.subscribe(&sidebar, |this, _, open: &OpenRelation, cx| {
-            this.open_relation(open.namespace, open.relation, cx);
-        })
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, open: &OpenRelation, window, cx| {
+                this.open_relation(open.namespace, open.relation, cx);
+                // Keep the cursor in the editor, ready to type.
+                this.editor
+                    .update(cx, |editor, cx| editor.focus(window, cx));
+            },
+        )
         .detach();
 
         let (session, connected) = SessionHandle::connect(config, password);
@@ -106,6 +116,8 @@ impl DatabaseView {
         })
         .detach();
 
+        let completion = SqlCompletionProvider::new(dialect);
+        let editor_completion = completion.clone();
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
@@ -116,6 +128,7 @@ impl DatabaseView {
                 }),
                 cx,
             );
+            editor.lsp_mut().completion_provider = Some(editor_completion);
             editor
         });
         // The cursor waits in the editor, ready to type.
@@ -132,6 +145,7 @@ impl DatabaseView {
             schema: None,
             sidebar,
             editor,
+            completion,
             results,
             run: RunState::Idle,
         };
@@ -152,6 +166,7 @@ impl DatabaseView {
                     crate::trace::schema_loaded();
                     let schema = Arc::new(schema);
                     this.schema = Some(schema.clone());
+                    this.completion.set_schema(schema.clone());
                     this.sidebar
                         .update(cx, |sidebar, cx| sidebar.show_schema(schema, cx));
                 }
