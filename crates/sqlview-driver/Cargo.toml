@@ -1,0 +1,10 @@
+[package]
+name = "sqlview-driver"
+description = "The database driver abstraction sqlview's UI talks to"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sqlview-sql = { path = "../sqlview-sql" }

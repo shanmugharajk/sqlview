@@ -6704,6 +6704,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlview-driver"
+version = "0.1.0"
+dependencies = [
+ "sqlview-sql",
+]
+
+[[package]]
 name = "sqlview-sql"
 version = "0.1.0"
 
