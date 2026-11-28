@@ -3,11 +3,13 @@
 pub mod actions;
 pub mod database_view;
 pub mod drivers;
+pub mod format;
 pub mod keychain;
 pub mod main_window;
 pub mod result_set;
 pub mod results_table;
 pub mod session_worker;
+pub mod sidebar;
 pub mod sql_highlighter;
 pub mod startup_trace;
 pub mod theme;

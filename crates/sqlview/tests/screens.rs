@@ -50,8 +50,8 @@ fn main() {
         screen.save(&output_dir.join(format!("welcome-{theme_name}.png")));
 
         screen.open_database(&database);
-        screen.click("relation-main-customers");
-        screen.click("expand-main-orders");
+        screen.click(r#"relation:"main"."customers""#);
+        screen.click(r#"expand:"main"."orders""#);
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
 
         // Real keystrokes: type into the editor, then ⌘↩.
