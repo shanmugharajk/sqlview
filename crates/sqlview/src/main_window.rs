@@ -76,7 +76,8 @@ impl MainWindow {
     }
 }
 
-pub fn open(cx: &mut App) {
+/// Opens the main window, showing `file_to_open` if given, or the welcome screen.
+pub fn open(file_to_open: Option<PathBuf>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -95,7 +96,13 @@ pub fn open(cx: &mut App) {
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         theme::observe_appearance_changes(window);
         startup_trace::quit_after_first_frame(window);
-        cx.new(MainWindow::new)
+        cx.new(|cx| {
+            let mut main = MainWindow::new(cx);
+            if let Some(path) = file_to_open {
+                main.open_sqlite(path, window, cx);
+            }
+            main
+        })
     });
     if let Err(error) = opened {
         eprintln!("sqlview could not open its window: {error:#}");

@@ -15,8 +15,11 @@ pub mod welcome;
 use gpui_kit::App;
 
 /// Starts sqlview and runs until the user quits.
+///
+/// `sqlview path/to/file.db` opens that SQLite file straight away.
 pub fn run() {
     startup_trace::start();
+    let file_to_open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let app = gpui_kit::application();
     startup_trace::mark("platform ready");
 
@@ -26,7 +29,7 @@ pub fn run() {
         theme::follow_system_appearance(cx);
         startup_trace::mark("components ready");
 
-        main_window::open(cx);
+        main_window::open(file_to_open, cx);
         cx.activate(true);
     });
 }
