@@ -19,6 +19,8 @@ pub struct Scope {
     /// CTEs defined by the statement's `WITH` clause, usable as table names.
     pub ctes: Vec<Cte>,
     pub context: Context,
+    /// The parenthesis group the cursor is in (the whole statement at the top level).
+    pub cursor_group: Range<usize>,
     /// The word being typed, which suggestions replace.
     pub prefix: String,
     /// Where the word being typed starts, in bytes from the statement's start.
@@ -33,6 +35,8 @@ pub struct Source {
     pub relation: SourceRelation,
     /// Where it's named in the statement, in bytes.
     pub position: usize,
+    /// The parenthesis group whose `FROM` names it.
+    pub group: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,8 +104,9 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let sources = reader
         .sources()
         .into_iter()
-        .filter(|(group, _)| group.start <= cursor_group.start && cursor_group.end <= group.end)
-        .map(|(_, source)| source)
+        .filter(|source| {
+            source.group.start <= cursor_group.start && cursor_group.end <= source.group.end
+        })
         .collect();
     let context = if inside_text_or_comment(&tokens, cursor) {
         Context::Nothing
@@ -112,6 +117,7 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
         sources,
         ctes,
         context,
+        cursor_group,
         prefix,
         prefix_start,
     }
@@ -386,7 +392,7 @@ impl<'a> Reader<'a> {
 
     /// Every table reference in the statement, with the parenthesis group it
     /// belongs to.
-    fn sources(&self) -> Vec<(Range<usize>, Source)> {
+    fn sources(&self) -> Vec<Source> {
         let mut sources = Vec::new();
         // The group whose `FROM` list we're in, so commas there start a new table.
         let mut from_list_group: Option<Range<usize>> = None;
@@ -407,8 +413,9 @@ impl<'a> Reader<'a> {
                 }
                 false
             };
-            if starts_reference && let Some(source) = self.source_at(index + 1) {
-                sources.push((group.clone(), source));
+            if starts_reference && let Some(mut source) = self.source_at(index + 1) {
+                source.group = group.clone();
+                sources.push(source);
             }
         }
         sources
@@ -449,6 +456,7 @@ impl<'a> Reader<'a> {
             alias,
             relation,
             position,
+            group: 0..0,
         })
     }
 

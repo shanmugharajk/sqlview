@@ -69,8 +69,15 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     let mut suggestions = completer.candidates();
     rank(&mut suggestions, &scope.prefix);
     suggestions.truncate(MAX_SUGGESTIONS);
+    // Accepting a suggestion mid-word replaces the whole word, not just the part before the cursor.
+    let word_end = cursor
+        + text[cursor..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .map(char::len_utf8)
+            .sum::<usize>();
     Completions {
-        replace: statement.start + scope.prefix_start..cursor,
+        replace: statement.start + scope.prefix_start..word_end,
         suggestions,
     }
 }
@@ -171,12 +178,10 @@ impl<'a> Completer<'a> {
     fn join_clauses(&self) -> Vec<Suggestion> {
         let mut suggestions = Vec::new();
         let taken: Vec<String> = self
-            .scope
-            .sources
-            .iter()
+            .settled_sources()
             .filter_map(|source| source.reference_name().map(str::to_lowercase))
             .collect();
-        for source in &self.scope.sources {
+        for source in self.settled_sources() {
             let (Some(reference), Some((namespace, relation))) =
                 (source.reference_name(), self.resolve_named(source))
             else {
@@ -184,8 +189,8 @@ impl<'a> Completer<'a> {
             };
             for (candidate_namespace, candidate) in self.schema.relations() {
                 for link in links_between(candidate_namespace, candidate, namespace, relation) {
-                    let alias = unique_alias(&candidate.name, &taken);
-                    let condition = link.condition(&alias, reference);
+                    let alias = unique_alias(&candidate.name, &taken, self.dialect);
+                    let condition = link.condition(&alias, reference, |name| self.identifier(name));
                     let table = if candidate_namespace == self.dialect.default_namespace() {
                         self.identifier(&candidate.name)
                     } else {
@@ -211,7 +216,13 @@ impl<'a> Completer<'a> {
     /// After `ON`: the foreign-key conditions between the table just joined
     /// and each table before it.
     fn join_conditions(&self) -> Vec<Suggestion> {
-        let Some((newest, earlier)) = self.scope.sources.split_last() else {
+        // The table just joined is the last one named before the cursor, in
+        // the cursor's own query (a subquery has its own joins).
+        let joined: Vec<&Source> = self
+            .settled_sources()
+            .filter(|source| source.group == self.scope.cursor_group)
+            .collect();
+        let Some((newest, earlier)) = joined.split_last() else {
             return Vec::new();
         };
         let (Some(newest_name), Some((newest_namespace, newest_relation))) =
@@ -227,7 +238,7 @@ impl<'a> Completer<'a> {
                 continue;
             };
             for link in links_between(newest_namespace, newest_relation, namespace, relation) {
-                let condition = link.condition(newest_name, name);
+                let condition = link.condition(newest_name, name, |name| self.identifier(name));
                 suggestions.push(Suggestion {
                     label: condition.clone(),
                     insert: condition,
@@ -237,6 +248,17 @@ impl<'a> Completer<'a> {
             }
         }
         suggestions
+    }
+
+    /// The sources before the cursor, leaving out the table name being typed
+    /// right now (which scope analysis also reads as a source).
+    fn settled_sources(&self) -> impl Iterator<Item = &'a Source> {
+        let typing_at = self.scope.prefix_start;
+        let scope: &'a Scope = self.scope;
+        scope
+            .sources
+            .iter()
+            .filter(move |source| source.position < typing_at)
     }
 
     // --- Columns --------------------------------------------------------
@@ -507,17 +529,25 @@ impl<'a> Completer<'a> {
         !prefix.is_empty() && !prefix.chars().any(char::is_uppercase)
     }
 
-    /// `name` as it must be written: bare when SQL would read it back the
-    /// same, quoted otherwise (mixed case, spaces, keywords).
+    /// `name` as it must be written: bare when SQL reads it back the same,
+    /// quoted otherwise. Reserved words and spaces always need quotes;
+    /// capitals do in Postgres, which folds unquoted names to lowercase.
     fn identifier(&self, name: &str) -> String {
+        let folds_case = self.dialect == Dialect::Postgres;
+        let allowed = |c: char| {
+            c == '_'
+                || c.is_ascii_digit()
+                || c.is_ascii_lowercase()
+                || (!folds_case && c.is_ascii_uppercase())
+        };
         let plain = name
             .chars()
             .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            && !is_keyword(name, self.dialect);
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+            && name.chars().all(allowed)
+            && !RESERVED_WORDS
+                .iter()
+                .any(|reserved| reserved.eq_ignore_ascii_case(name));
         if plain {
             name.to_string()
         } else {
@@ -540,11 +570,13 @@ struct Link {
 }
 
 impl Link {
-    /// `first.a = second.b AND …`, using each table's name in the query.
-    fn condition(&self, first: &str, second: &str) -> String {
+    /// `first.a = second.b AND …`, using each table's name in the query,
+    /// with every name written by `quote` as SQL needs it.
+    fn condition(&self, first: &str, second: &str, quote: impl Fn(&str) -> String) -> String {
+        let (first, second) = (quote(first), quote(second));
         self.pairs
             .iter()
-            .map(|(left, right)| format!("{first}.{left} = {second}.{right}"))
+            .map(|(left, right)| format!("{first}.{} = {second}.{}", quote(left), quote(right)))
             .collect::<Vec<_>>()
             .join(" AND ")
     }
@@ -601,20 +633,20 @@ fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<String> {
 }
 
 /// A short alias for a table: the first letters of its words
-/// (`order_lines` → `ol`), made unique against the aliases already taken.
-fn unique_alias(table: &str, taken: &[String]) -> String {
+/// (`order_lines` → `ol`), made unique against the aliases already taken
+/// and never a keyword (`order_refunds` → `or2`, not `or`).
+fn unique_alias(table: &str, taken: &[String], dialect: Dialect) -> String {
     let initials: String = table
         .split(['_', ' '])
         .filter_map(|word| word.chars().next())
         .flat_map(char::to_lowercase)
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    let base = if initials.is_empty() {
-        "t".to_string()
-    } else {
-        initials
+    let base = match initials.chars().next() {
+        Some(first) if first.is_ascii_alphabetic() => initials,
+        _ => "t".to_string(),
     };
-    if !taken.contains(&base) {
+    if !taken.contains(&base) && !is_keyword(&base, dialect) {
         return base;
     }
     (2..)
@@ -675,6 +707,83 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
         .chars()
         .all(|wanted| haystack.any(|found| found == wanted))
 }
+
+/// Words that can't be used as a bare name in either dialect.
+const RESERVED_WORDS: &[&str] = &[
+    "ALL",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "BETWEEN",
+    "BOTH",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "ELSE",
+    "END",
+    "EXCEPT",
+    "EXISTS",
+    "FALSE",
+    "FETCH",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IN",
+    "INDEX",
+    "INNER",
+    "INSERT",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "JOIN",
+    "LEADING",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "NATURAL",
+    "NOT",
+    "NULL",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "PRIMARY",
+    "REFERENCES",
+    "RIGHT",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRAILING",
+    "TRUE",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USER",
+    "USING",
+    "VALUES",
+    "WHEN",
+    "WHERE",
+    "WITH",
+];
 
 const STATEMENT_KEYWORDS: &[&str] = &[
     "SELECT",
@@ -920,6 +1029,71 @@ mod tests {
         assert_eq!(
             suggestions[0],
             "n.order_id = l.order_id AND n.line_no = l.line_no"
+        );
+    }
+
+    #[test]
+    fn on_joins_the_table_at_the_cursor_not_the_last_one() {
+        let suggestions = labels(
+            "SELECT * FROM customers c JOIN sales.orders o ON | JOIN sales.order_lines l ON l.order_id = o.id",
+        );
+        assert_eq!(suggestions[0], "o.customer_id = c.id");
+        let in_subquery =
+            labels("SELECT (SELECT 1 FROM customers c JOIN sales.orders o ON |) FROM x");
+        assert_eq!(in_subquery[0], "o.customer_id = c.id");
+    }
+
+    #[test]
+    fn the_table_being_typed_is_not_a_taken_alias() {
+        let suggestions = labels("SELECT * FROM sales.orders o JOIN c|");
+        assert_eq!(
+            suggestions[0], "customers c ON c.id = o.customer_id",
+            "{suggestions:?}"
+        );
+    }
+
+    #[test]
+    fn aliases_are_never_keywords() {
+        assert_eq!(unique_alias("order_refunds", &[], Dialect::Postgres), "or2");
+        assert_eq!(
+            unique_alias("account_settings", &[], Dialect::Postgres),
+            "as2"
+        );
+        assert_eq!(unique_alias("2fa_codes", &[], Dialect::Postgres), "t");
+    }
+
+    #[test]
+    fn names_are_quoted_only_when_sql_needs_it() {
+        let schema = Schema::default();
+        let scope = analyze("", 0, Dialect::Postgres);
+        let postgres = Completer {
+            schema: &schema,
+            dialect: Dialect::Postgres,
+            scope: &scope,
+        };
+        let sqlite = Completer {
+            schema: &schema,
+            dialect: Dialect::Sqlite,
+            scope: &scope,
+        };
+        assert_eq!(postgres.identifier("type"), "type", "not reserved");
+        assert_eq!(postgres.identifier("order"), "\"order\"");
+        assert_eq!(
+            postgres.identifier("UserAccounts"),
+            "\"UserAccounts\"",
+            "Postgres folds case"
+        );
+        assert_eq!(sqlite.identifier("TrackId"), "TrackId", "SQLite doesn't");
+        assert_eq!(sqlite.identifier("my table"), "\"my table\"");
+    }
+
+    #[test]
+    fn accepting_mid_word_replaces_the_whole_word() {
+        let text = "SELECT cuomer_id FROM sales.orders";
+        let completions = complete(text, "SELECT cu".len(), &shop(), Dialect::Postgres);
+        assert_eq!(
+            completions.replace,
+            "SELECT ".len().."SELECT cuomer_id".len()
         );
     }
 
