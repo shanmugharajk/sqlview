@@ -4,7 +4,7 @@
 
 ## Question
 
-Two blind reviewers wrote 664 completion cases ([how](../experiments/testing-completion-blind.md)). Some of their expectations were judgement calls, and some contradicted each other. Which behaviour does sqlview choose, and why?
+Three blind reviewers wrote 884 completion cases ([how](../experiments/testing-completion-blind.md)). Some of their expectations were judgement calls, and some contradicted each other. Which behaviour does sqlview choose, and why?
 
 ## Decisions
 
@@ -26,8 +26,21 @@ Two blind reviewers wrote 664 completion cases ([how](../experiments/testing-com
 | Inside a quoted name (`"Us|`) | Complete it. (Reverses our first review's ruling.) | Completing `"UserAccounts"` is what a good client does. |
 | A select list's menu | Columns first, but functions and names too; tests say `first:`, not `exactly:`. | You may want `count(` there as much as a column. |
 | Joins guessed from column names alone (no key declared) | Not offered. | A confident wrong join is worse than none. Declared keys, and keys inherited through views, CTEs and subqueries, are offered. |
+| `INSERT INTO t (|` | A generated integer key last. | It's almost never written by hand. (Overturned earlier cases that expected `id` first.) |
+| `UPDATE t SET |` | Data columns first, keys last. | Keys rarely change. |
+| `ON CONFLICT (|`, `DO UPDATE SET |` | The inserted columns first; in `SET`, the conflict key last. | The conflict target is one of the columns just inserted. |
+| `SET name = EXCLUDED.|` | `name` first. | An upsert copies like to like, unlike a trigger's `NEW`. |
+| A value of a known type | Columns of that type first; `now()` for timestamps (first when assigning), `true` for booleans, text inside `lower(`, non-key numbers inside `sum(`. | What an expert reaches for. Not when the compared column is a key (its partner leads) or lists its values (they lead). |
+| Aggregates | First in `HAVING`; not offered in `WHERE`, `ON` or `GROUP BY`. | Not allowed there. |
+| `ORDER BY |` (a query's first sort key) | An explicit sort key (`order_index`, `position`), then timestamps. | Not inside a window, a call or after a comma, where schema order stays. |
+| `WHERE x.|` | The primary key, then columns with allowed values (`status`). | Filters are often on a status. |
+| A query's first table | The tables having the most of the columns already written lead. | `SELECT email, last_login_at FROM |` means `users`. |
+| An alias used before its table | The join that defines it leads (`SELECT c.body FROM issues i JOIN |` → `comments c`). | You've already said which table you want. |
+| A join's alias | Picks between two keys to the same table (`users assignee ON` → `assignee_id`; `inviter` → `invited_by`). | The alias names the role. |
+| Table-name ties | Fewer words first (`issues` before `issue_events`), the search path first, a CTE defined right there first. | The likelier table. |
+| Two columns matching equally with nothing to choose between them (`or` → `organization_id`, `order_index`) | Schema order. | No signal; guessing would be arbitrary. |
 | A view in the corpus | Given the definition a real database would have. | Joins through a view follow its definition; the corpus format needed a way to say it. |
 
 ## Open questions
 
-- When several suggestions are right, which ranks first is still mostly table order. A third blind round should test ranking quality on its own.
+- Ranking uses column types and names, not data. Usage history (what you actually pick) would be the next signal.

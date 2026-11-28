@@ -54,13 +54,13 @@ Status: ✅ done · 🚧 in progress · ⬜ not started
 The feature sqlview has to win on, measured by blind reviewers ([how](../experiments/testing-completion-blind.md), [rulings](../discussions/completion-rulings.md)).
 
 - ✅ A published case corpus with a scorecard (`cargo test -p sqlview-sql --test corpus -- --nocapture`); known gaps stay in it, marked
-- ✅ Two blind rounds: Postgres 206 → 327 of 327, SQLite 199 → 336 of 337
+- ✅ Two blind rounds on coverage: Postgres 206 → 327 of 327, SQLite 199 → 336 of 337
 - ✅ What comes next: keywords after a finished clause, `CASE`, windows, `INSERT … ON CONFLICT`, DDL, `PRAGMA`, triggers
 - ✅ Each query in its own scope: subqueries, CTE bodies, both sides of a `UNION`, trigger body statements
 - ✅ Joins the way people write them, through subqueries, CTEs (recursive too) and views
 - ✅ Values an enum or `CHECK` allows, in every comparison and `VALUES` row
 - ✅ The database's own functions with their signatures; tables a script creates; SQLite's catalog
-- ⬜ A third blind round on ranking quality
+- ✅ A third blind round on ranking quality: 145 → 218 of 220
 - ⬜ Keystroke-to-menu time measured in the running app
 
 ## Next · Design pass 🚧
