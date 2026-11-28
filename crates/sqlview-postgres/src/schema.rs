@@ -1,13 +1,15 @@
 //! Reading a Postgres database's structure from its catalog.
 //!
 //! Three queries cover everything: relations with their columns, primary
-//! keys, and foreign keys. System schemas and objects owned by extensions are
-//! left out; the session's own temporary schema is kept.
+//! keys, and foreign keys. They go to the server as one batch through the
+//! simple query protocol, so loading the schema costs a single round trip.
+//! System schemas and objects owned by extensions are left out; the session's
+//! own temporary schema is kept.
 
 use std::collections::BTreeMap;
 
 use sqlview_driver::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow};
 
 /// Schemas shown: everything but the system's own, plus this session's temp schema.
 const VISIBLE_NAMESPACE: &str = "
@@ -57,19 +59,20 @@ pub async fn load(client: &Client) -> Result<Schema, tokio_postgres::Error> {
          ORDER BY k.oid, key.position"
     );
 
-    // All three go out together, in one round trip.
-    let (relation_rows, key_rows, foreign_key_rows) = futures_util::try_join!(
-        client.query(&relations_query, &[]),
-        client.query(&keys_query, &[]),
-        client.query(&foreign_keys_query, &[]),
-    )?;
+    let batch = format!("{relations_query};\n{keys_query};\n{foreign_keys_query}");
+    let mut results = rows_per_statement(client.simple_query(&batch).await?).into_iter();
+    let (Some(relation_rows), Some(key_rows), Some(foreign_key_rows)) =
+        (results.next(), results.next(), results.next())
+    else {
+        unreachable!("three statements return three results");
+    };
 
     // Namespace name → relation name → relation, kept in name order.
     let mut namespaces: BTreeMap<String, BTreeMap<String, Relation>> = BTreeMap::new();
     for row in &relation_rows {
-        let namespace: String = row.get(0);
-        let name: String = row.get(1);
-        let kind: String = row.get(2);
+        let namespace = text(row, 0);
+        let name = text(row, 1);
+        let kind = text(row, 2);
         let relation = namespaces
             .entry(namespace)
             .or_default()
@@ -84,41 +87,41 @@ pub async fn load(client: &Client) -> Result<Schema, tokio_postgres::Error> {
                 columns: Vec::new(),
                 primary_key: Vec::new(),
                 foreign_keys: Vec::new(),
-                definition: row.get(3),
+                definition: row.get(3).map(str::to_string),
             });
-        if let Some(column) = row.get::<_, Option<String>>(4) {
+        if let Some(column) = row.get(4) {
             relation.columns.push(ColumnInfo {
-                name: column,
-                type_name: row.get(5),
-                nullable: row.get(6),
+                name: column.to_string(),
+                type_name: text(row, 5),
+                nullable: row.get(6) == Some("t"),
             });
         }
     }
 
     for row in &key_rows {
         if let Some(relation) = relation_mut(&mut namespaces, row.get(0), row.get(1)) {
-            relation.primary_key.push(row.get(2));
+            relation.primary_key.push(text(row, 2));
         }
     }
 
     let mut last_constraint = None;
     for row in &foreign_key_rows {
-        let constraint: i64 = row.get(0);
+        let constraint = row.get(0);
         let Some(relation) = relation_mut(&mut namespaces, row.get(1), row.get(2)) else {
             continue;
         };
         if last_constraint != Some(constraint) {
             relation.foreign_keys.push(ForeignKey {
                 columns: Vec::new(),
-                referenced_namespace: row.get(4),
-                referenced_relation: row.get(5),
+                referenced_namespace: text(row, 4),
+                referenced_relation: text(row, 5),
                 referenced_columns: Vec::new(),
             });
             last_constraint = Some(constraint);
         }
         let key = relation.foreign_keys.last_mut().expect("pushed above");
-        key.columns.push(row.get(3));
-        key.referenced_columns.push(row.get(6));
+        key.columns.push(text(row, 3));
+        key.referenced_columns.push(text(row, 6));
     }
 
     Ok(Schema {
@@ -132,10 +135,29 @@ pub async fn load(client: &Client) -> Result<Schema, tokio_postgres::Error> {
     })
 }
 
-fn relation_mut(
-    namespaces: &mut BTreeMap<String, BTreeMap<String, Relation>>,
-    namespace: String,
-    name: String,
-) -> Option<&mut Relation> {
-    namespaces.get_mut(&namespace)?.get_mut(&name)
+fn relation_mut<'a>(
+    namespaces: &'a mut BTreeMap<String, BTreeMap<String, Relation>>,
+    namespace: Option<&str>,
+    name: Option<&str>,
+) -> Option<&'a mut Relation> {
+    namespaces.get_mut(namespace?)?.get_mut(name?)
+}
+
+/// A column's text; catalog columns we read are never NULL except where noted.
+fn text(row: &SimpleQueryRow, index: usize) -> String {
+    row.get(index).unwrap_or_default().to_string()
+}
+
+/// Splits a batch's messages into one list of rows per statement.
+fn rows_per_statement(messages: Vec<SimpleQueryMessage>) -> Vec<Vec<SimpleQueryRow>> {
+    let mut results = vec![Vec::new()];
+    for message in messages {
+        match message {
+            SimpleQueryMessage::Row(row) => results.last_mut().expect("never empty").push(row),
+            SimpleQueryMessage::CommandComplete(_) => results.push(Vec::new()),
+            _ => {}
+        }
+    }
+    results.pop(); // The empty list after the last statement.
+    results
 }

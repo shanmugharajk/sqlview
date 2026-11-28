@@ -297,3 +297,22 @@ fn large_results_of_custom_types_never_stall() {
     assert_eq!(columns[0].name, "status");
     assert_eq!(batches[0].cell(0, 0), Cell::Other("paid"));
 }
+
+#[test]
+#[ignore = "a measurement, not a check: run with --ignored --nocapture"]
+fn measure_schema_load() {
+    let Some(mut session) = connect() else { return };
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        session.load_schema().unwrap();
+        println!(
+            "schema load: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    for sql in ["SELECT 1", "SELECT * FROM sales.orders LIMIT 1"] {
+        let started = std::time::Instant::now();
+        query(&mut session, sql);
+        println!("{sql}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    }
+}
