@@ -7,7 +7,9 @@
 mod dialect;
 mod keywords;
 mod lexer;
+mod statements;
 
 pub use dialect::Dialect;
 pub use keywords::is_keyword;
 pub use lexer::{Token, TokenKind, tokenize};
+pub use statements::{split_statements, statement_at};
