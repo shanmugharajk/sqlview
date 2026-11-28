@@ -63,6 +63,51 @@ impl SqlCompletionProvider {
 /// Whether typing a space at `offset` should open the menu: only right after
 /// a keyword that a table or condition follows. A space anywhere else would
 /// pop the menu up mid-sentence.
+/// The parts of a menu `item`'s label that what was typed (`query`) matched,
+/// for highlighting: the prefix (`cus` in `customers`), a word's start (`ord`
+/// in `sales.orders`), or each letter of a looser match (`ordln` in
+/// `order_lines`, `pm` in `project_members`). Byte ranges, in order.
+pub fn matched_ranges(query: &str, item: &CompletionItem) -> Vec<std::ops::Range<usize>> {
+    let label = &item.label;
+    let query = query.trim_start_matches('"').to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let lower = label.to_lowercase();
+    // Lowercasing can change byte lengths; only highlight when it doesn't.
+    if lower.len() != label.len() {
+        return Vec::new();
+    }
+    if lower.starts_with(&query) {
+        return std::iter::once(0..query.len()).collect();
+    }
+    let word_start = lower.match_indices(&query).map(|(at, _)| at).find(|&at| {
+        lower[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| !before.is_alphanumeric())
+    });
+    if let Some(at) = word_start {
+        return std::iter::once(at..at + query.len()).collect();
+    }
+    // Letter by letter, in order.
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut wanted = query.chars().peekable();
+    for (at, c) in lower.char_indices() {
+        if wanted.peek() == Some(&c) {
+            wanted.next();
+            match ranges.last_mut() {
+                Some(last) if last.end == at => last.end = at + c.len_utf8(),
+                _ => ranges.push(at..at + c.len_utf8()),
+            }
+        }
+    }
+    if wanted.peek().is_some() {
+        return Vec::new();
+    }
+    ranges
+}
+
 fn space_opens_menu(text: &str, offset: usize) -> bool {
     let before = text.get(..offset).unwrap_or_default().trim_end();
     let word_len: usize = before
@@ -159,7 +204,27 @@ fn item_kind(kind: SuggestionKind) -> CompletionItemKind {
 
 #[cfg(test)]
 mod tests {
-    use super::space_opens_menu;
+    use lsp_types::CompletionItem;
+
+    use super::{matched_ranges, space_opens_menu};
+
+    #[test]
+    // A list holding one range is exactly what's expected here.
+    #[allow(clippy::single_range_in_vec_init)]
+    fn the_menu_highlights_the_letters_that_matched() {
+        let item = |label: &str| CompletionItem {
+            label: label.into(),
+            ..CompletionItem::default()
+        };
+        assert_eq!(matched_ranges("cus", &item("customers")), [0..3]);
+        assert_eq!(matched_ranges("ord", &item("sales.orders")), [6..9]);
+        assert_eq!(
+            matched_ranges("ordln", &item("order_lines")),
+            [0..3, 6..7, 8..9]
+        );
+        assert_eq!(matched_ranges("\"Us", &item("UserAccounts")), [0..2]);
+        assert!(matched_ranges("zz", &item("customers")).is_empty());
+    }
 
     #[test]
     fn a_space_opens_the_menu_only_after_certain_keywords() {

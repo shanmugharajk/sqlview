@@ -175,6 +175,9 @@ impl DatabaseView {
             );
             editor.lsp_mut().completion_provider = Some(editor_completion);
             editor
+                .lsp_mut()
+                .set_completion_highlighter(Rc::new(crate::sql_completion::matched_ranges));
+            editor
         });
         // The cursor waits in the editor, ready to type.
         editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -739,10 +742,9 @@ impl DatabaseView {
                         .unwrap_or_default(),
                 theme.muted_foreground,
             ),
-            RunState::Finished(run, RunOutcome::Succeeded { .. }) => (
-                describe_success(run, rows),
-                theme.muted_foreground,
-            ),
+            RunState::Finished(run, RunOutcome::Succeeded { .. }) => {
+                (describe_success(run, rows), theme.muted_foreground)
+            }
             RunState::Finished(_, RunOutcome::Cancelled) => {
                 ("Cancelled".to_string(), theme.muted_foreground)
             }
@@ -793,7 +795,10 @@ impl DatabaseView {
                 .flex()
                 .flex_none()
                 .gap(px(14.))
-                .children(run.first_rows_after.map(|after| timing("first rows", after)))
+                .children(
+                    run.first_rows_after
+                        .map(|after| timing("first rows", after)),
+                )
                 .child(timing("done", *elapsed)),
         )
     }
