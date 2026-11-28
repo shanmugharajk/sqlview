@@ -15,7 +15,7 @@ pub mod schema;
 pub mod scope;
 mod statements;
 
-pub use classify::StatementKind;
+pub use classify::{StatementKind, destructive};
 pub use dialect::Dialect;
 pub use keywords::is_keyword;
 pub use lexer::{Token, TokenKind, tokenize};

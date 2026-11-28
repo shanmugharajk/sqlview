@@ -17,7 +17,7 @@ use gpui_kit::*;
 use sqlview_driver::{
     ConnectionConfig, Dialect, DriverError, ExecutionError, ExecutionEvent, Schema, StatementKind,
 };
-use sqlview_sql::statement_at;
+use sqlview_sql::{destructive, split_statements, statement_at};
 
 use crate::actions::{CancelQuery, CopyRow, CopySelection, FormatSql, RunQuery};
 use crate::assets::icon;
@@ -71,6 +71,8 @@ pub struct DatabaseView {
     run: RunState,
     /// Whether the session has a transaction open, as of the last run.
     in_transaction: bool,
+    /// A run held back until it's confirmed, because it would destroy data.
+    unconfirmed: Option<UnconfirmedRun>,
 }
 
 enum RunState {
@@ -203,6 +205,7 @@ impl DatabaseView {
             results,
             run: RunState::Idle,
             in_transaction: false,
+            unconfirmed: None,
         };
         // Queued now, so the worker loads the schema the moment it has connected.
         view.reload_schema(cx);
@@ -240,7 +243,37 @@ impl DatabaseView {
         let Some((sql, start)) = self.sql_to_run(cx) else {
             return;
         };
+        // ⌘↩ again on the same SQL is the confirmation.
+        let confirmed = self
+            .unconfirmed
+            .take()
+            .is_some_and(|unconfirmed| unconfirmed.sql == sql);
+        let dangers = self.dangers_in(&sql);
+        if !confirmed && !dangers.is_empty() && !self.read_only {
+            self.unconfirmed = Some(UnconfirmedRun {
+                sql,
+                start,
+                dangers,
+            });
+            cx.notify();
+            return;
+        }
         self.start_run(sql, Some(start), cx);
+    }
+
+    /// What the statements in `sql` would destroy, one line each.
+    fn dangers_in(&self, sql: &str) -> Vec<String> {
+        split_statements(sql, self.dialect)
+            .into_iter()
+            .filter_map(|range| destructive(&sql[range], self.dialect))
+            .collect()
+    }
+
+    /// Runs what was held back for confirmation.
+    fn confirm_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(unconfirmed) = self.unconfirmed.take() {
+            self.start_run(unconfirmed.sql, Some(unconfirmed.start), cx);
+        }
     }
 
     /// The SQL to run, and the line and column it starts at in the editor.
@@ -610,6 +643,9 @@ impl DatabaseView {
         let table = self.results.read(cx).delegate();
         let has_columns = !table.result().columns.is_empty();
         let area = div().flex_1().min_h_0().flex().flex_col();
+        if let Some(unconfirmed) = &self.unconfirmed {
+            return area.child(self.render_confirmation(unconfirmed, cx));
+        }
         if has_columns {
             let switcher = (table.result_count() > 1).then(|| self.render_result_switcher(cx));
             return area.children(switcher).child(
@@ -702,6 +738,63 @@ impl DatabaseView {
                         .text_color(theme.muted_foreground)
                         .child(detail)
                 })),
+        )
+    }
+
+    /// Asks before running SQL that would destroy data: what it would
+    /// destroy, and Run or Cancel. ⌘↩ again runs it too.
+    fn render_confirmation(
+        &self,
+        unconfirmed: &UnconfirmedRun,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div().p(px(16.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(14.))
+                .rounded(theme.radius_lg)
+                .bg(theme.warning.opacity(0.08))
+                .border_1()
+                .border_color(theme.warning.opacity(0.3))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.warning)
+                        .child("This destroys data. Run it?"),
+                )
+                .children(
+                    unconfirmed
+                        .dangers
+                        .iter()
+                        .map(|danger| div().text_sm().child(format!("It {danger}."))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("confirm-run")
+                                .label("Run")
+                                .danger()
+                                .small()
+                                .tooltip_with_action("Run", &RunQuery, Some("DatabaseView"))
+                                .on_click(cx.listener(|this, _, _, cx| this.confirm_run(cx))),
+                        )
+                        .child(
+                            Button::new("cancel-run")
+                                .label("Cancel")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.unconfirmed = None;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
         )
     }
 
@@ -809,6 +902,14 @@ impl DatabaseView {
     }
 }
 
+/// SQL held back until it's confirmed, and what it would destroy.
+struct UnconfirmedRun {
+    sql: String,
+    /// Where `sql` starts in the editor, as `start_run` takes it.
+    start: (usize, usize),
+    dangers: Vec<String>,
+}
+
 /// An open transaction, in amber: changes aren't visible to anyone else, and
 /// locks may be held, until it's committed or rolled back.
 fn render_transaction_badge(cx: &App) -> impl IntoElement {
@@ -827,7 +928,8 @@ fn render_transaction_badge(cx: &App) -> impl IntoElement {
         .child(div().size(px(6.)).rounded_full().bg(theme.warning))
         .child("Transaction open")
         .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("COMMIT or ROLLBACK to finish it").build(window, cx)
+            gpui_kit::component::tooltip::Tooltip::new("COMMIT or ROLLBACK to finish it")
+                .build(window, cx)
         })
 }
 

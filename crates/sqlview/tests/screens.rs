@@ -86,6 +86,13 @@ fn main() {
         screen.type_text("ROLLBACK;");
         screen.press("cmd-enter");
 
+        // Destroying data waits for a second ⌘↩ or a click on Run.
+        screen.press("cmd-a");
+        screen.type_text("DELETE FROM orders;");
+        screen.press("cmd-enter");
+        screen.save(&output_dir.join(format!("confirm-{theme_name}.png")));
+        screen.click("cancel-run");
+
         // Completion: a join from the foreign key, then an alias's columns.
         screen.press("cmd-a");
         screen.type_text("SELECT * FROM orders o JOIN ");
