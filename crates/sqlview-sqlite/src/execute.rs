@@ -43,7 +43,12 @@ fn run_statement(
             columns,
         });
     }
-    let stopped_early = stream_rows(&mut statement, on_event).map_err(to_error)?;
+    let stopped_early = if returns_rows {
+        stream_rows(&mut statement, on_event).map_err(to_error)?
+    } else {
+        statement.raw_execute().map_err(to_error)?;
+        false
+    };
 
     // SQLite's change counter isn't reset by other statements, so only read it after a data change.
     let kind = StatementKind::of(&sql[range.clone()], Dialect::Sqlite);
