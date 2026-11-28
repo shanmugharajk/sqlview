@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{
@@ -191,7 +191,7 @@ impl DatabaseView {
             statements_done: 0,
             cut_off: false,
         });
-        self.show_result(ResultSet::default(), cx);
+        self.update_results(cx, |table| table.clear());
 
         cx.spawn(async move |this, cx| {
             while let Ok(update) = execution.updates.recv_async().await {
@@ -234,7 +234,7 @@ impl DatabaseView {
         }
         match update {
             ExecutionUpdate::Event(ExecutionEvent::ResultStarted { columns, .. }) => {
-                self.show_result(ResultSet::new(columns), cx);
+                self.update_results(cx, |table| table.start_result(ResultSet::new(columns)));
             }
             ExecutionUpdate::Event(ExecutionEvent::Rows(batch)) => {
                 run.first_rows_after
@@ -303,9 +303,10 @@ impl DatabaseView {
         format!("line {line}, column {column}")
     }
 
-    fn show_result(&mut self, result: ResultSet, cx: &mut Context<Self>) {
+    /// Changes which results the grid holds or shows, then refreshes its columns.
+    fn update_results(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ResultsTable)) {
         self.results.update(cx, |table, cx| {
-            table.delegate_mut().reset(result);
+            change(table.delegate_mut());
             table.refresh(cx);
             cx.notify();
         });
@@ -572,10 +573,17 @@ impl DatabaseView {
 
     /// The grid when there are columns to show; otherwise a message that says what happened.
     fn render_results_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_columns = !self.results.read(cx).delegate().result().columns.is_empty();
-        let area = div().flex_1().min_h_0();
+        let table = self.results.read(cx).delegate();
+        let has_columns = !table.result().columns.is_empty();
+        let area = div().flex_1().min_h_0().flex().flex_col();
         if has_columns {
-            return area.child(DataTable::new(&self.results).bordered(false).small());
+            let switcher = (table.result_count() > 1).then(|| self.render_result_switcher(cx));
+            return area.children(switcher).child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(DataTable::new(&self.results).bordered(false).small()),
+            );
         }
         let theme = cx.theme();
         let (message, detail, color) = match &self.run {
@@ -587,7 +595,7 @@ impl DatabaseView {
             RunState::Running(_) => ("Running…".to_string(), None, theme.muted_foreground),
             RunState::Finished(run, RunOutcome::Succeeded { elapsed }) => (
                 if run.rows_affected > 0 {
-                    format!("{} rows changed", format_count(run.rows_affected as usize))
+                    format!("{} changed", count_of(run.rows_affected as usize, "row"))
                 } else {
                     "Done".to_string()
                 },
@@ -620,13 +628,38 @@ impl DatabaseView {
         )
     }
 
+    /// One small tab per result set, when a script returned several.
+    fn render_result_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let table = self.results.read(cx).delegate();
+        let active = table.active_index();
+        let row_counts = table.row_counts();
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(row_counts.into_iter().enumerate().map(|(index, rows)| {
+                Button::new(("result", index))
+                    .label(format!("Result {} · {}", index + 1, count_of(rows, "row")))
+                    .xsmall()
+                    .ghost()
+                    .selected(index == active)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_results(cx, |table| table.show(index));
+                    }))
+            }))
+    }
+
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rows = self.results.read(cx).delegate().result().row_count();
         let (text, color) = match &self.run {
             RunState::Idle => (String::new(), theme.muted_foreground),
             RunState::Running(run) => (
-                format!("Running… {} rows so far", format_count(rows))
+                format!("Running… {} so far", count_of(rows, "row"))
                     + &run
                         .first_rows_after
                         .map(|after| format!(" · first rows in {}", format_duration(after)))
@@ -664,15 +697,15 @@ impl DatabaseView {
 }
 
 fn describe_success(run: &Run, rows: usize, elapsed: Duration) -> String {
-    let mut parts = vec![format!("{} rows", format_count(rows))];
+    let mut parts = vec![count_of(rows, "row")];
     if run.rows_affected > 0 {
         parts.push(format!(
-            "{} rows changed",
-            format_count(run.rows_affected as usize)
+            "{} changed",
+            count_of(run.rows_affected as usize, "row")
         ));
     }
     if run.statements_done > 1 {
-        parts.push(format!("{} statements", run.statements_done));
+        parts.push(count_of(run.statements_done, "statement"));
     }
     if let Some(after) = run.first_rows_after {
         parts.push(format!("first rows in {}", format_duration(after)));
@@ -693,6 +726,12 @@ fn format_duration(duration: Duration) -> String {
     } else {
         format!("{:.2} s", ms / 1000.0)
     }
+}
+
+/// "1 row", "2 rows", "1,024 rows".
+fn count_of(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{} {noun}{plural}", format_count(count))
 }
 
 /// `1234567` → `1,234,567`.

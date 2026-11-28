@@ -61,6 +61,15 @@ fn main() {
         screen.press("cmd-up");
         screen.press("cmd-enter");
         screen.save(&output_dir.join(format!("query-{theme_name}.png")));
+
+        // Several statements selected together return several result sets.
+        screen.press("cmd-a");
+        screen.type_text(
+            "SELECT name FROM customers LIMIT 3;\nSELECT count(*) AS orders FROM orders;",
+        );
+        screen.press("cmd-a");
+        screen.press("cmd-enter");
+        screen.save(&output_dir.join(format!("results-{theme_name}.png")));
     }
     println!("wrote screenshots to {}", output_dir.display());
 }

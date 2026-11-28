@@ -19,41 +19,94 @@ const CELL_PADDING: f32 = 24.;
 /// How many rows to sample when sizing columns.
 const ROWS_SAMPLED_FOR_WIDTH: usize = 200;
 
+/// Every result set a run returned, and which one the grid shows.
 #[derive(Default)]
 pub struct ResultsTable {
-    result: ResultSet,
-    column_widths: Vec<Pixels>,
+    results: Vec<ShownResult>,
+    active: usize,
+    /// Shown while a run has produced no result set yet.
+    empty: ShownResult,
     /// The row the context menu was last opened on.
     context_menu_row: Option<usize>,
 }
 
+#[derive(Default)]
+struct ShownResult {
+    result: ResultSet,
+    /// Sized once the first rows arrive; empty until then.
+    column_widths: Vec<Pixels>,
+}
+
 impl ResultsTable {
-    /// Shows a new, empty result. Column widths are sized once its first rows arrive.
-    pub fn reset(&mut self, result: ResultSet) {
-        self.result = result;
-        self.column_widths.clear();
+    /// Forgets every result, ready for a new run.
+    pub fn clear(&mut self) {
+        self.results.clear();
+        self.active = 0;
         self.context_menu_row = None;
     }
 
-    /// Adds rows to the result being shown. Returns whether the columns
-    /// changed size, in which case the table needs a refresh.
+    /// Starts a new result set and shows it.
+    pub fn start_result(&mut self, result: ResultSet) {
+        self.results.push(ShownResult {
+            result,
+            column_widths: Vec::new(),
+        });
+        self.active = self.results.len() - 1;
+        self.context_menu_row = None;
+    }
+
+    /// Adds rows to the newest result set. Returns whether the shown
+    /// columns changed size, in which case the table needs a refresh.
     pub fn append(&mut self, batch: sqlview_driver::RowBatch) -> bool {
-        self.result.append(batch);
-        if self.column_widths.is_empty() && self.result.row_count() > 0 {
-            self.column_widths = self.measure_column_widths();
-            return true;
+        let newest = self.results.len().saturating_sub(1);
+        let Some(shown) = self.results.last_mut() else {
+            return false;
+        };
+        shown.result.append(batch);
+        if shown.column_widths.is_empty() && shown.result.row_count() > 0 {
+            shown.column_widths = measure_column_widths(&shown.result);
+            return newest == self.active;
         }
         false
     }
 
+    /// Shows result set `index`.
+    pub fn show(&mut self, index: usize) {
+        if index < self.results.len() {
+            self.active = index;
+            self.context_menu_row = None;
+        }
+    }
+
+    pub fn result_count(&self) -> usize {
+        self.results.len()
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// The row count of every result set, in order.
+    pub fn row_counts(&self) -> Vec<usize> {
+        self.results
+            .iter()
+            .map(|shown| shown.result.row_count())
+            .collect()
+    }
+
+    /// The result set the grid shows.
     pub fn result(&self) -> &ResultSet {
-        &self.result
+        &self.shown().result
+    }
+
+    fn shown(&self) -> &ShownResult {
+        self.results.get(self.active).unwrap_or(&self.empty)
     }
 
     /// The selection as text: a cell's value, a tab-separated row, or a
     /// column's values one per line.
     pub fn copy_selection(&self, selection: TableSelection) -> Option<String> {
-        let result = &self.result;
+        let result = self.result();
         match selection {
             TableSelection::None => None,
             TableSelection::Cell(row, column) => Some(copy_text(result.cell(row, column))),
@@ -77,44 +130,46 @@ impl ResultsTable {
     }
 
     fn row_text(&self, row: usize) -> String {
-        (0..self.result.columns.len())
-            .map(|column| copy_text(self.result.cell(row, column)))
+        let result = self.result();
+        (0..result.columns.len())
+            .map(|column| copy_text(result.cell(row, column)))
             .collect::<Vec<_>>()
             .join("\t")
     }
+}
 
-    /// Widths that fit each column's header and its first rows, within limits.
-    fn measure_column_widths(&self) -> Vec<Pixels> {
-        let rows = self.result.row_count().min(ROWS_SAMPLED_FOR_WIDTH);
-        self.result
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(column, info)| {
-                let widest_value = (0..rows)
-                    .map(|row| display_text(self.result.cell(row, column)).chars().count())
-                    .max()
-                    .unwrap_or(0);
-                let chars = widest_value.max(info.name.chars().count());
-                let width = chars as f32 * CHAR_WIDTH + CELL_PADDING;
-                px(width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH))
-            })
-            .collect()
-    }
+/// Widths that fit each column's header and its first rows, within limits.
+fn measure_column_widths(result: &ResultSet) -> Vec<Pixels> {
+    let rows = result.row_count().min(ROWS_SAMPLED_FOR_WIDTH);
+    result
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(column, info)| {
+            let widest_value = (0..rows)
+                .map(|row| display_text(result.cell(row, column)).chars().count())
+                .max()
+                .unwrap_or(0);
+            let chars = widest_value.max(info.name.chars().count());
+            let width = chars as f32 * CHAR_WIDTH + CELL_PADDING;
+            px(width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH))
+        })
+        .collect()
 }
 
 impl TableDelegate for ResultsTable {
     fn columns_count(&self, _: &App) -> usize {
-        self.result.columns.len()
+        self.result().columns.len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.result.row_count()
+        self.result().row_count()
     }
 
     fn column(&self, index: usize, _: &App) -> TableColumn {
-        let info = &self.result.columns[index];
-        let width = self
+        let shown = self.shown();
+        let info = &shown.result.columns[index];
+        let width = shown
             .column_widths
             .get(index)
             .copied()
@@ -136,7 +191,7 @@ impl TableDelegate for ResultsTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let cell = self.result.cell(row, column);
+        let cell = self.result().cell(row, column);
         let text = div()
             .font_family(theme.mono_font_family.clone())
             .text_size(theme.mono_font_size)
@@ -162,7 +217,7 @@ impl TableDelegate for ResultsTable {
     }
 
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {
-        display_text(self.result.cell(row, column))
+        display_text(self.result().cell(row, column))
     }
 }
 
@@ -186,7 +241,7 @@ mod tests {
         batch.push_row().int(2).null();
         result.append(batch);
         let mut table = ResultsTable::default();
-        table.reset(result);
+        table.start_result(result);
         table
     }
 
@@ -212,5 +267,43 @@ mod tests {
             table.copy_row(TableSelection::Cell(0, 0)).as_deref(),
             Some("2\t")
         );
+    }
+}
+
+#[cfg(test)]
+mod switching_tests {
+    use sqlview_driver::{Column, RowBatch, TypeKind};
+
+    use super::ResultsTable;
+    use crate::result_set::ResultSet;
+
+    fn result_with_rows(rows: i64) -> (ResultSet, RowBatch) {
+        let column = Column {
+            name: "n".into(),
+            type_name: String::new(),
+            kind: TypeKind::Numeric,
+        };
+        let mut batch = RowBatch::new(1);
+        for n in 0..rows {
+            batch.push_row().int(n);
+        }
+        (ResultSet::new(vec![column]), batch)
+    }
+
+    #[test]
+    fn keeps_every_result_and_switches_between_them() {
+        let mut table = ResultsTable::default();
+        for rows in [2, 5] {
+            let (result, batch) = result_with_rows(rows);
+            table.start_result(result);
+            table.append(batch);
+        }
+        assert_eq!(table.row_counts(), [2, 5]);
+        assert_eq!(table.active_index(), 1, "the newest result shows");
+        table.show(0);
+        assert_eq!(table.result().row_count(), 2);
+        table.clear();
+        assert_eq!(table.result_count(), 0);
+        assert_eq!(table.result().row_count(), 0);
     }
 }
