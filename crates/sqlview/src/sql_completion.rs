@@ -17,7 +17,29 @@ use sqlview_sql::schema::Schema;
 
 /// Keywords after which a space opens the menu, because a table or
 /// condition comes next.
-const OPENS_ON_SPACE: &[&str] = &["FROM", "JOIN", "ON", "INTO", "UPDATE", "WHERE", "AND"];
+const OPENS_ON_SPACE: &[&str] = &[
+    "FROM",
+    "JOIN",
+    "ON",
+    "INTO",
+    "UPDATE",
+    "WHERE",
+    "AND",
+    // The first word of a pair, where the next word is all but certain.
+    "GROUP",
+    "ORDER",
+    "PARTITION",
+    "LEFT",
+    "RIGHT",
+    "INNER",
+    "CROSS",
+    "FULL",
+    "IS",
+    "NULLS",
+    "CONFLICT",
+    "OVER",
+    "UNION",
+];
 
 pub struct SqlCompletionProvider {
     dialect: Dialect,
@@ -67,11 +89,19 @@ impl CompletionProvider for SqlCompletionProvider {
         let text_string = text.to_string();
         let typed_a_space = trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER
             && text_string[..offset.min(text_string.len())].ends_with(char::is_whitespace);
-        if typed_a_space && !space_opens_menu(&text_string, offset) {
-            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
-        }
         let schema = self.schema.borrow().clone();
         let completions = complete(&text_string, offset, &schema, self.dialect);
+        // A menu open after a space takes Enter, so a space opens it only
+        // where the next word is all but certain: after the words above, or
+        // where the best suggestion is a column's allowed value or a key's
+        // partner (`status = |`, `t.assignee_id = |`).
+        let sure_of_the_next_word = completions
+            .suggestions
+            .first()
+            .is_some_and(|best| matches!(best.kind, SuggestionKind::Value | SuggestionKind::Join));
+        if typed_a_space && !space_opens_menu(&text_string, offset) && !sure_of_the_next_word {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        }
         // The menu highlights as many leading characters as the filter text is long.
         let typed = text_string
             .get(completions.replace.clone())

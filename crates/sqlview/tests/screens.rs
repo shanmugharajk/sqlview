@@ -27,7 +27,8 @@ const SAMPLE_DATABASE: &str = "
     CREATE TABLE orders (
         id INTEGER PRIMARY KEY,
         customer_id INTEGER NOT NULL REFERENCES customers(id),
-        total NUMERIC, status TEXT, placed_at DATETIME
+        total NUMERIC, status TEXT CHECK (status IN ('pending', 'paid', 'shipped')),
+        placed_at DATETIME
     );
     CREATE VIEW recent_orders AS SELECT * FROM orders WHERE placed_at > '2026-06-01';
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 60)
@@ -85,6 +86,20 @@ fn main() {
         screen.type_text("SELECT * FROM orders o WHERE o.");
         screen.save(&output_dir.join(format!("complete-columns-{theme_name}.png")));
         screen.press("escape");
+        // The values a CHECK allows, as soon as the quote opens.
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM orders o WHERE o.status = '");
+        screen.save(&output_dir.join(format!("complete-values-{theme_name}.png")));
+        screen.press("escape");
+        // The second word of a pair, and values already quoted after `=`.
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM orders o LEFT ");
+        screen.save(&output_dir.join(format!("complete-next-{theme_name}.png")));
+        screen.press("escape");
+        screen.press("cmd-a");
+        screen.type_text("SELECT * FROM orders o WHERE o.status = ");
+        screen.save(&output_dir.join(format!("complete-quoted-values-{theme_name}.png")));
+        screen.press("escape");
 
         let mut screen = Screen::open(mode);
         screen.press("cmd-n");
@@ -99,6 +114,12 @@ fn main() {
             screen.click(r#"relation:"sales"."orders""#);
             screen.settle_for(Duration::from_millis(300));
             screen.save(&output_dir.join(format!("postgres-{theme_name}.png")));
+            // An enum's values, straight from the server's catalog.
+            screen.press("cmd-a");
+            screen.type_text("SELECT * FROM sales.orders o WHERE o.status = '");
+            screen.settle_for(Duration::from_millis(200));
+            screen.save(&output_dir.join(format!("postgres-values-{theme_name}.png")));
+            screen.press("escape");
         } else {
             println!("skipping the Postgres screens: no dev Postgres on localhost:54329");
         }
