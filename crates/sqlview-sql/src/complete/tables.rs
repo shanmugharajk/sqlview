@@ -15,13 +15,17 @@ impl Completer<'_> {
                 }
             }
         }
+        // Where each linked table first comes, looked up once per table.
+        let mut first_link: std::collections::HashMap<(&str, &str), usize> =
+            std::collections::HashMap::new();
+        for (index, table) in linked.iter().enumerate() {
+            first_link.entry(*table).or_insert(index);
+        }
         let mut tables = self.tables();
-        tables.sort_by_key(|suggestion| {
-            linked
-                .iter()
-                .position(|(namespace, name)| {
-                    *name == suggestion.label && *namespace == suggestion.detail
-                })
+        tables.sort_by_cached_key(|suggestion| {
+            first_link
+                .get(&(suggestion.detail.as_str(), suggestion.label.as_str()))
+                .copied()
                 .unwrap_or(usize::MAX)
         });
         tables

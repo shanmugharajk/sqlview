@@ -94,7 +94,7 @@ impl<'a> Completer<'a> {
                                     && other_relation.name == candidate.name
                             },
                         ) && already_written(
-                            self.statement,
+                            &self.written,
                             &link.condition(other_name, reference, |name| self.identifier(name)),
                         )
                     })
@@ -279,7 +279,7 @@ impl<'a> Completer<'a> {
                 // Of a composite key, only the pairs not written yet.
                 let remaining: Vec<&str> = condition
                     .split(" AND ")
-                    .filter(|pair| !already_written(self.statement, pair))
+                    .filter(|pair| !already_written(&self.written, pair))
                     .collect();
                 if remaining.is_empty() {
                     continue;
@@ -502,7 +502,7 @@ impl<'a> Completer<'a> {
 
     /// Whether the statement already uses every `name.column` of `columns`.
     fn mentions_all<'c>(&self, name: &str, mut columns: impl Iterator<Item = &'c str>) -> bool {
-        let written = plain(self.statement);
+        let written = &self.written;
         columns.all(|column| written.contains(&plain(&format!("{name}.{column}"))))
     }
 
@@ -657,10 +657,9 @@ pub(super) fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<Str
     }
 }
 
-/// Whether every `a = b` of `condition` is already in `statement`, either
-/// way round, ignoring spacing, case and quotes.
-pub(super) fn already_written(statement: &str, condition: &str) -> bool {
-    let written = plain(statement);
+/// Whether every `a = b` of `condition` is already in `written` (the
+/// statement in [`plain`] form), either way round, ignoring spacing, case and quotes.
+pub(super) fn already_written(written: &str, condition: &str) -> bool {
     condition.split(" AND ").all(|pair| {
         let Some((left, right)) = pair.split_once(" = ") else {
             return false;
@@ -671,7 +670,7 @@ pub(super) fn already_written(statement: &str, condition: &str) -> bool {
 }
 
 /// `text` without spaces or double quotes, in lowercase, for comparing SQL loosely.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_whitespace() && *c != '"')
         .flat_map(char::to_lowercase)

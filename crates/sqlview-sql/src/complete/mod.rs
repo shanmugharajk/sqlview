@@ -235,6 +235,9 @@ struct Completer<'a> {
     extra: &'a [(String, Relation)],
     /// The trigger being written, when the statement is a `CREATE TRIGGER`.
     trigger: Option<trigger::Trigger>,
+    /// The statement without spaces or double quotes, in lowercase, to check
+    /// what's already written; made once per keystroke.
+    written: String,
 }
 
 impl<'a> Completer<'a> {
@@ -246,6 +249,7 @@ impl<'a> Completer<'a> {
             statement,
             derived: Vec::new(),
             trigger: None,
+            written: joins::plain(statement),
             extra: &[],
         };
         completer.derived = completer.derived_relations();

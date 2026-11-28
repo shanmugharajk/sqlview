@@ -590,15 +590,24 @@ impl<'a> Completer<'a> {
     /// With no table in the query yet (`SELECT full_n|`): every column in the
     /// schema, once per name, each saying which table has it.
     fn columns_anywhere(&self) -> Vec<Suggestion> {
-        let mut seen: Vec<String> = Vec::new();
+        // A big schema has tens of thousands of columns: keep only those whose
+        // letters the typing could match, once per name, and stop at a menu's worth.
+        const ENOUGH: usize = 400;
+        let typed = self.scope.prefix.to_ascii_lowercase();
+        let could_match = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            super::rank::is_subsequence(&typed, &name)
+        };
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut suggestions = Vec::new();
         for (_, relation) in self.schema.relations() {
             for column in &relation.columns {
-                let key = column.name.to_lowercase();
-                if seen.contains(&key) {
+                if suggestions.len() >= ENOUGH || !could_match(&column.name) {
                     continue;
                 }
-                seen.push(key);
+                if !seen.insert(column.name.to_ascii_lowercase()) {
+                    continue;
+                }
                 suggestions.push(Suggestion {
                     label: column.name.clone(),
                     insert: self.identifier(&column.name),
@@ -850,6 +859,9 @@ impl<'a> Completer<'a> {
             .iter()
             .filter(|source| source.group == *body)
             .collect();
+        // What the body reads, worked out once (not once per column, which
+        // multiplies through a chain of CTEs).
+        let mut body_columns: Option<Vec<ColumnOf<'a>>> = None;
         let mut columns = Vec::new();
         for (position, name) in names.iter().enumerate() {
             if depth >= MAX_DEPTH && name.ends_with('*') {
@@ -885,15 +897,21 @@ impl<'a> Completer<'a> {
                     .flatten()
                     .filter(|_| depth < MAX_DEPTH);
                 let read = origin.and_then(|origin| {
-                    body_sources
+                    body_columns
+                        .get_or_insert_with(|| {
+                            body_sources
+                                .iter()
+                                .flat_map(|source| self.columns_of_within(source, depth + 1))
+                                .collect()
+                        })
                         .iter()
-                        .flat_map(|source| self.columns_of_within(source, depth + 1))
                         .find(|column| column.name.eq_ignore_ascii_case(&origin))
+                        .map(|column| (column.type_name, column.values))
                 });
                 columns.push(ColumnOf {
                     name,
-                    type_name: read.as_ref().map_or("", |column| column.type_name),
-                    values: read.as_ref().map_or(&[], |column| column.values),
+                    type_name: read.map_or("", |(type_name, _)| type_name),
+                    values: read.map_or(&[], |(_, values)| values),
                 });
             }
         }
