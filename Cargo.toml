@@ -4,5 +4,5 @@ members = ["xtask"]
 
 [workspace.package]
 edition = "2024"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 version = "0.1.0"
