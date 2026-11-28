@@ -1222,11 +1222,20 @@ fn finish_setup_after_first_frame(window: &Window) {
 impl MainWindow {
     /// The title bar: the traffic lights, then one tab per Untitled-N, then +.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> Div {
+        // Worked out once per frame, not once per tab.
+        let first_connection = self
+            .tabs
+            .first()
+            .map(|tab| tab.query.read(cx).connection().clone());
+        let one_connection = self
+            .tabs
+            .iter()
+            .all(|tab| Some(tab.query.read(cx).connection()) == first_connection.as_ref());
         let tabs: Vec<Stateful<Div>> = self
             .tabs
             .iter()
             .enumerate()
-            .map(|(index, tab)| self.render_tab(index, tab, cx))
+            .map(|(index, tab)| self.render_tab(index, tab, one_connection, cx))
             .collect();
         let has_connections = !self.connections.is_empty();
         let theme = cx.theme();
@@ -1259,15 +1268,17 @@ impl MainWindow {
             })
     }
 
-    fn render_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_tab(
+        &self,
+        index: usize,
+        tab: &Tab,
+        one_connection: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let is_active = index == self.active && self.postgres_form.is_none();
         // The connection's name only says something when tabs are on different ones.
-        let connection = tab.query.read(cx).connection().clone();
-        let one_connection = self
-            .tabs
-            .iter()
-            .all(|other| other.query.read(cx).connection() == &connection);
-        let connection_name = (!one_connection).then(|| connection.read(cx).name());
+        let connection_name =
+            (!one_connection).then(|| tab.query.read(cx).connection().read(cx).name());
         let theme = cx.theme();
         // The close button shows on the tab showing and on hover. A tab with
         // unsaved changes shows a dot in its place instead, as editors do.

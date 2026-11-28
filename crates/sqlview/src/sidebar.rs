@@ -24,8 +24,9 @@ use crate::connection::{Connection, State};
 pub struct Sidebar {
     /// Narrows the tree to names containing its text, in any case.
     filter: Entity<InputState>,
-    /// The groups the user opened or closed, as "connection key|namespace|
-    /// group": Tables and Views start open, the others closed.
+    /// The groups not in their default state, as "connection key|namespace|
+    /// group". Tables and Views start open, the others closed; a group in
+    /// this set is the other way round.
     toggled_groups: HashSet<String>,
     connections: Vec<Entity<Connection>>,
     /// The connections showing their tables, by key.
@@ -192,6 +193,11 @@ impl Sidebar {
             );
         }
         elements
+    }
+
+    /// Whether a group is open: its default, unless the user toggled it.
+    fn is_open(&self, group_key: &str, open_by_default: bool) -> bool {
+        open_by_default != self.toggled_groups.contains(group_key)
     }
 
     /// The filter's text, lowercased; empty when there's none.
@@ -422,7 +428,7 @@ impl Sidebar {
                 }
                 let group_key = format!("{connection_key}|{}|{label}", namespace.name);
                 let id = format!("{connection_index}:{:?}:{label}", namespace.name);
-                let open = !filter.is_empty() || !self.toggled_groups.contains(&group_key);
+                let open = !filter.is_empty() || self.is_open(&group_key, true);
                 elements.push(self.render_group_heading(
                     &group_key,
                     &id,
@@ -473,7 +479,7 @@ impl Sidebar {
                 // place, like tables, so ids stay short and predictable.
                 let group_key = format!("{connection_key}|{}|{label}", namespace.name);
                 let id = format!("{connection_index}:{:?}:{label}", namespace.name);
-                let open = !filter.is_empty() || self.toggled_groups.contains(&group_key);
+                let open = !filter.is_empty() || self.is_open(&group_key, false);
                 elements.push(self.render_group_heading(
                     &group_key,
                     &id,
@@ -761,6 +767,11 @@ impl Sidebar {
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
+                // While filtering every group shows its matches; a click then
+                // would flip it out of sight, to surprise once the filter clears.
+                if !this.filter_text(cx).is_empty() {
+                    return;
+                }
                 if !this.toggled_groups.remove(&toggled) {
                     this.toggled_groups.insert(toggled.clone());
                 }

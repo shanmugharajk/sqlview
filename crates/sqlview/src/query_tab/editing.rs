@@ -173,6 +173,10 @@ impl QueryTab {
     /// Adds a row and starts typing in its first column that isn't part of
     /// the key (a key is often filled in by the database).
     pub(super) fn add_row(&mut self, _: &AddRow, window: &mut Window, cx: &mut Context<Self>) {
+        // Not behind the SQL review: the new row would be out of sight.
+        if self.reviewing {
+            return;
+        }
         let mut added = None;
         self.change_edits(cx, |edits, result| {
             let row = edits.add_row(result);

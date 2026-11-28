@@ -15,6 +15,8 @@ pub struct SchemaCache {
 impl SchemaCache {
     pub fn open(path: &Path) -> rusqlite::Result<SchemaCache> {
         let database = Connection::open(path)?;
+        // Another copy of sqlview may hold the file for a moment.
+        database.busy_timeout(std::time::Duration::from_secs(2))?;
         database.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS schema_cache (
@@ -59,7 +61,7 @@ mod tests {
     #[test]
     fn a_schema_comes_back_as_saved() {
         let folder = tempfile::tempdir().unwrap();
-        let cache = SchemaCache::open(&folder.path().join("history.db")).unwrap();
+        let cache = SchemaCache::open(&folder.path().join("schema-cache.db")).unwrap();
         assert_eq!(cache.load("shop"), None);
         let mut schema = Schema::default();
         schema.namespaces.push(Namespace {

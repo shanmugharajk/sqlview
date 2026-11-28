@@ -53,8 +53,11 @@ pub struct Entry {
 impl History {
     pub fn open(path: &Path) -> rusqlite::Result<History> {
         let database = Connection::open(path)?;
+        // Another copy of sqlview may hold the file for a moment.
+        database.busy_timeout(std::time::Duration::from_secs(2))?;
         database.execute_batch(
             "PRAGMA journal_mode = WAL;
+             DROP TABLE IF EXISTS schema_cache; -- moved to its own database
              CREATE TABLE IF NOT EXISTS runs (
                  id INTEGER PRIMARY KEY,
                  connection TEXT NOT NULL,

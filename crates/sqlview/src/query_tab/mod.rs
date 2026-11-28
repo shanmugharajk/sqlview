@@ -82,6 +82,8 @@ pub struct QueryTab {
     menu_cell: Option<(usize, usize)>,
     /// The connection's state as the toolbar last drew it.
     shown_state: State,
+    /// Whether this tab's own session failed to connect, last time it tried.
+    session_failed: bool,
 }
 
 /// SQL waiting to run, and where it starts in the editor.
@@ -216,6 +218,7 @@ impl QueryTab {
             },
         )
         .detach();
+        let shown_state = connection.read(cx).state().clone();
         Self {
             connection,
             dialect,
@@ -234,7 +237,8 @@ impl QueryTab {
             committing: false,
             shown_table: None,
             menu_cell: None,
-            shown_state: State::Closed,
+            shown_state,
+            session_failed: false,
         }
     }
 
@@ -450,6 +454,7 @@ impl QueryTab {
         };
         let (session, connected) = SessionHandle::connect(config, password.typed);
         self.session = Some(session);
+        self.session_failed = false;
         cx.spawn(async move |this, cx| {
             let outcome = connected
                 .recv_async()
@@ -458,6 +463,7 @@ impl QueryTab {
             if let Err(error) = outcome {
                 let _ = this.update(cx, |this, cx| {
                     this.session = None;
+                    this.session_failed = true;
                     this.finish(Err(ExecutionError::Session(error)), cx);
                     cx.notify();
                 });
@@ -886,6 +892,8 @@ impl QueryTab {
         // sidebar's (green open, amber read-only or connecting, red failed,
         // grey closed), then its name.
         let dot = match (self.connection.read(cx).state(), read_only) {
+            // This tab couldn't open its own session, whatever the connection says.
+            _ if self.session_failed => theme.danger,
             (State::Open, false) => theme.success,
             (State::Open, true) | (State::Connecting, _) => theme.warning,
             (State::Failed(_), _) => theme.danger,
@@ -964,9 +972,13 @@ impl QueryTab {
                 None,
                 theme.muted_foreground,
             ),
-            RunState::Finished(_, RunOutcome::Succeeded { .. }) => {
-                (hint.to_string(), None, theme.muted_foreground)
-            }
+            // Something ran (a CREATE, a DELETE that matched nothing): say so,
+            // so it doesn't look as if nothing happened.
+            RunState::Finished(_, RunOutcome::Succeeded { .. }) => (
+                "Done · nothing returned".to_string(),
+                None,
+                theme.muted_foreground,
+            ),
             RunState::Finished(_, RunOutcome::Cancelled) => {
                 ("Cancelled".to_string(), None, theme.muted_foreground)
             }
