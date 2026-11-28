@@ -122,11 +122,12 @@ Known costs we keep off the startup path:
 
 | Budget | Target | How it's measured | Latest |
 |---|---|---|---|
-| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen, median of 20 runs. Both sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) run as app bundles, alternately, so the platform's launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | 11.1 ms over |
-| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 18.8 MB |
-| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open | 53 MB |
-| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle, with the pointer outside it (hover redraws are real work) | 0.00 s |
+| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen, median of 20 runs. Both sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) run as app bundles, alternately, so the platform's launch cost cancels out. Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | 9.9 ms over |
+| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 20.7 MB |
+| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open | 56 MB |
+| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle, with the pointer outside it (hover redraws are real work) | 0.01 s |
 | A large result | ≤ 96 MB | Footprint growth after loading all 1M rows × 5 columns of the benchmark database's `orders` through a real session ([experiment](../experiments/what-a-million-rows-cost.md)) | 80.5 MB |
-| Connection ready → usable | ≤ 30 ms | `SQLVIEW_TRACE=connect`: from the session reporting "connected" to the first frame showing its tables, median of 10. The app connects half a second after launch, so this measures connecting in a running app, not launching it. | SQLite 24.2 ms, Postgres 21.4 ms (local) |
+| Connection ready → usable | ≤ 30 ms | `SQLVIEW_TRACE=connect`: from the session reporting "connected" to the first frame showing its tables, median of 10. The app connects half a second after launch, so this measures connecting in a running app, not launching it. | SQLite 28.6 ms, Postgres 22.4 ms (local) |
+| A completion keystroke | ≤ 5 ms | The editor's whole keystroke path (copying its text, completing, building the menu) on a 2,400-line script and a 300-table schema, the slowest of four common spots, median of 50 ([`examples/keystroke_latency.rs`](../../crates/sqlview/examples/keystroke_latency.rs)) | 0.72 ms |
 
-*Latest: 2026-11-27, Apple Silicon (M1 Pro class) laptop, macOS 27.*
+*Latest: 2026-11-28, on an Apple Silicon laptop.*

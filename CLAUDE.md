@@ -17,7 +17,7 @@ A native macOS client for SQLite and Postgres, written in Rust with GPUI and gpu
 ## Principles
 
 - **Speed and memory are the product.** Every millisecond on the startup path and every megabyte of resident memory counts. Measure, don't assume, and don't wave a cost away as platform overhead.
-- **Budgets:** app bundle ≤ 50 MB. First frame ≤ 20 ms after an empty AppKit window's. Connecting never blocks the first frame. Connection ready → usable ≤ 30 ms. How each is measured is in `docs/design/architecture.md`; `scripts/check-budgets.sh` checks them.
+- **Budgets:** app bundle ≤ 50 MB. First frame ≤ 20 ms after an empty AppKit window's. Connecting never blocks the first frame. Connection ready → usable ≤ 30 ms. A completion keystroke ≤ 5 ms. How each is measured is in `docs/design/architecture.md`; `scripts/check-budgets.sh` checks them.
 - **Dialects stay in the drivers.** The UI talks only to the driver abstraction, never to SQLite or Postgres specifics.
 
 ## Code

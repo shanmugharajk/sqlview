@@ -131,47 +131,9 @@ impl CompletionProvider for SqlCompletionProvider {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
-        let text_string = text.to_string();
-        let typed_a_space = trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER
-            && text_string[..offset.min(text_string.len())].ends_with(char::is_whitespace);
+        let typed_a_character = trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER;
         let schema = self.schema.borrow().clone();
-        let completions = complete(&text_string, offset, &schema, self.dialect);
-        // A menu open after a space takes Enter, so a space opens it only
-        // where the next word is all but certain: after the words above, or
-        // where the best suggestion is a column's allowed value or a key's
-        // partner (`status = |`, `t.assignee_id = |`).
-        let sure_of_the_next_word = completions
-            .suggestions
-            .first()
-            .is_some_and(|best| matches!(best.kind, SuggestionKind::Value | SuggestionKind::Join));
-        if typed_a_space && !space_opens_menu(&text_string, offset) && !sure_of_the_next_word {
-            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
-        }
-        // The menu highlights as many leading characters as the filter text is long.
-        let typed = text_string
-            .get(completions.replace.clone())
-            .unwrap_or_default()
-            .to_string();
-        let start = text.offset_to_position(completions.replace.start);
-        let end = text.offset_to_position(completions.replace.end);
-        let items = completions
-            .suggestions
-            .into_iter()
-            .enumerate()
-            .map(|(rank, suggestion)| CompletionItem {
-                kind: Some(item_kind(suggestion.kind)),
-                detail: (!suggestion.detail.is_empty()).then_some(suggestion.detail),
-                // Keep our ranking: the menu sorts by this text.
-                sort_text: Some(format!("{rank:04}")),
-                filter_text: Some(typed.clone()),
-                text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
-                    lsp_types::Range::new(start, end),
-                    suggestion.insert,
-                ))),
-                label: suggestion.label,
-                ..CompletionItem::default()
-            })
-            .collect();
+        let items = menu_items(text, offset, typed_a_character, &schema, self.dialect);
         Task::ready(Ok(CompletionResponse::Array(items)))
     }
 
@@ -185,6 +147,60 @@ impl CompletionProvider for SqlCompletionProvider {
             _ => !new_text.is_empty() && new_text.chars().all(|c| c.is_alphanumeric() || c == '_'),
         }
     }
+}
+
+/// The menu for the cursor at `offset` of `text`: all the work done on a
+/// keystroke, from reading the editor's text to the items the menu shows.
+/// Empty when nothing should open (see [`space_opens_menu`]).
+pub fn menu_items(
+    text: &Rope,
+    offset: usize,
+    typed_a_character: bool,
+    schema: &Schema,
+    dialect: Dialect,
+) -> Vec<CompletionItem> {
+    let text_string = text.to_string();
+    let typed_a_space = typed_a_character
+        && text_string
+            .get(..offset.min(text_string.len()))
+            .is_some_and(|before| before.ends_with(char::is_whitespace));
+    let completions = complete(&text_string, offset, schema, dialect);
+    // A menu open after a space takes Enter, so a space opens it only
+    // where the next word is all but certain: after the words above, or
+    // where the best suggestion is a column's allowed value or a key's
+    // partner (`status = |`, `t.assignee_id = |`).
+    let sure_of_the_next_word = completions
+        .suggestions
+        .first()
+        .is_some_and(|best| matches!(best.kind, SuggestionKind::Value | SuggestionKind::Join));
+    if typed_a_space && !space_opens_menu(&text_string, offset) && !sure_of_the_next_word {
+        return Vec::new();
+    }
+    // The menu highlights as many leading characters as the filter text is long.
+    let typed = text_string
+        .get(completions.replace.clone())
+        .unwrap_or_default()
+        .to_string();
+    let start = text.offset_to_position(completions.replace.start);
+    let end = text.offset_to_position(completions.replace.end);
+    completions
+        .suggestions
+        .into_iter()
+        .enumerate()
+        .map(|(rank, suggestion)| CompletionItem {
+            kind: Some(item_kind(suggestion.kind)),
+            detail: (!suggestion.detail.is_empty()).then_some(suggestion.detail),
+            // Keep our ranking: the menu sorts by this text.
+            sort_text: Some(format!("{rank:04}")),
+            filter_text: Some(typed.clone()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+                lsp_types::Range::new(start, end),
+                suggestion.insert,
+            ))),
+            label: suggestion.label,
+            ..CompletionItem::default()
+        })
+        .collect()
 }
 
 fn item_kind(kind: SuggestionKind) -> CompletionItemKind {

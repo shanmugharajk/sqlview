@@ -14,6 +14,7 @@ SIZE_BUDGET_MB=50
 IDLE_MEMORY_BUDGET_MB=60  # provisional, measured on the welcome screen
 IDLE_CPU_BUDGET_SECONDS=0.05  # CPU time used over 10 idle seconds
 LARGE_RESULT_BUDGET_MB=96  # memory growth for 1M rows x 5 columns
+KEYSTROKE_BUDGET_MS=5      # a completion keystroke on a 2,400-line script, well inside a frame
 CONNECT_BUDGET_MS=30       # connection ready -> tables on screen
 DEV_POSTGRES_URL="postgres://sqlview:sqlview@localhost:54329/shop?sslmode=disable"
 
@@ -41,7 +42,7 @@ stats() {
 echo "Building…"
 cargo xtask bundle >/dev/null
 [[ -f target/bench/bench.db ]] || cargo xtask bench-db >/dev/null
-cargo build --quiet --release -p sqlview --example result_memory
+cargo build --quiet --release -p sqlview --example result_memory --example keystroke_latency
 # The floor runs from an app bundle too, because macOS does extra launch work
 # for bundled apps (about 30 ms on our test machine).
 mkdir -p "$FLOOR_APP/Contents/MacOS"
@@ -132,5 +133,17 @@ fi
 large_result_mb=$(target/release/examples/result_memory target/bench/bench.db | awk '/footprint growth/ { print $3 }')
 is_within "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" && ok=1 || ok=0
 report "1M-row result memory" "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" MB "$ok"
+
+# A completion keystroke, end to end: the slowest spot's median, in ms.
+keystroke_ms=$(target/release/examples/keystroke_latency | awk '{
+    for (i = 1; i < NF; i++) if ($i == "median") {
+        value = $(i + 1); milliseconds = value ~ /ms$/
+        sub(/[^0-9.]+$/, "", value)
+        if (!milliseconds) value /= 1000
+        if (value > worst) worst = value
+    }
+} END { printf "%.2f", worst }')
+is_within "$keystroke_ms" "$KEYSTROKE_BUDGET_MS" && ok=1 || ok=0
+report "completion keystroke" "$keystroke_ms" "$KEYSTROKE_BUDGET_MS" ms "$ok"
 
 exit "$failures"
