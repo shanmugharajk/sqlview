@@ -83,7 +83,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Format on ⇧⌥F, dialect-aware
 - ✅ A transaction indicator when the tab's session has a transaction open
 - ✅ Confirm destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`) before they run: Run, or ⌘↩ again
-- Export a result to CSV or JSON, streamed to disk
+- ✅ Export a result to CSV or JSON, streamed to disk in the background; the file appears only when complete
 
 ## M4 · Schema browser ⬜
 
