@@ -129,13 +129,58 @@ fn complete_in(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> 
 /// The statement the cursor is in, extended to the cursor if it's typing past
 /// the statement's last token. Empty, at the cursor, when a `;` lies between.
 fn statement_around(text: &str, cursor: usize, dialect: Dialect) -> Range<usize> {
-    match statement_at(text, cursor, dialect) {
+    let statement = match statement_at(text, cursor, dialect) {
         // The cursor is above the first statement (in a leading comment, say).
         Some(statement) if statement.start > cursor => cursor..cursor,
         Some(statement) if statement.end >= cursor => statement,
         Some(statement) if !text[statement.end..cursor].contains(';') => statement.start..cursor,
         _ => cursor..cursor,
+    };
+    within_paragraph(text, statement, cursor)
+}
+
+/// Statements that can't continue an earlier one, so starting a paragraph
+/// with one begins a new statement even without a `;` before it.
+const STARTS_ON_ITS_OWN: &[&str] = &[
+    "ALTER", "CREATE", "DELETE", "DROP", "INSERT", "TRUNCATE", "UPDATE",
+];
+
+/// Scripts often leave out the `;` between statements and separate them by
+/// a blank line instead. For completion, a blank line followed by a
+/// statement that can't continue the one before (`UPDATE`, `DELETE`, …) ends it.
+fn within_paragraph(text: &str, statement: Range<usize>, cursor: usize) -> Range<usize> {
+    let mut start = statement.start;
+    let mut end = statement.end;
+    let body = &text[statement.clone()];
+    let mut offset = 0;
+    while let Some(found) = body[offset..].find("\n") {
+        let line_start = offset + found + 1;
+        offset = line_start;
+        let rest = &body[line_start..];
+        let blank_before = body[..line_start - 1]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.trim().is_empty());
+        let first_word: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        let starts_statement = STARTS_ON_ITS_OWN
+            .iter()
+            .any(|keyword| keyword.eq_ignore_ascii_case(&first_word));
+        if !blank_before || !starts_statement {
+            continue;
+        }
+        let boundary = statement.start + line_start;
+        if boundary <= cursor {
+            start = boundary;
+        } else {
+            end = boundary;
+            break;
+        }
     }
+    start..end
 }
 
 struct Completer<'a> {
@@ -172,6 +217,7 @@ impl<'a> Completer<'a> {
             Context::SharedColumns => self.shared_columns(),
             Context::Column => [
                 self.quoted_values(),
+                self.key_partners(),
                 self.columns(),
                 self.source_names(),
                 self.functions(),

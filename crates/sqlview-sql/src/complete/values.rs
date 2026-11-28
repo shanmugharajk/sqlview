@@ -12,9 +12,9 @@ use crate::scope::{analyze, is_closed};
 use crate::{Dialect, Token, TokenKind, tokenize};
 
 /// A column named in the query, as `qualifier.name` or `name`.
-struct ColumnRef {
-    qualifier: Option<String>,
-    name: String,
+pub(super) struct ColumnRef {
+    pub(super) qualifier: Option<String>,
+    pub(super) name: String,
 }
 
 /// Completions when the cursor is inside a string being compared with a
@@ -113,7 +113,7 @@ impl<'a> Completer<'a> {
 
 /// The column compared with whatever starts at byte `at`: the `status` of
 /// `o.status = |`, `status <> |` or `status IN ('paid', |`.
-fn compared_column(statement: &str, at: usize, dialect: Dialect) -> Option<ColumnRef> {
+pub(super) fn compared_column(statement: &str, at: usize, dialect: Dialect) -> Option<ColumnRef> {
     let tokens: Vec<Token> = tokenize(statement, dialect)
         .into_iter()
         .filter(|token| {

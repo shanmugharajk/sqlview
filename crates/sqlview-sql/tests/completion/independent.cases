@@ -402,7 +402,6 @@ not: salary
 SELECT DISTINCT | FROM billing.clients
 first: id
 has: country
-gap: open, from the independent review
 SELECT DISTINCT ON (|) * FROM billing.invoices
 first: id
 has: client_id
@@ -572,16 +571,13 @@ WITH a AS (SELECT * FROM |), b AS (SELECT 1) SELECT 1
 has: employees
 not: a
 not: b
-gap: open, from the independent review
 WITH per_dept AS (SELECT department_id, count(*) AS headcount, avg(salary) AS avg_salary FROM employees GROUP BY department_id) SELECT * FROM per_dept pd JOIN departments d ON d.id = pd.department_id WHERE pd.|
 exactly: department_id, headcount, avg_salary
 # Postgres names an unaliased count(*) column "count".
 WITH x AS (SELECT count(*) FROM tasks) SELECT x.| FROM x
 exactly: count
-gap: open, from the independent review
 WITH moved AS (DELETE FROM tasks WHERE state = 'done' RETURNING id, title) SELECT m.| FROM moved m
 exactly: id, title
-gap: open, from the independent review
 WITH a AS (SELECT id FROM employees) SELECT | FROM a JOIN tasks t ON t.assignee_id = a.id
 has: a.id
 has: t.id
@@ -599,7 +595,6 @@ SELECT * FROM employees WHERE department_id IN (SELECT | FROM departments)
 first: id
 has: budget
 not: salary
-gap: open, from the independent review
 SELECT * FROM employees e WHERE e.department_id IN (SELECT d.| FROM departments d WHERE d.budget > 0)
 exactly: id, name, parent_id, budget
 # The other side of tasks.assignee_id is the outer employee.
@@ -631,7 +626,6 @@ SELECT * FROM projects p, LATERAL (SELECT * FROM tasks t WHERE t.project_id = p.
 first: id
 has: code
 not: state
-gap: open, from the independent review
 SELECT * FROM projects p CROSS JOIN LATERAL (SELECT t.title, t.due_on FROM tasks t WHERE t.project_id = p.id ORDER BY t.due_on LIMIT 1) nxt WHERE nxt.|
 exactly: title, due_on
 SELECT * FROM projects p LEFT JOIN LATERAL (SELECT | FROM tasks t WHERE t.project_id = p.id) x ON true
@@ -639,7 +633,6 @@ has: state
 has: t.id
 has: t.title
 not: title
-gap: open, from the independent review
 # A subquery's tables don't leak into the outer select list.
 SELECT | FROM employees e WHERE e.id IN (SELECT assignee_id FROM tasks)
 has: full_name
@@ -647,7 +640,6 @@ not: assignee_id
 not: state
 SELECT * FROM employees WHERE salary > (SELECT avg(|) FROM employees)
 has: salary
-gap: open, from the independent review
 SELECT * FROM tasks WHERE project_id = ANY (SELECT id FROM projects WHERE co|
 first: code
 SELECT * FROM tasks t WHERE t.project_id IN (SELECT p.id FROM projects p WHERE p.owner_id = t.|
@@ -658,7 +650,6 @@ SELECT * FROM (SELECT * FROM billing.invoices i JOIN |
 first: billing.clients c ON c.id = i.client_id
 SELECT x.| FROM (VALUES (1, 'a')) AS x (num, letter)
 exactly: num, letter
-gap: open, from the independent review
 SELECT j.| FROM employees e JOIN (SELECT assignee_id, count(*) AS open_tasks FROM tasks GROUP BY assignee_id) j ON j.assignee_id = e.id
 exactly: assignee_id, open_tasks
 
@@ -895,7 +886,6 @@ SELECT * FROM employees;\n\nUPDATE tags SET |\n\nDELETE FROM tasks
 first: id
 has: label
 not: state
-gap: open, from the independent review
 WITH a AS (SELECT 1 AS n) SELECT * FROM a;\nSELECT * FROM |
 has: tasks
 not: a

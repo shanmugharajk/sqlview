@@ -9,45 +9,104 @@ use crate::schema::{Relation, Schema};
 use crate::scope::{Cte, Source, SourceRelation};
 
 impl<'a> Completer<'a> {
-    /// Every visible column. A name more than one table has is offered
-    /// qualified, once per table, so the choice is never ambiguous.
+    /// Every visible column. The cursor's own query comes first: its
+    /// columns bare, unless more than one of its tables has the name, then
+    /// qualified, once per table. An enclosing query's columns (a subquery
+    /// can use them) follow, always qualified.
     pub(super) fn columns(&self) -> Vec<Suggestion> {
-        let per_source: Vec<(Option<&str>, Vec<ColumnOf>)> = self
+        let own_group = self
             .scope
             .sources
             .iter()
+            .map(|source| source.group.clone())
+            .max_by_key(|group| group.start);
+        let (own, outer): (Vec<&Source>, Vec<&Source>) = self
+            .scope
+            .sources
+            .iter()
+            .partition(|source| Some(&source.group) == own_group.as_ref());
+        let own_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = own
+            .iter()
             .map(|source| (source.reference_name(), self.columns_of(source)))
             .collect();
+        // A correlated subquery uses the outer tables, so a name they share
+        // with it is ambiguous to the reader: qualify it.
+        let outer_columns: Vec<(Option<&str>, Vec<ColumnOf>)> = if own_group
+            .as_ref()
+            .is_some_and(|group| self.is_correlated(group, &outer))
+        {
+            outer
+                .iter()
+                .map(|source| (source.reference_name(), self.columns_of(source)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut times_seen: HashMap<String, usize> = HashMap::new();
-        for (_, columns) in &per_source {
+        for (_, columns) in own_columns.iter().chain(&outer_columns) {
             for column in columns {
                 *times_seen.entry(column.name.to_lowercase()).or_default() += 1;
             }
         }
         let mut suggestions = Vec::new();
-        for (reference, columns) in &per_source {
+        for (reference, columns) in &own_columns {
             for column in columns {
                 let ambiguous = times_seen[&column.name.to_lowercase()] > 1;
-                let (label, insert) = match reference {
-                    Some(reference) if ambiguous => (
-                        format!("{reference}.{}", column.name),
-                        format!(
-                            "{}.{}",
-                            self.identifier(reference),
-                            self.identifier(column.name)
-                        ),
-                    ),
-                    _ => (column.name.to_string(), self.identifier(column.name)),
-                };
-                suggestions.push(Suggestion {
-                    label,
-                    insert,
-                    kind: SuggestionKind::Column,
-                    detail: column.type_name.to_lowercase(),
-                });
+                suggestions.push(self.column_suggestion(reference.filter(|_| ambiguous), column));
+            }
+        }
+        for source in outer {
+            if let Some(reference) = source.reference_name() {
+                for column in self.columns_of(source) {
+                    suggestions.push(self.column_suggestion(Some(reference), &column));
+                }
             }
         }
         suggestions
+    }
+
+    /// Whether the subquery in `group` refers to the enclosing query: it
+    /// follows `EXISTS` or `LATERAL`, or names an outer table already.
+    fn is_correlated(&self, group: &Range<usize>, outer: &[&Source]) -> bool {
+        if outer.is_empty() {
+            return false;
+        }
+        let before = self.statement[..group.start].trim_end_matches(['(', ' ', '\n', '\t']);
+        let keyword_before = before
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default();
+        if keyword_before.eq_ignore_ascii_case("EXISTS")
+            || keyword_before.eq_ignore_ascii_case("LATERAL")
+        {
+            return true;
+        }
+        let inside = self.statement[group.clone()].to_lowercase();
+        outer
+            .iter()
+            .filter_map(|source| source.reference_name())
+            .any(|name| inside.contains(&format!("{}.", name.to_lowercase())))
+    }
+
+    /// A column, qualified by `reference` when given.
+    fn column_suggestion(&self, reference: Option<&str>, column: &ColumnOf) -> Suggestion {
+        let (label, insert) = match reference {
+            Some(reference) => (
+                format!("{reference}.{}", column.name),
+                format!(
+                    "{}.{}",
+                    self.identifier(reference),
+                    self.identifier(column.name)
+                ),
+            ),
+            None => (column.name.to_string(), self.identifier(column.name)),
+        };
+        Suggestion {
+            label,
+            insert,
+            kind: SuggestionKind::Column,
+            detail: column.type_name.to_lowercase(),
+        }
     }
 
     /// Aliases and table names, to start typing `alias.`.
@@ -134,7 +193,9 @@ impl<'a> Completer<'a> {
     /// otherwise expand itself forever.
     pub(super) fn columns_of_within(&self, source: &'a Source, depth: usize) -> Vec<ColumnOf<'a>> {
         match &source.relation {
-            SourceRelation::Derived { columns, body } => self.named_columns(columns, body, depth),
+            SourceRelation::Derived { columns, body, .. } => {
+                self.named_columns(columns, body, depth)
+            }
             SourceRelation::Named { namespace, name } => {
                 if namespace.is_none()
                     && let Some(cte) = self.cte(name)

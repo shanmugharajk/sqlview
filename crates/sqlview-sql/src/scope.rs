@@ -23,6 +23,11 @@ pub struct Scope {
     pub all_sources: Vec<Source>,
     /// Whether the statement writes its keywords in lowercase, so suggestions can match.
     pub lowercase_keywords: bool,
+    /// Whether the `WITH` is `WITH RECURSIVE`, so a CTE can name itself.
+    pub recursive: bool,
+    /// The names the cursor's own query outputs (its select list), which
+    /// `ORDER BY` can use: `count(*) AS headcount` → `headcount`.
+    pub output_names: Vec<String>,
     pub context: Context,
     /// The parenthesis group the cursor is in (the whole statement at the top level).
     pub cursor_group: Range<usize>,
@@ -59,6 +64,8 @@ pub enum SourceRelation {
         columns: Vec<String>,
         /// The subquery's inside, to expand `*` from the tables it reads.
         body: Range<usize>,
+        /// `LATERAL (…)`: it can see the tables before it.
+        lateral: bool,
     },
 }
 
@@ -119,6 +126,8 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
     let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
     let sources = visible_sources(&all_sources, &ctes, &cursor_group, statement.len());
+    let output_names = reader.output_names(&cursor_group);
+    let recursive = reader.is_recursive();
     let context =
         if inside_text_or_comment(statement, &tokens, cursor) || ends_a_number(&tokens, cursor) {
             Context::Nothing
@@ -135,6 +144,8 @@ pub fn analyze(statement: &str, cursor: usize, dialect: Dialect) -> Scope {
         ctes,
         all_sources,
         lowercase_keywords,
+        recursive,
+        output_names,
         context,
         cursor_group,
         prefix,
@@ -157,9 +168,14 @@ fn visible_sources(
     };
     let subquery_bodies = all_sources
         .iter()
+        // A lateral subquery sees the tables before it, so it's no boundary.
         .filter_map(|source| match &source.relation {
-            SourceRelation::Derived { body, .. } => Some(body.clone()),
-            SourceRelation::Named { .. } => None,
+            SourceRelation::Derived {
+                body,
+                lateral: false,
+                ..
+            } => Some(body.clone()),
+            _ => None,
         });
     let boundary = ctes
         .iter()
@@ -288,13 +304,17 @@ impl<'a> Reader<'a> {
     }
 
     /// The index of the `)` matching the `(` at `open`, or the last token.
+    /// Anything but a `(` at `open` matches itself.
     fn matching_paren(&self, open: usize) -> usize {
+        if self.kind(open) != Some(TokenKind::OpenParen) {
+            return open;
+        }
         let mut depth = 0usize;
         for (index, token) in self.tokens.iter().enumerate().skip(open) {
             match token.kind {
                 TokenKind::OpenParen => depth += 1,
                 TokenKind::CloseParen => {
-                    depth -= 1;
+                    depth = depth.saturating_sub(1);
                     if depth == 0 {
                         return index;
                     }
@@ -306,6 +326,30 @@ impl<'a> Reader<'a> {
     }
 
     /// The parenthesis group around byte `offset`.
+    /// Whether the statement's `WITH` is `WITH RECURSIVE`.
+    fn is_recursive(&self) -> bool {
+        let mut index = 0;
+        while self.is_any_word(index, &["EXPLAIN", "ANALYZE", "VERBOSE"]) {
+            index += 1;
+        }
+        self.is_word(index, "WITH") && self.is_word(index + 1, "RECURSIVE")
+    }
+
+    /// The select list's output names of the query whose group is `group`.
+    fn output_names(&self, group: &Range<usize>) -> Vec<String> {
+        let Some(start) = (0..self.tokens.len()).find(|&index| self.groups[index] == *group) else {
+            return Vec::new();
+        };
+        let end = (start..self.tokens.len())
+            .rev()
+            .find(|&index| self.groups[index] == *group)
+            .map_or(start, |last| last + 1);
+        self.select_list_names(start, end)
+            .into_iter()
+            .filter(|name| !name.ends_with('*'))
+            .collect()
+    }
+
     fn group_containing(&self, offset: usize) -> Range<usize> {
         let index = self
             .tokens
@@ -394,7 +438,15 @@ impl<'a> Reader<'a> {
     /// last part of a column reference (`t.id` → `id`). `*` and `t.*` are kept
     /// as written, for the caller to expand.
     fn select_list_names(&self, start: usize, end: usize) -> Vec<String> {
-        let Some(select) = (start..end).find(|&index| self.is_word(index, "SELECT")) else {
+        // The query's own select list, or what a data change returns.
+        let group = self.groups.get(start).cloned();
+        let at_top = |index: usize| self.groups.get(index).cloned() == group;
+        let Some(select) = (start..end)
+            .find(|&index| at_top(index) && self.is_word(index, "SELECT"))
+            .or_else(|| {
+                (start..end).find(|&index| at_top(index) && self.is_word(index, "RETURNING"))
+            })
+        else {
             return Vec::new();
         };
         let mut names = Vec::new();
@@ -436,8 +488,19 @@ impl<'a> Reader<'a> {
                 _ => "*".to_string(),
             });
         }
+        if self.kind(last) == Some(TokenKind::CloseParen) && rest.len() >= 2 {
+            // An unaliased call is named after its function: `count(*)` → `count`.
+            let open = (0..rest.len()).rev().find(|&position| {
+                self.kind(rest[position]) == Some(TokenKind::OpenParen)
+                    && self.matching_paren(rest[position]) == last
+            })?;
+            return open
+                .checked_sub(1)
+                .and_then(|position| self.word(rest[position]))
+                .map(str::to_lowercase);
+        }
         let name = self.name(last)?;
-        // An unaliased expression like `count(*)` has no useful name.
+        // An unaliased expression like `a + b` has no useful name.
         let is_plain_reference = rest.is_empty()
             || self.kind(*rest.last()?) == Some(TokenKind::Dot)
             || self.is_word(*rest.last()?, "AS")
@@ -491,7 +554,11 @@ impl<'a> Reader<'a> {
     fn introduces_table(&self, index: usize) -> bool {
         let previous_is = |keyword| index > 0 && self.is_word(index - 1, keyword);
         if self.is_word(index, "FROM") {
-            !previous_is("DISTINCT")
+            // `IS [NOT] DISTINCT FROM`, but not `SELECT DISTINCT FROM t`.
+            let is_distinct_from = previous_is("DISTINCT")
+                && index >= 2
+                && self.is_any_word(index - 2, &["IS", "NOT"]);
+            !is_distinct_from
         } else if self.is_word(index, "UPDATE") {
             !previous_is("DO") && !previous_is("FOR")
         } else if self.is_word(index, "USING") {
@@ -523,7 +590,9 @@ impl<'a> Reader<'a> {
 
     /// The table reference starting at token `index`, if there is one.
     fn source_at(&self, mut index: usize) -> Option<Source> {
+        let mut lateral = false;
         while self.is_any_word(index, &["LATERAL", "ONLY", "TABLE"]) {
+            lateral |= self.is_word(index, "LATERAL");
             index += 1;
         }
         let position = self.tokens.get(index)?.range.start;
@@ -531,7 +600,14 @@ impl<'a> Reader<'a> {
             let close = self.matching_paren(index);
             let columns = self.select_list_names(index + 1, close);
             let body = self.inside_parens(index, close);
-            (SourceRelation::Derived { columns, body }, close + 1)
+            (
+                SourceRelation::Derived {
+                    columns,
+                    body,
+                    lateral,
+                },
+                close + 1,
+            )
         } else {
             // A clause keyword where a table should be means the table isn't written yet.
             if self.is_clause_keyword(index) {
@@ -564,6 +640,21 @@ impl<'a> Reader<'a> {
             Some(TokenKind::Word) if !self.is_clause_keyword(alias_index) => self.name(alias_index),
             _ => None,
         };
+        // Columns renamed with the alias: `AS x (num, letter)`.
+        let mut relation = relation;
+        if alias.is_some() && self.kind(alias_index + 1) == Some(TokenKind::OpenParen) {
+            let close = self.matching_paren(alias_index + 1);
+            let columns = self.names_between(alias_index + 2, close);
+            let (body, lateral) = match relation {
+                SourceRelation::Derived { body, lateral, .. } => (body, lateral),
+                SourceRelation::Named { .. } => (0..0, false),
+            };
+            relation = SourceRelation::Derived {
+                columns,
+                body,
+                lateral,
+            };
+        }
         Some(Source {
             alias,
             relation,

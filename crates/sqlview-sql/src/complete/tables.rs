@@ -27,6 +27,26 @@ impl Completer<'_> {
         tables
     }
 
+    /// The CTEs the cursor can name: inside a CTE's body, only those defined
+    /// before it (and itself, in `WITH RECURSIVE`).
+    fn visible_ctes(&self) -> impl Iterator<Item = &crate::scope::Cte> {
+        let at = self.scope.prefix_start;
+        let inside = self
+            .scope
+            .ctes
+            .iter()
+            .position(|cte| cte.body.start <= at && at <= cte.body.end);
+        let recursive = self.scope.recursive;
+        self.scope
+            .ctes
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, cte)| match inside {
+                Some(current) if index > current || (index == current && !recursive) => None,
+                _ => Some(cte),
+            })
+    }
+
     /// Whether the word being typed after `JOIN` is already followed by an
     /// alias or `ON`: `JOIN pro|jects p ON …`.
     pub(super) fn join_already_written(&self) -> bool {
@@ -46,9 +66,7 @@ impl Completer<'_> {
     pub(super) fn tables(&self) -> Vec<Suggestion> {
         let default = self.dialect.default_namespace();
         let mut suggestions: Vec<Suggestion> = self
-            .scope
-            .ctes
-            .iter()
+            .visible_ctes()
             .map(|cte| Suggestion {
                 label: cte.name.clone(),
                 insert: self.identifier(&cte.name),

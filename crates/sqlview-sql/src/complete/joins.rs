@@ -175,6 +175,63 @@ impl<'a> Completer<'a> {
         fresh
     }
 
+    /// Right after `t.fk_column =`: the column the key points at, in the
+    /// tables of the query (`e.id`), or the columns pointing at it.
+    pub(super) fn key_partners(&self) -> Vec<Suggestion> {
+        let Some(compared) =
+            super::values::compared_column(self.statement, self.scope.prefix_start, self.dialect)
+        else {
+            return Vec::new();
+        };
+        let owner = self
+            .scope
+            .sources
+            .iter()
+            .find(|source| match &compared.qualifier {
+                Some(qualifier) => source
+                    .reference_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(qualifier)),
+                None => self
+                    .columns_of(source)
+                    .iter()
+                    .any(|column| column.name.eq_ignore_ascii_case(&compared.name)),
+            });
+        let Some((owner_namespace, owner_relation)) =
+            owner.and_then(|owner| self.resolve_named(owner))
+        else {
+            return Vec::new();
+        };
+        let mut partners = Vec::new();
+        for source in &self.scope.sources {
+            if owner.is_some_and(|owner| std::ptr::eq(owner, source)) {
+                continue;
+            }
+            let (Some(reference), Some((namespace, relation))) =
+                (source.reference_name(), self.resolve_named(source))
+            else {
+                continue;
+            };
+            for link in links_between(owner_namespace, owner_relation, namespace, relation) {
+                for (mine, theirs) in &link.pairs {
+                    if mine.eq_ignore_ascii_case(&compared.name) {
+                        let label = format!("{reference}.{theirs}");
+                        partners.push(Suggestion {
+                            insert: format!(
+                                "{}.{}",
+                                self.identifier(reference),
+                                self.identifier(theirs)
+                            ),
+                            label,
+                            kind: SuggestionKind::Join,
+                            detail: "FK".into(),
+                        });
+                    }
+                }
+            }
+        }
+        partners
+    }
+
     /// The tables of the query the cursor is in (not of an enclosing one),
     /// before the cursor, in the order they're named.
     pub(super) fn joined_sources(&self) -> Vec<&'a Source> {
