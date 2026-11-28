@@ -66,3 +66,4 @@ The skeleton everything else hangs on.
 
 - Startup, memory and size pass against the budgets, with experiment write-ups for each claim
 - Visual polish pass in both themes
+- README states plainly how sqlview was built: by AI agents, verified against a published list of tests that agents and a human ran by hand. Anything beyond that list is use at your own risk.
