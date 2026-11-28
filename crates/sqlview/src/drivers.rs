@@ -5,8 +5,8 @@ use sqlview_driver::{ConnectionConfig, DriverError, Session};
 use crate::keychain;
 
 /// Opens a session for `config` with the matching driver. A Postgres password
-/// comes from `password` when given, else from the Keychain. Blocks, so call
-/// it from a session's worker thread.
+/// comes from `password` when given, else from the Keychain, else from
+/// `~/.pgpass`. Blocks, so call it from a session's worker thread.
 pub fn open_session(
     config: &ConnectionConfig,
     password: Option<&str>,
@@ -16,7 +16,8 @@ pub fn open_session(
         ConnectionConfig::Postgres(postgres) => {
             let password = match password {
                 Some(password) => Some(password.to_string()),
-                None => keychain::password_for(postgres),
+                None => keychain::password_for(postgres)
+                    .or_else(|| sqlview_postgres::password_from_pgpass(postgres)),
             };
             Ok(Box::new(sqlview_postgres::open(
                 postgres,
