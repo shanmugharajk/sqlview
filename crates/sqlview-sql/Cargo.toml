@@ -1,0 +1,9 @@
+[package]
+name = "sqlview-sql"
+description = "SQL language tools for sqlview: lexing, statement splitting, completion and formatting"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
