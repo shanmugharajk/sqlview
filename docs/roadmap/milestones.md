@@ -121,18 +121,19 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 - ✅ Commit rules from the [architecture](../design/architecture.md#row-editing): primary key or `rowid`, original values in the `WHERE`, one row per statement, savepoints inside the user's transaction (tested against real SQLite and Postgres databases)
 - ✅ Independent review, and its fixes ([m7-code-review](../discussions/m7-code-review.md)): typed values, the right cell, nothing staged by accident or dropped silently
 
-## M8 · Optimization and polish 🚧
+## M8 · Optimization and polish ✅
 
 - ✅ Make the startup check steady: it's judged on per-round differences now, and two runs agree within 1 ms ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md))
 - Startup is ~5 ms over budget, accepted for now (2026-11-28): the cost is in GPUI's own startup, not ours. Revisit after the product is in daily use, starting with a discussion with GPUI's maintainers rather than a fork ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md))
 - Startup, memory and size pass against the budgets, with an experiment write-up for each claim. Findings so far: window tabbing isn't a cost (GPUI already turns it off); the keyboard-layout lookup is in GPUI's core; precompiled shaders (~200 ms off the first launch after an update) are switched off by gpui-kit, which enables runtime shader compilation unconditionally. All three need GPUI or gpui-kit changed, upstream or in a fork
 - ✅ Visual polish in both themes: a second independent review of every screen, fixed but for two small open notes ([design review](../discussions/design-review.md#second-pass))
 - ✅ README states plainly how sqlview was built: by AI agents, verified against a published list ([verification](../design/verification.md)). Anything beyond that list is use at your own risk. Checking it by hand is for a person, and the list says it hasn't happened yet
+- ✅ Independent review, and its fixes ([m8-code-review](../discussions/m8-code-review.md))
 
-## M9 · Release ⬜
+## M9 · Release 🚧
 
 - Developer ID signing and notarization, which also stops repeated Keychain prompts
-- CI: build, test and budget checks on every push
+- ✅ CI: formatting, clippy and tests on every push (`.github/workflows/ci.yml`); the screenshot test and the budget checks stay local, needing a GPU and a quiet machine
 - Release builds published on GitHub
 
 ## Later
