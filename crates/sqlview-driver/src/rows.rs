@@ -52,6 +52,23 @@ impl RowBatch {
         }
     }
 
+    /// An empty batch with room for `rows` rows, so filling it doesn't over-allocate.
+    pub fn with_capacity(column_count: usize, rows: usize) -> Self {
+        Self {
+            column_count,
+            tags: Vec::with_capacity(column_count * rows),
+            slots: Vec::with_capacity(column_count * rows),
+            buffer: Vec::new(),
+        }
+    }
+
+    /// Releases spare capacity. Call it once a batch is complete, before keeping it.
+    pub fn shrink_to_fit(&mut self) {
+        self.tags.shrink_to_fit();
+        self.slots.shrink_to_fit();
+        self.buffer.shrink_to_fit();
+    }
+
     pub fn column_count(&self) -> usize {
         self.column_count
     }

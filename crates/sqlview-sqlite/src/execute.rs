@@ -64,20 +64,23 @@ fn stream_rows(
 ) -> rusqlite::Result<bool> {
     let column_count = statement.column_count();
     let mut rows = statement.raw_query();
-    let mut batch = RowBatch::new(column_count);
+    let new_batch = || RowBatch::with_capacity(column_count, MAX_ROWS_PER_BATCH);
+    let mut batch = new_batch();
 
     while let Some(row) = rows.next()? {
         append_row(&mut batch, row, column_count)?;
         let batch_is_full =
             batch.row_count() >= MAX_ROWS_PER_BATCH || batch.byte_size() >= MAX_BATCH_BYTES;
         if batch_is_full {
-            let full_batch = std::mem::replace(&mut batch, RowBatch::new(column_count));
+            let mut full_batch = std::mem::replace(&mut batch, new_batch());
+            full_batch.shrink_to_fit();
             if on_event(ExecutionEvent::Rows(full_batch)) == Flow::Stop {
                 return Ok(true);
             }
         }
     }
     if !batch.is_empty() {
+        batch.shrink_to_fit();
         on_event(ExecutionEvent::Rows(batch));
     }
     Ok(false)
