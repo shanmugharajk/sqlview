@@ -106,70 +106,14 @@ impl Completer<'_> {
                 || !crate::is_keyword(&next_word, self.dialect))
     }
 
+    /// Everything that can go where a table does: the statement's CTEs, the
+    /// schema's tables and views, tables the script creates (and built-in
+    /// ones), and the schemas to qualify a name with.
     pub(super) fn tables(&self) -> Vec<Suggestion> {
         let default = self.dialect.default_namespace();
-        let mut suggestions: Vec<Suggestion> = self
-            .visible_ctes()
-            .map(|cte| Suggestion {
-                label: cte.name.clone(),
-                insert: self.identifier(&cte.name),
-                kind: SuggestionKind::Table,
-                detail: "CTE".into(),
-                names: Names::Cte,
-            })
-            .collect();
-        suggestions.extend(self.schema.relations().map(|(namespace, relation)| {
-            let insert = if namespace == default {
-                self.identifier(&relation.name)
-            } else {
-                format!(
-                    "{}.{}",
-                    self.identifier(namespace),
-                    self.identifier(&relation.name)
-                )
-            };
-            Suggestion {
-                label: relation.name.clone(),
-                insert,
-                kind: relation_kind(relation),
-                detail: namespace.to_string(),
-                names: Names::Table,
-            }
-        }));
-        // Tables the script created, and (once typing shows it) the database's built-in ones.
-        let typed = self.scope.prefix.to_ascii_lowercase();
-        suggestions.extend(self.extra.iter().filter_map(|(namespace, relation)| {
-            let built_in = super::catalog::built_in(self.dialect)
-                .iter()
-                .any(|(_, candidate)| candidate.name == relation.name);
-            if built_in && (typed.len() < 2 || !relation.name.starts_with(&typed)) {
-                return None;
-            }
-            let function = super::catalog::is_table_function(&relation.name);
-            Some(Suggestion {
-                label: if function {
-                    format!("{}()", relation.name)
-                } else {
-                    relation.name.clone()
-                },
-                insert: if function {
-                    format!("{}(", relation.name)
-                } else {
-                    self.identifier(&relation.name)
-                },
-                kind: if function {
-                    SuggestionKind::Function
-                } else {
-                    relation_kind(relation)
-                },
-                detail: namespace.clone(),
-                names: if function {
-                    Names::Nothing
-                } else {
-                    Names::Table
-                },
-            })
-        }));
+        let mut suggestions = self.cte_suggestions();
+        suggestions.extend(self.schema_table_suggestions());
+        suggestions.extend(self.extra_table_suggestions());
         suggestions.extend(
             self.schema
                 .namespaces
@@ -190,6 +134,72 @@ impl Completer<'_> {
                 .is_some_and(|namespace| namespace != default)
         });
         suggestions
+    }
+
+    /// The CTEs visible here.
+    fn cte_suggestions(&self) -> Vec<Suggestion> {
+        self.visible_ctes()
+            .map(|cte| Suggestion {
+                label: cte.name.clone(),
+                insert: self.identifier(&cte.name),
+                kind: SuggestionKind::Table,
+                detail: "CTE".into(),
+                names: Names::Cte,
+            })
+            .collect()
+    }
+
+    /// The schema's tables and views, qualified outside the default namespace.
+    fn schema_table_suggestions(&self) -> impl Iterator<Item = Suggestion> + '_ {
+        let default = self.dialect.default_namespace();
+        self.schema.relations().map(move |(namespace, relation)| {
+            let insert = if namespace == default {
+                self.identifier(&relation.name)
+            } else {
+                format!(
+                    "{}.{}",
+                    self.identifier(namespace),
+                    self.identifier(&relation.name)
+                )
+            };
+            Suggestion {
+                label: relation.name.clone(),
+                insert,
+                kind: relation_kind(relation),
+                detail: namespace.to_string(),
+                names: Names::Table,
+            }
+        })
+    }
+
+    /// Tables the script created, and (once typing shows it) the database's
+    /// built-in ones. A built-in table function is written as a call.
+    fn extra_table_suggestions(&self) -> impl Iterator<Item = Suggestion> + '_ {
+        let typed = self.scope.prefix.to_ascii_lowercase();
+        self.extra.iter().filter_map(move |(namespace, relation)| {
+            let built_in = super::catalog::built_in(self.dialect)
+                .iter()
+                .any(|(_, candidate)| candidate.name == relation.name);
+            if built_in && (typed.len() < 2 || !relation.name.starts_with(&typed)) {
+                return None;
+            }
+            if super::catalog::is_table_function(&relation.name) {
+                return Some(Suggestion {
+                    label: format!("{}()", relation.name),
+                    insert: format!("{}(", relation.name),
+                    kind: SuggestionKind::Function,
+                    detail: namespace.clone(),
+                    names: Names::Nothing,
+                });
+            }
+            Some(Suggestion {
+                label: relation.name.clone(),
+                insert: self.identifier(&relation.name),
+                kind: relation_kind(relation),
+                detail: namespace.clone(),
+                names: Names::Table,
+            })
+        })
     }
 }
 

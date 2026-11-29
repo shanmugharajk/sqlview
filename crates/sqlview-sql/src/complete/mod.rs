@@ -263,11 +263,20 @@ impl<'a> Completer<'a> {
             derived: Vec::new(),
             extra,
             trigger,
-            written: joins::plain(statement),
+            written: plain(statement),
         };
         completer.derived = completer.derived_relations();
         completer
     }
+}
+
+/// `text` without spaces or double quotes, in lowercase, for comparing SQL
+/// loosely: how [`Completer::written`] holds the statement.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '"')
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Reading what's written before the cursor.

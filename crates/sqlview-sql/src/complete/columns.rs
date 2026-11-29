@@ -8,6 +8,7 @@ use std::ops::Range;
 use super::next::Clause;
 use super::preferences::Family;
 use super::tables::relation_kind;
+use super::values::ColumnRef;
 use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
 use crate::schema::Relation;
 use crate::scope::{Source, SourceRelation};
@@ -454,9 +455,31 @@ impl<'a> Completer<'a> {
     /// - after `WHERE x.`, columns with allowed values (a status) first;
     /// - after `x.reporter_id = x.`, the other keys to the same table first.
     fn order_members(&self, suggestions: &mut [Suggestion], source: &Source, qualifier: &str) {
-        let before = &self.statement[..self.qualifier_start()];
         let compared = self.compared_with_member();
         let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
+        self.order_members_for_clause(suggestions, relation, compared.as_ref());
+        // Comparing a key of this same row: its siblings, never itself.
+        let same_row = compared.as_ref().filter(|compared| {
+            compared
+                .qualifier
+                .as_deref()
+                .is_some_and(|other| other.eq_ignore_ascii_case(qualifier))
+        });
+        if let (Some(compared), Some(relation)) = (same_row, relation) {
+            sibling_keys_first(suggestions, relation, &compared.name);
+        }
+    }
+
+    /// The clause's own order for an alias's columns: unselected ones in a
+    /// select list, sort keys first in `ORDER BY`, the key then status-like
+    /// columns in `WHERE`.
+    fn order_members_for_clause(
+        &self,
+        suggestions: &mut [Suggestion],
+        relation: Option<&Relation>,
+        compared: Option<&ColumnRef>,
+    ) {
+        let before = &self.statement[..self.qualifier_start()];
         match self.clause {
             Clause::Select => {
                 let selected = &self.scope.output_names;
@@ -499,40 +522,6 @@ impl<'a> Completer<'a> {
                 });
             }
             _ => {}
-        }
-        // Comparing a key of this same row: its siblings, never itself.
-        let same_row = compared.as_ref().filter(|compared| {
-            compared
-                .qualifier
-                .as_deref()
-                .is_some_and(|other| other.eq_ignore_ascii_case(qualifier))
-        });
-        if let (Some(compared), Some(relation)) = (same_row, relation) {
-            let target = relation.foreign_keys.iter().find(|key| {
-                key.columns.len() == 1 && key.columns[0].eq_ignore_ascii_case(&compared.name)
-            });
-            let siblings: Vec<&str> = relation
-                .foreign_keys
-                .iter()
-                .filter(|key| {
-                    key.columns.len() == 1
-                        && target.is_some_and(|target| {
-                            target.referenced_relation == key.referenced_relation
-                        })
-                        && !key.columns[0].eq_ignore_ascii_case(&compared.name)
-                })
-                .map(|key| key.columns[0].as_str())
-                .collect();
-            suggestions.sort_by_key(|suggestion| {
-                let name = suggestion.column().unwrap_or_default();
-                if name.eq_ignore_ascii_case(&compared.name) {
-                    2
-                } else if siblings.contains(&name) {
-                    0
-                } else {
-                    1
-                }
-            });
         }
     }
 
@@ -834,6 +823,36 @@ fn key_columns(relation: &Relation) -> Vec<String> {
         .chain(relation.foreign_keys.iter().flat_map(|key| &key.columns))
         .map(|column| column.to_lowercase())
         .collect()
+}
+
+/// After `x.reporter_id = x.|`: the other single-column keys to the same
+/// table first (`assignee_id`), and the compared column itself last.
+fn sibling_keys_first(suggestions: &mut [Suggestion], relation: &Relation, compared: &str) {
+    let target = relation
+        .foreign_keys
+        .iter()
+        .find(|key| key.columns.len() == 1 && key.columns[0].eq_ignore_ascii_case(compared));
+    let siblings: Vec<&str> = relation
+        .foreign_keys
+        .iter()
+        .filter(|key| {
+            key.columns.len() == 1
+                && target
+                    .is_some_and(|target| target.referenced_relation == key.referenced_relation)
+                && !key.columns[0].eq_ignore_ascii_case(compared)
+        })
+        .map(|key| key.columns[0].as_str())
+        .collect();
+    suggestions.sort_by_key(|suggestion| {
+        let name = suggestion.column().unwrap_or_default();
+        if name.eq_ignore_ascii_case(compared) {
+            2
+        } else if siblings.contains(&name) {
+            0
+        } else {
+            1
+        }
+    });
 }
 
 /// How likely a column is to be what a query sorts by: an explicit sort key

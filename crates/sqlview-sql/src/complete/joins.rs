@@ -1,6 +1,6 @@
 //! Joins from foreign keys: whole `JOIN` clauses, `ON` conditions and `USING` lists.
 
-use super::{Completer, Names, Suggestion, SuggestionKind};
+use super::{Completer, Names, Suggestion, SuggestionKind, plain};
 use crate::schema::{ForeignKey, Relation};
 use crate::scope::{Scope, Source};
 use crate::{Dialect, is_keyword};
@@ -682,14 +682,6 @@ pub(super) fn already_written(written: &str, condition: &str) -> bool {
         written.contains(&plain(&format!("{left}={right}")))
             || written.contains(&plain(&format!("{right}={left}")))
     })
-}
-
-/// `text` without spaces or double quotes, in lowercase, for comparing SQL loosely.
-pub(super) fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_whitespace() && *c != '"')
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// A short alias for a table: the first letters of its words
