@@ -67,7 +67,7 @@ fn show(session: &mut dyn Session, sql: &str) -> Result<String, String> {
             if let ExecutionEvent::Rows(batch) = event
                 && batch.row_count() > 0
             {
-                value = crate::result_set::copy_text(batch.cell(0, 0));
+                value = crate::results::result_set::copy_text(batch.cell(0, 0));
             }
             Flow::Continue
         })
@@ -126,7 +126,7 @@ mod tests {
             .execute("SELECT body FROM notes ORDER BY id", &mut |event| {
                 if let ExecutionEvent::Rows(batch) = event {
                     for row in 0..batch.row_count() {
-                        bodies.push(crate::result_set::copy_text(batch.cell(row, 0)));
+                        bodies.push(crate::results::result_set::copy_text(batch.cell(row, 0)));
                     }
                 }
                 Flow::Continue

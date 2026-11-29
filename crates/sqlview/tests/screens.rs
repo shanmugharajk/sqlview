@@ -15,7 +15,7 @@ use std::time::Duration;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::*;
-use sqlview::main_window::MainWindow;
+use sqlview::screens::main_window::MainWindow;
 use sqlview_driver::{Flow, Session, SqliteConfig};
 use sqlview_store::Store;
 
@@ -296,7 +296,7 @@ fn query_one(database: &Path, sql: &str) -> String {
             if let sqlview_driver::ExecutionEvent::Rows(batch) = event
                 && value.is_none()
             {
-                value = Some(sqlview::result_set::copy_text(batch.cell(0, 0)));
+                value = Some(sqlview::results::result_set::copy_text(batch.cell(0, 0)));
             }
             Flow::Continue
         })
@@ -321,7 +321,7 @@ impl Screen {
     fn open_with_store(mode: ThemeMode, store: Option<Arc<Store>>) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
-            Arc::new(sqlview::assets::Assets),
+            Arc::new(sqlview::shell::assets::Assets),
             gpui_kit::platform::current_headless_renderer,
         );
         // Sessions run on real worker threads; let the executor wait for them.

@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{MainWindow, SIDEBAR_WIDTH, TAB_STRIP_HEIGHT, TRAFFIC_LIGHTS_WIDTH, Tab};
-use crate::actions::NewTab;
+use crate::shell::actions::NewTab;
 
 impl MainWindow {
     /// The title bar: the traffic lights, then one tab per Untitled-N, then +.

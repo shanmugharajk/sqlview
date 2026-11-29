@@ -11,11 +11,11 @@
 //!
 //! The window's work is split by subject:
 //!
-//! - [`tabs`]: adding, closing, reopening and switching tabs.
-//! - [`connections`]: the saved connections, opening a database, the ⌘N form.
-//! - [`files`]: tabs saved to `.sql` files, and the workspace folder.
-//! - [`hot_exit`]: saving the open tabs as you type, and bringing them back.
-//! - [`render`]: drawing it all.
+//! - `tabs`: adding, closing, reopening and switching tabs.
+//! - `connections`: the saved connections, opening a database, the ⌘N form.
+//! - `files`: tabs saved to `.sql` files, and the workspace folder.
+//! - `hot_exit`: saving the open tabs as you type, and bringing them back.
+//! - `render`: drawing it all.
 //!
 //! This file holds the window's state, how it's built, and the ways in: the
 //! command line, ⌘O and dropping a file.
@@ -36,17 +36,17 @@ use sqlview_driver::{ConnectionConfig, SqliteConfig};
 use sqlview_store::tabs::Manifest;
 use sqlview_store::{SavedConnection, Store};
 
-use crate::actions::OpenSqliteFile;
-use crate::connection::{Connection, KeychainChoice, Password};
-use crate::postgres_connect::PostgresConnect;
-use crate::query_tab::QueryTab;
-use crate::sidebar::{
+use crate::database::connection::{Connection, KeychainChoice, Password};
+use crate::files::tab_files;
+use crate::screens::postgres_connect::PostgresConnect;
+use crate::screens::query_tab::QueryTab;
+use crate::screens::sidebar::{
     CloseWorkspace, OpenConnection, OpenFile, OpenRelation, RemoveConnection, ShowDefinition,
     Sidebar,
 };
-use crate::tab_files::{self};
-use crate::welcome::Welcome;
-use crate::{drivers, theme, trace};
+use crate::screens::welcome::Welcome;
+use crate::shell::actions::OpenSqliteFile;
+use crate::{database::drivers, shell::theme, shell::trace};
 
 /// Where the macOS traffic lights sit, matching our title bar height.
 const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
@@ -219,8 +219,8 @@ impl MainWindow {
         let Some(store) = &self.store else {
             return;
         };
-        crate::query_history::open(store.history_path(), cx);
-        let cache_open = crate::schema_cache::open(store.schema_cache_path(), cx);
+        crate::database::query_history::open(store.history_path(), cx);
+        let cache_open = crate::database::schema_cache::open(store.schema_cache_path(), cx);
         cx.spawn(async move |this, cx| {
             cache_open.await;
             let _ = this.update(cx, |this, cx| {
@@ -448,7 +448,7 @@ pub fn open(to_open: Option<String>, store: Option<(Arc<Store>, Manifest)>, cx: 
 /// screen doesn't (loading a font costs a few milliseconds).
 fn finish_setup_after_first_frame(window: &Window) {
     window.on_next_frame(|window, cx| {
-        crate::menus::install(cx);
+        crate::shell::menus::install(cx);
         let theme = cx.theme();
         let fonts = [
             font(theme.mono_font_family.clone()),

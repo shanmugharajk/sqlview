@@ -2,7 +2,7 @@
 
 use gpui_kit::{App, Menu, MenuItem};
 
-use crate::actions::{
+use crate::shell::actions::{
     CloseTab, ConnectToPostgres, NewTab, OpenFolder, OpenSqliteFile, Quit, ReopenClosedTab,
     SaveFile, SaveFileAs,
 };

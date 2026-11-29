@@ -10,7 +10,7 @@ use std::path::Path;
 
 use sqlview_driver::Cell;
 
-use crate::result_set::{Snapshot, copy_text};
+use crate::results::result_set::{Snapshot, copy_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -167,7 +167,7 @@ mod tests {
     use sqlview_driver::{Column, RowBatch, TypeKind};
 
     use super::*;
-    use crate::result_set::ResultSet;
+    use crate::results::result_set::ResultSet;
 
     fn sample() -> Snapshot {
         let column = |name: &str| Column {

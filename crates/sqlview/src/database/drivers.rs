@@ -4,7 +4,7 @@
 
 use sqlview_driver::{ConnectionConfig, DriverError, PostgresConfig, Session};
 
-use crate::keychain;
+use crate::database::keychain;
 
 /// Opens a session for `config` with the matching driver. A Postgres password
 /// comes from `password` when given, else from the Keychain, else from

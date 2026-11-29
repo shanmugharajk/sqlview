@@ -12,8 +12,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, ExecutionEvent, Flow, PostgresConfig, SslMode};
 
-use crate::actions::Cancel;
-use crate::format::format_duration;
+use crate::screens::format::format_duration;
+use crate::shell::actions::Cancel;
 
 const FORM_WIDTH: Pixels = px(520.);
 
@@ -138,7 +138,7 @@ impl PostgresConnect {
     /// a password typed for one server never goes to another. The password
     /// is then removed from the visible URL. TLS changes only if the URL says.
     fn fill_from_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok((config, password)) = crate::drivers::parse_postgres_url(url) else {
+        let Ok((config, password)) = crate::database::drivers::parse_postgres_url(url) else {
             return;
         };
         let set = |field: &Entity<InputState>,
@@ -258,14 +258,16 @@ impl PostgresConnect {
 /// and closes it again.
 fn try_connection(config: &PostgresConfig, password: Option<&str>) -> Result<String, String> {
     let started = Instant::now();
-    let mut session =
-        crate::drivers::open_session(&ConnectionConfig::Postgres(config.clone()), password)
-            .map_err(|error| error.message)?;
+    let mut session = crate::database::drivers::open_session(
+        &ConnectionConfig::Postgres(config.clone()),
+        password,
+    )
+    .map_err(|error| error.message)?;
     let mut version = String::new();
     session
         .execute("SHOW server_version", &mut |event| {
             if let ExecutionEvent::Rows(batch) = event {
-                version = crate::result_set::copy_text(batch.cell(0, 0));
+                version = crate::results::result_set::copy_text(batch.cell(0, 0));
             }
             Flow::Continue
         })

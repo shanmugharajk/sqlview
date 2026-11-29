@@ -4,9 +4,9 @@
 //! straight away for SQLite or a connection already open, after asking for a
 //! closed Postgres connection.
 //!
-//! - [`run`]: running SQL, from ⌘↩ to the finished run in the history.
-//! - [`editing`]: editing a table's rows in the grid and committing them.
-//! - [`render`]: drawing the tab.
+//! - `run`: running SQL, from ⌘↩ to the finished run in the history.
+//! - `editing`: editing a table's rows in the grid and committing them.
+//! - `render`: drawing the tab.
 //!
 //! This file holds the tab's state, how it's built, and its smaller commands:
 //! formatting, copying, exporting and the history panel.
@@ -23,15 +23,15 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
 use sqlview_driver::Dialect;
 
-use crate::actions::{CopyRow, CopySelection, FormatSql, ShowHistory};
-use crate::connection::{Connection, State};
-use crate::export;
-use crate::format::count_of;
-use crate::history_panel::{HistoryPanel, Picked};
-use crate::results_table::ResultsTable;
-use crate::session_worker::{RequestId, SessionHandle};
-use crate::sql_completion::SqlCompletionProvider;
-use crate::sql_highlighter::SqlHighlighter;
+use crate::database::connection::{Connection, State};
+use crate::database::session_worker::{RequestId, SessionHandle};
+use crate::editor::sql_completion::SqlCompletionProvider;
+use crate::editor::sql_highlighter::SqlHighlighter;
+use crate::results::export;
+use crate::results::results_table::ResultsTable;
+use crate::screens::format::count_of;
+use crate::screens::history_panel::{HistoryPanel, Picked};
+use crate::shell::actions::{CopyRow, CopySelection, FormatSql, ShowHistory};
 
 /// A run stops loading rows once its results hold this much; the status line says so.
 const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
@@ -192,7 +192,7 @@ impl QueryTab {
             editor.lsp_mut().completion_provider = Some(editor_completion);
             editor
                 .lsp_mut()
-                .set_completion_highlighter(Rc::new(crate::sql_completion::matched_ranges));
+                .set_completion_highlighter(Rc::new(crate::editor::sql_completion::matched_ranges));
             editor
         });
         cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {

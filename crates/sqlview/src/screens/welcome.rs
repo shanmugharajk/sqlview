@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::*;
 
-use crate::actions::{ConnectToPostgres, OpenSqliteFile};
+use crate::shell::actions::{ConnectToPostgres, OpenSqliteFile};
 
 /// Height of the strip at the top that drags the window, under the traffic lights.
 const CONTENT_WIDTH: Pixels = px(560.);
@@ -58,7 +58,7 @@ impl Render for Welcome {
 static MARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
-        include_bytes!("../assets/brand/mark-128.png").to_vec(),
+        include_bytes!("../../assets/brand/mark-128.png").to_vec(),
     ))
 });
 

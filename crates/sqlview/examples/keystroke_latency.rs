@@ -9,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::input::Rope;
-use sqlview::sql_completion::menu_items;
+use sqlview::editor::sql_completion::menu_items;
 use sqlview_sql::Dialect;
 use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
 

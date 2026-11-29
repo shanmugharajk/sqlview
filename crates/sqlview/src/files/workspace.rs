@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::tab_files::is_sql_file;
+use crate::files::tab_files::is_sql_file;
 
 /// How many files a workspace lists, and how many folders it looks in: a
 /// folder picked by mistake (a home folder) must never stall anything.

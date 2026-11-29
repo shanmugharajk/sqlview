@@ -5,9 +5,9 @@ use gpui_kit::*;
 use sqlview_driver::ConnectionConfig;
 use sqlview_store::SavedConnection;
 
-use crate::actions::ConnectToPostgres;
-use crate::connection::{Connection, KeychainChoice, Password};
-use crate::postgres_connect::{ConnectEvent, PostgresConnect};
+use crate::database::connection::{Connection, KeychainChoice, Password};
+use crate::screens::postgres_connect::{ConnectEvent, PostgresConnect};
+use crate::shell::actions::ConnectToPostgres;
 
 use super::MainWindow;
 
@@ -106,7 +106,7 @@ impl MainWindow {
             return;
         }
         if let ConnectionConfig::Postgres(postgres) = connection.read(cx).config().clone() {
-            std::thread::spawn(move || crate::keychain::forget_password(&postgres));
+            std::thread::spawn(move || crate::database::keychain::forget_password(&postgres));
         }
         self.connections.retain(|known| known != connection);
         self.show_connections(cx);

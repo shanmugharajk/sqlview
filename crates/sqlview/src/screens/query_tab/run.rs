@@ -10,12 +10,12 @@ use gpui_kit::*;
 use sqlview_driver::{Dialect, DriverError, ExecutionError, ExecutionEvent, StatementKind};
 use sqlview_sql::{TokenKind, dangers, statement_at, tokenize};
 
-use crate::actions::{CancelQuery, RunQuery};
-use crate::connection::State;
-use crate::format::line_and_column;
-use crate::query_history;
-use crate::result_set::ResultSet;
-use crate::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
+use crate::database::connection::State;
+use crate::database::query_history;
+use crate::database::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
+use crate::results::result_set::ResultSet;
+use crate::screens::format::line_and_column;
+use crate::shell::actions::{CancelQuery, RunQuery};
 
 use super::{
     PendingRun, QueryTab, READ_BEFORE_CONFIRMING, RUN_BYTE_CAP, Run, RunOutcome, RunState,

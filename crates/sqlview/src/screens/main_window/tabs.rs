@@ -4,11 +4,11 @@
 use gpui_kit::*;
 use sqlview_store::tabs::next_untitled_number;
 
-use crate::actions::{CloseTab, NewTab, NextTab, PreviousTab, ReopenClosedTab};
-use crate::connection::Connection;
-use crate::query_tab::{Edited, QueryTab};
-use crate::sidebar::{OpenRelation, ShowDefinition};
-use crate::tab_files::fingerprint;
+use crate::database::connection::Connection;
+use crate::files::tab_files::fingerprint;
+use crate::screens::query_tab::{Edited, QueryTab};
+use crate::screens::sidebar::{OpenRelation, ShowDefinition};
+use crate::shell::actions::{CloseTab, NewTab, NextTab, PreviousTab, ReopenClosedTab};
 
 use super::{CLOSED_TABS_KEPT, ClosedTab, MainWindow, Tab};
 

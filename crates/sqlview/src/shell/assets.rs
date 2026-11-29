@@ -19,16 +19,22 @@ pub mod icon {
 }
 
 const OWN_ICONS: &[(&str, &[u8])] = &[
-    (icon::PLAY, include_bytes!("../assets/icons/play.svg")),
-    (icon::STOP, include_bytes!("../assets/icons/stop.svg")),
-    (icon::FORMAT, include_bytes!("../assets/icons/format.svg")),
-    (icon::TABLE, include_bytes!("../assets/icons/table.svg")),
-    (icon::VIEW, include_bytes!("../assets/icons/view.svg")),
+    (icon::PLAY, include_bytes!("../../assets/icons/play.svg")),
+    (icon::STOP, include_bytes!("../../assets/icons/stop.svg")),
+    (
+        icon::FORMAT,
+        include_bytes!("../../assets/icons/format.svg"),
+    ),
+    (icon::TABLE, include_bytes!("../../assets/icons/table.svg")),
+    (icon::VIEW, include_bytes!("../../assets/icons/view.svg")),
     (
         icon::DATABASE,
-        include_bytes!("../assets/icons/database.svg"),
+        include_bytes!("../../assets/icons/database.svg"),
     ),
-    (icon::HISTORY, include_bytes!("../assets/icons/history.svg")),
+    (
+        icon::HISTORY,
+        include_bytes!("../../assets/icons/history.svg"),
+    ),
 ];
 
 pub struct Assets;

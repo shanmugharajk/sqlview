@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 
-use crate::actions::{OpenFolder, SaveFile, SaveFileAs};
-use crate::tab_files::{self, fingerprint};
+use crate::files::tab_files::{self, fingerprint};
+use crate::shell::actions::{OpenFolder, SaveFile, SaveFileAs};
 
 use super::{MainWindow, TabFile};
 
@@ -99,7 +99,7 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             let scanned = folder.clone();
             let files = cx
-                .background_spawn(async move { crate::workspace::sql_files(&scanned) })
+                .background_spawn(async move { crate::files::workspace::sql_files(&scanned) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // Only the newest scan of the folder still open counts.

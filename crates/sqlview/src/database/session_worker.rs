@@ -12,7 +12,7 @@ use sqlview_driver::{
     Schema, Session,
 };
 
-use crate::drivers;
+use crate::database::drivers;
 
 /// Identifies one request, so a cancel can only ever stop the request it was meant for.
 pub type RequestId = u64;
@@ -319,12 +319,12 @@ impl Worker {
         self.session.load_schema()
     }
 
-    /// Commits a grid's edits ([`crate::commit`]).
+    /// Commits a grid's edits ([`crate::results::commit`]).
     fn commit(&mut self, statements: &[String]) -> Commit {
         let outcome = if std::mem::take(&mut self.lost_transaction) {
             Err(connection_lost(true).message)
         } else {
-            crate::commit::commit(self.session.as_mut(), statements)
+            crate::results::commit::commit(self.session.as_mut(), statements)
         };
         Commit {
             outcome,

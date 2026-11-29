@@ -10,9 +10,9 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
 
-use crate::actions::{CopyRow, DeleteRow, SetNull};
-use crate::grid_edits::{GridEdits, Shown, value_text};
-use crate::result_set::{ResultSet, copy_text, display_text};
+use crate::results::grid_edits::{GridEdits, Shown, value_text};
+use crate::results::result_set::{ResultSet, copy_text, display_text};
+use crate::shell::actions::{CopyRow, DeleteRow, SetNull};
 use sqlview_sql::row_edits::Value;
 
 /// Column width limits, and the rough width of one character in the grid's font.
@@ -402,7 +402,7 @@ mod tests {
     use sqlview_driver::{Column, RowBatch, TypeKind};
 
     use super::ResultsTable;
-    use crate::result_set::ResultSet;
+    use crate::results::result_set::ResultSet;
 
     fn table() -> ResultsTable {
         let column = |name: &str| Column {
@@ -460,7 +460,7 @@ mod switching_tests {
     use sqlview_driver::{Column, RowBatch, TypeKind};
 
     use super::ResultsTable;
-    use crate::result_set::ResultSet;
+    use crate::results::result_set::ResultSet;
 
     fn result_with_rows(rows: i64) -> (ResultSet, RowBatch) {
         let column = Column {

@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sqlview::result_set::ResultSet;
-use sqlview::session_worker::{ExecutionUpdate, SessionHandle};
+use sqlview::database::session_worker::{ExecutionUpdate, SessionHandle};
+use sqlview::results::result_set::ResultSet;
 use sqlview_driver::{ConnectionConfig, ExecutionEvent, SqliteConfig};
 
 const QUERY: &str = "SELECT * FROM orders";

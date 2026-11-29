@@ -9,7 +9,7 @@ use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, DriverError, PostgresConfig, Schema};
 use sqlview_store::SavedConnection;
 
-use crate::session_worker::SessionHandle;
+use crate::database::session_worker::SessionHandle;
 
 /// A Postgres password the user typed, and what to do with the Keychain.
 #[derive(Default, Clone)]
@@ -67,7 +67,7 @@ impl Connection {
 
     /// Reads the schema cached the last time the connection was open.
     pub fn load_cached_schema(&mut self, cx: &mut Context<Self>) {
-        let loading = crate::schema_cache::load(self.saved.key(), cx);
+        let loading = crate::database::schema_cache::load(self.saved.key(), cx);
         cx.spawn(async move |this, cx| {
             if let Some(schema) = loading.await {
                 let _ = this.update(cx, |this, cx| {
@@ -192,7 +192,7 @@ impl Connection {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(_) => {
-                        crate::trace::connected();
+                        crate::shell::trace::connected();
                         // Only the first connect touches the Keychain.
                         this.password.keychain = KeychainChoice::Untouched;
                         this.state = State::Open;
@@ -226,9 +226,9 @@ impl Connection {
             let _ = this.update(cx, |this, cx| {
                 match loaded {
                     Ok(schema) => {
-                        crate::trace::schema_loaded();
+                        crate::shell::trace::schema_loaded();
                         let schema = Arc::new(schema);
-                        crate::schema_cache::save(this.saved.key(), schema.clone(), cx);
+                        crate::database::schema_cache::save(this.saved.key(), schema.clone(), cx);
                         this.schema = Some(schema);
                         // The live schema replaces the cached one; don't keep both.
                         this.cached_schema = None;
@@ -253,11 +253,11 @@ impl Connection {
 fn update_keychain(config: PostgresConfig, typed: Option<String>, choice: KeychainChoice) {
     std::thread::spawn(move || match (choice, typed) {
         (KeychainChoice::Remember, Some(password)) => {
-            if let Err(message) = crate::keychain::save_password(&config, &password) {
+            if let Err(message) = crate::database::keychain::save_password(&config, &password) {
                 eprintln!("{message}");
             }
         }
-        (KeychainChoice::Forget, _) => crate::keychain::forget_password(&config),
+        (KeychainChoice::Forget, _) => crate::database::keychain::forget_password(&config),
         _ => {}
     });
 }

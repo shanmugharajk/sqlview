@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, Namespace, ObjectKind, Relation, RelationKind, Schema};
 
-use crate::connection::{Connection, State};
+use crate::database::connection::{Connection, State};
 
 pub struct Sidebar {
     /// Narrows the tree to names containing its text, in any case.
@@ -37,7 +37,7 @@ pub struct Sidebar {
     /// The connections with tabs open, by key: those can't be removed.
     with_tabs: HashSet<String>,
     /// The workspace folder, and the `.sql` files in it.
-    workspace: Option<(PathBuf, crate::workspace::Files)>,
+    workspace: Option<(PathBuf, crate::files::workspace::Files)>,
     _observing: Vec<Subscription>,
 }
 
@@ -98,7 +98,7 @@ impl Sidebar {
     /// Shows the workspace's files, or none.
     pub fn set_workspace(
         &mut self,
-        workspace: Option<(PathBuf, crate::workspace::Files)>,
+        workspace: Option<(PathBuf, crate::files::workspace::Files)>,
         cx: &mut Context<Self>,
     ) {
         self.workspace = workspace;
@@ -249,7 +249,7 @@ impl Render for Sidebar {
                     .contains(&connection.saved().key())
         });
         if shows_tables {
-            crate::trace::tables_rendered(window);
+            crate::shell::trace::tables_rendered(window);
         }
         let mut rows = self.render_files(cx);
         rows.push(section_heading("Connections".to_string(), cx).into_any_element());
@@ -336,7 +336,7 @@ impl Sidebar {
             .child(Icon::new(chevron).xsmall().text_color(muted))
             .child(
                 Icon::default()
-                    .path(crate::assets::icon::DATABASE)
+                    .path(crate::shell::assets::icon::DATABASE)
                     .small()
                     .text_color(theme.primary),
             )
@@ -544,9 +544,9 @@ impl Sidebar {
         let sidebar = cx.entity().downgrade();
         let shown = connection.clone();
         let icon = if relation.kind == RelationKind::Table {
-            crate::assets::icon::TABLE
+            crate::shell::assets::icon::TABLE
         } else {
-            crate::assets::icon::VIEW
+            crate::shell::assets::icon::VIEW
         };
         let chevron = if expanded {
             IconName::ChevronDown

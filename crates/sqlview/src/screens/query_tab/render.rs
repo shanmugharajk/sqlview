@@ -14,11 +14,11 @@ use gpui_kit::component::{FocusableExt, Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::actions::{CancelQuery, FormatSql, RunQuery, ShowHistory};
-use crate::assets::icon;
-use crate::connection::State;
-use crate::export;
-use crate::format::{count_of, format_duration};
+use crate::database::connection::State;
+use crate::results::export;
+use crate::screens::format::{count_of, format_duration};
+use crate::shell::actions::{CancelQuery, FormatSql, RunQuery, ShowHistory};
+use crate::shell::assets::icon;
 
 use super::{
     GRID_HEADER_HEIGHT, GRID_ROW_HEIGHT, QueryTab, Run, RunOutcome, RunState, TOOLBAR_HEIGHT,

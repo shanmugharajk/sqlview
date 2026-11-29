@@ -1,6 +1,6 @@
 //! Editing a table in its grid: cells typed in place, rows added and
 //! deleted, the SQL reviewed, and everything committed together (⌘S) or
-//! thrown away. The rules for a commit live in [`crate::commit`].
+//! thrown away. The rules for a commit live in [`crate::results::commit`].
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -12,9 +12,11 @@ use sqlview_driver::{Column, TypeKind};
 use sqlview_sql::row_edits::{self, Value};
 
 use super::{QueryTab, RunState, TableView};
-use crate::actions::{AddRow, CancelCellEdit, CommitEdits, DeleteRow, DiscardEdits, SetNull};
-use crate::grid_edits::{EditTarget, GridEdits, typed_value, value_of};
-use crate::results_table::CellEditing;
+use crate::results::grid_edits::{EditTarget, GridEdits, typed_value, value_of};
+use crate::results::results_table::CellEditing;
+use crate::shell::actions::{
+    AddRow, CancelCellEdit, CommitEdits, DeleteRow, DiscardEdits, SetNull,
+};
 
 /// Staged edits for a table shown whole, if every key column came back.
 pub(super) fn edits_for(view: TableView, columns: &[Column]) -> Option<GridEdits> {
@@ -204,7 +206,7 @@ impl QueryTab {
     fn change_edits(
         &mut self,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut GridEdits, &crate::result_set::ResultSet),
+        change: impl FnOnce(&mut GridEdits, &crate::results::result_set::ResultSet),
     ) {
         self.results.update(cx, |table, cx| {
             if let Some((edits, result)) = table.delegate_mut().edits_mut() {

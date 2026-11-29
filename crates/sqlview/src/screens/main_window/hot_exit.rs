@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use gpui_kit::*;
 use sqlview_store::tabs::{Manifest, Saved, SavedTab, TabsSnapshot};
 
-use crate::connection::Password;
-use crate::tab_files::{self, fingerprint};
+use crate::database::connection::Password;
+use crate::files::tab_files::{self, fingerprint};
 
 use super::{MainWindow, SAVE_AFTER, Tab, TabFile};
 

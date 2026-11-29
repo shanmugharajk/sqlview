@@ -10,8 +10,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_store::history::Entry;
 
-use crate::format::{ago, count_of, format_duration};
-use crate::query_history;
+use crate::database::query_history;
+use crate::screens::format::{ago, count_of, format_duration};
 
 /// A query was picked: put this SQL in the editor.
 pub struct Picked(pub String);

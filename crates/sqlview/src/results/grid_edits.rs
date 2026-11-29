@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlview_driver::Cell;
 use sqlview_sql::row_edits::{CellChange, Change, Value};
 
-use crate::result_set::{ResultSet, copy_text};
+use crate::results::result_set::{ResultSet, copy_text};
 
 /// The table a grid shows, and how its rows are found again.
 #[derive(Debug, Clone, PartialEq, Eq)]
