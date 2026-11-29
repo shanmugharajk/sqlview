@@ -12,7 +12,8 @@
 //! Not detected: statements inside a `DO $$ … $$` block or a function body,
 //! and `MERGE … THEN DELETE`.
 
-use crate::{Dialect, Token, TokenKind, tokenize};
+use crate::tokens::{TokenList, Tokens};
+use crate::{Dialect, TokenKind};
 
 /// What `sql` would destroy, one line per statement that would: "deletes
 /// every row of orders". Empty when it destroys nothing.
@@ -23,19 +24,19 @@ use crate::{Dialect, Token, TokenKind, tokenize};
 /// assert!(dangers("DELETE FROM orders WHERE id = 1", Dialect::Postgres).is_empty());
 /// ```
 pub fn dangers(sql: &str, dialect: Dialect) -> Vec<String> {
-    let reader = Reader::new(sql, dialect);
+    let tokens = TokenList::new(sql, dialect);
+    let reader = Reader {
+        tokens: tokens.all(),
+    };
     (0..reader.tokens.len())
         .filter(|&index| reader.starts_statement(index))
         .flat_map(|index| reader.danger_at(index))
         .collect()
 }
 
-/// The meaningful tokens of some SQL, each with its parenthesis depth.
-struct Reader<'a> {
-    sql: &'a str,
-    tokens: Vec<Token>,
-    /// How many parentheses are open just before each token.
-    depth: Vec<usize>,
+/// Reads statements for what they destroy.
+struct Reader<'t> {
+    tokens: Tokens<'t>,
 }
 
 /// Words that name the kind of thing a `DROP` drops.
@@ -71,53 +72,19 @@ const DROPS_NO_DATA: &[&str] = &[
     "STATISTICS",
 ];
 
-impl<'a> Reader<'a> {
-    fn new(sql: &'a str, dialect: Dialect) -> Self {
-        let tokens: Vec<Token> = tokenize(sql, dialect)
-            .into_iter()
-            .filter(|token| !token.is_trivia())
-            .collect();
-        let mut open = 0usize;
-        let depth = tokens
-            .iter()
-            .map(|token| {
-                let before = open;
-                match token.kind {
-                    TokenKind::OpenParen => open += 1,
-                    TokenKind::CloseParen => open = open.saturating_sub(1),
-                    _ => {}
-                }
-                before
-            })
-            .collect();
-        Reader { sql, tokens, depth }
-    }
-
-    /// Whether token `index` is the unquoted keyword `keyword`.
-    fn is(&self, index: usize, keyword: &str) -> bool {
-        self.tokens.get(index).is_some_and(|token| {
-            token.kind == TokenKind::Word
-                && self.sql[token.range.clone()].eq_ignore_ascii_case(keyword)
-        })
-    }
-
-    fn is_any(&self, index: usize, keywords: &[&str]) -> bool {
-        keywords.iter().any(|keyword| self.is(index, keyword))
-    }
-
-    fn kind(&self, index: usize) -> Option<TokenKind> {
-        self.tokens.get(index).map(|token| token.kind)
-    }
-
+impl Reader<'_> {
     /// Whether a destructive keyword at `index` begins a statement of its own.
     fn starts_statement(&self, index: usize) -> bool {
-        if !self.is_any(index, &["DROP", "TRUNCATE", "DELETE", "UPDATE", "ALTER"]) {
+        if !self
+            .tokens
+            .is_any(index, &["DROP", "TRUNCATE", "DELETE", "UPDATE", "ALTER"])
+        {
             return false;
         }
         let Some(before) = index.checked_sub(1) else {
             return true;
         };
-        match self.kind(before) {
+        match self.tokens.kind(before) {
             Some(TokenKind::Semicolon | TokenKind::OpenParen) => true,
             // After a CTE's body, unless it's `EXPLAIN (…)` without ANALYZE.
             Some(TokenKind::CloseParen) => self.explain_options_run_it(before).unwrap_or(true),
@@ -128,14 +95,11 @@ impl<'a> Reader<'a> {
     /// For `EXPLAIN (options)` ending at `close`, whether the options include
     /// ANALYZE; `None` if the parentheses aren't EXPLAIN's.
     fn explain_options_run_it(&self, close: usize) -> Option<bool> {
-        let open = (0..close).rev().find(|&index| {
-            self.depth[index] == self.depth[close] - 1
-                && self.kind(index) == Some(TokenKind::OpenParen)
-        })?;
+        let open = self.tokens.matching(close)?;
         let explain = open
             .checked_sub(1)
-            .filter(|&index| self.is(index, "EXPLAIN"))?;
-        Some((explain..close).any(|index| self.is_any(index, &["ANALYZE", "ANALYSE"])))
+            .filter(|&index| self.tokens.is(index, "EXPLAIN"))?;
+        Some((explain..close).any(|index| self.tokens.is_any(index, &["ANALYZE", "ANALYSE"])))
     }
 
     /// Whether the words ending at `last` are `EXPLAIN ANALYZE [VERBOSE]`.
@@ -143,25 +107,25 @@ impl<'a> Reader<'a> {
         let options = ["ANALYZE", "ANALYSE", "VERBOSE"];
         let mut index = last;
         let mut analyzes = false;
-        while self.is_any(index, &options) {
-            analyzes |= self.is_any(index, &["ANALYZE", "ANALYSE"]);
+        while self.tokens.is_any(index, &options) {
+            analyzes |= self.tokens.is_any(index, &["ANALYZE", "ANALYSE"]);
             let Some(previous) = index.checked_sub(1) else {
                 return false;
             };
             index = previous;
         }
-        analyzes && self.is(index, "EXPLAIN")
+        analyzes && self.tokens.is(index, "EXPLAIN")
     }
 
     /// Where the statement starting at `start` ends: at the `)` or `;` that
     /// closes its level, or the end.
     fn end_of_statement(&self, start: usize) -> usize {
-        let level = self.depth[start];
+        let level = self.tokens.depth(start);
         (start + 1..self.tokens.len())
             .find(|&index| {
-                self.depth[index] == level
+                self.tokens.depth(index) == level
                     && matches!(
-                        self.kind(index),
+                        self.tokens.kind(index),
                         Some(TokenKind::CloseParen | TokenKind::Semicolon)
                     )
             })
@@ -175,32 +139,33 @@ impl<'a> Reader<'a> {
         start: usize,
         keyword: &'static str,
     ) -> impl Iterator<Item = usize> + '_ {
-        let level = self.depth[start];
-        (start..self.end_of_statement(start))
-            .filter(move |&index| self.depth[index] == level && self.is(index, keyword))
+        let level = self.tokens.depth(start);
+        (start..self.end_of_statement(start)).filter(move |&index| {
+            self.tokens.depth(index) == level && self.tokens.is(index, keyword)
+        })
     }
 
     /// What the statement starting at `start` destroys, if anything.
     fn danger_at(&self, start: usize) -> Vec<String> {
         let has_where = self.at_statement_level(start, "WHERE").next().is_some();
-        if self.is(start, "DROP") {
+        if self.tokens.is(start, "DROP") {
             vec![self.describe_drop(start)]
-        } else if self.is(start, "TRUNCATE") {
+        } else if self.tokens.is(start, "TRUNCATE") {
             vec![format!(
                 "empties {}",
                 self.names_after(start + 1).0.join(", ")
             )]
-        } else if self.is(start, "DELETE") && !has_where {
+        } else if self.tokens.is(start, "DELETE") && !has_where {
             vec![format!(
                 "deletes every row of {}",
                 self.name_after(start + 1)
             )]
-        } else if self.is(start, "UPDATE") && !has_where {
+        } else if self.tokens.is(start, "UPDATE") && !has_where {
             vec![format!(
                 "changes every row of {}",
                 self.name_after(start + 1)
             )]
-        } else if self.is(start, "ALTER") {
+        } else if self.tokens.is(start, "ALTER") {
             self.dropped_columns(start)
         } else {
             Vec::new()
@@ -211,8 +176,8 @@ impl<'a> Reader<'a> {
     fn describe_drop(&self, start: usize) -> String {
         let mut index = start + 1;
         let mut kinds = Vec::new();
-        while self.is_any(index, OBJECT_KINDS) {
-            kinds.push(self.text(index).to_ascii_lowercase());
+        while self.tokens.is_any(index, OBJECT_KINDS) {
+            kinds.push(self.tokens.text_of(index).to_ascii_lowercase());
             index += 1;
         }
         let names = self.names_after(index).0.join(", ");
@@ -226,14 +191,14 @@ impl<'a> Reader<'a> {
     /// "drops column note of orders", once per column an `ALTER` drops.
     fn dropped_columns(&self, start: usize) -> Vec<String> {
         let mut table_at = start + 1;
-        while self.is_any(table_at, OBJECT_KINDS) {
+        while self.tokens.is_any(table_at, OBJECT_KINDS) {
             table_at += 1;
         }
         let table = self.name_after(table_at);
         self.at_statement_level(start, "DROP")
-            .filter(|&drop| !self.is_any(drop + 1, DROPS_NO_DATA))
+            .filter(|&drop| !self.tokens.is_any(drop + 1, DROPS_NO_DATA))
             .map(|drop| {
-                let column_at = if self.is(drop + 1, "COLUMN") {
+                let column_at = if self.tokens.is(drop + 1, "COLUMN") {
                     drop + 2
                 } else {
                     drop + 1
@@ -256,10 +221,10 @@ impl<'a> Reader<'a> {
     /// (`public.orders`), and the index after them.
     fn names_after(&self, mut index: usize) -> (Vec<String>, usize) {
         loop {
-            if self.is(index, "OR") {
+            if self.tokens.is(index, "OR") {
                 // SQLite's `UPDATE OR REPLACE`: skip the conflict clause.
                 index += 2;
-            } else if self.is_any(index, BEFORE_NAME) {
+            } else if self.tokens.is_any(index, BEFORE_NAME) {
                 index += 1;
             } else {
                 break;
@@ -268,9 +233,9 @@ impl<'a> Reader<'a> {
         let mut names = Vec::new();
         while let Some(end) = self.qualified_name_end(index) {
             let range = self.tokens[index].range.start..self.tokens[end].range.end;
-            names.push(self.sql[range].to_string());
+            names.push(self.tokens.text()[range].to_string());
             index = end + 1;
-            if self.kind(index) != Some(TokenKind::Comma) {
+            if self.tokens.kind(index) != Some(TokenKind::Comma) {
                 break;
             }
             index += 1;
@@ -280,24 +245,14 @@ impl<'a> Reader<'a> {
 
     /// The last token of a name like `a.b.c` starting at `index`.
     fn qualified_name_end(&self, index: usize) -> Option<usize> {
-        let is_name = |at: usize| {
-            matches!(
-                self.kind(at),
-                Some(TokenKind::Word | TokenKind::QuotedIdentifier)
-            )
-        };
-        if !is_name(index) {
+        if !self.tokens.is_name(index) {
             return None;
         }
         let mut end = index;
-        while self.kind(end + 1) == Some(TokenKind::Dot) && is_name(end + 2) {
+        while self.tokens.kind(end + 1) == Some(TokenKind::Dot) && self.tokens.is_name(end + 2) {
             end += 2;
         }
         Some(end)
-    }
-
-    fn text(&self, index: usize) -> &str {
-        &self.sql[self.tokens[index].range.clone()]
     }
 }
 
@@ -379,6 +334,11 @@ mod tests {
         );
         assert_eq!(
             says("SELECT 1; DROP TABLE orders"),
+            ["drops the table orders"]
+        );
+        // A stray `)` is read like the end of a CTE's body, and never panics.
+        assert_eq!(
+            says("SELECT 1) DROP TABLE orders"),
             ["drops the table orders"]
         );
     }
