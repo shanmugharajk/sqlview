@@ -398,129 +398,147 @@ impl Sidebar {
 
         let filter = self.filter_text(cx);
         let mut elements = Vec::new();
-        let show_namespace = schema.namespaces.len() > 1;
         for (namespace_index, namespace) in schema.namespaces.iter().enumerate() {
-            let heading_for = |heading: &str| {
-                if show_namespace {
-                    format!("{} · {heading}", namespace.name)
-                } else {
-                    heading.to_string()
-                }
+            let place = NamespacePlace {
+                connection,
+                connection_index,
+                connection_key,
+                namespace,
+                namespace_index,
+                named: schema.namespaces.len() > 1,
+                filter: &filter,
             };
-            // Tables and Views: groups like the rest, but open to begin with.
-            for (label, kinds) in [
-                ("Tables", &[RelationKind::Table][..]),
-                (
-                    "Views",
-                    &[RelationKind::View, RelationKind::MaterializedView][..],
-                ),
-            ] {
-                let relations: Vec<(usize, &Relation)> = namespace
-                    .relations
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, relation)| {
-                        kinds.contains(&relation.kind) && passes(&relation.name, &filter)
-                    })
-                    .collect();
-                if relations.is_empty() {
-                    continue;
-                }
-                let group_key = format!("{connection_key}|{}|{label}", namespace.name);
-                let id = format!("{connection_index}:{:?}:{label}", namespace.name);
-                let open = !filter.is_empty() || self.is_open(&group_key, true);
-                elements.push(self.render_group_heading(
-                    &group_key,
-                    &id,
-                    heading_for(label),
-                    relations.len(),
-                    open,
-                    cx,
-                ));
-                if !open {
-                    continue;
-                }
-                for (relation_index, relation) in relations {
-                    let expanded = self.expanded_relations.contains(&(
-                        connection_key.to_string(),
-                        namespace.name.clone(),
-                        relation.name.clone(),
-                    ));
-                    elements.push(
-                        self.render_relation(
-                            connection,
-                            connection_index,
-                            &namespace.name,
-                            namespace_index,
-                            relation_index,
-                            relation,
-                            expanded,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                }
-            }
-            // The rest, in groups that open on a click (or when filtering).
-            // Rows are built only for open groups: a closed group of
-            // thousands of functions costs a count.
-            for group in [
-                Group::Functions,
-                Group::Indexes,
-                Group::Triggers,
-                Group::Sequences,
-            ] {
-                let count = group_count(namespace, group, &filter);
-                if count == 0 {
-                    continue;
-                }
-                let label = group.label();
-                // Remembered by the connection's key; named on screen by its
-                // place, like tables, so ids stay short and predictable.
-                let group_key = format!("{connection_key}|{}|{label}", namespace.name);
-                let id = format!("{connection_index}:{:?}:{label}", namespace.name);
-                let open = !filter.is_empty() || self.is_open(&group_key, false);
-                elements.push(self.render_group_heading(
-                    &group_key,
-                    &id,
-                    heading_for(label),
-                    count,
-                    open,
-                    cx,
-                ));
-                if open {
-                    let members = group_members(namespace, group, &filter);
-                    for (index, member) in members.into_iter().enumerate() {
-                        let id = format!("{id}:{index}");
-                        elements.push(self.render_member(id, member, connection, cx));
-                    }
-                }
-            }
+            elements.extend(self.render_namespace(&place, cx));
         }
         elements
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A namespace's groups: its tables and views, open to begin with, then
+    /// its functions, indexes, triggers and sequences, which open on a click
+    /// (or when filtering).
+    fn render_namespace(&self, place: &NamespacePlace, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut elements = Vec::new();
+        for (label, kinds) in [
+            ("Tables", &[RelationKind::Table][..]),
+            (
+                "Views",
+                &[RelationKind::View, RelationKind::MaterializedView][..],
+            ),
+        ] {
+            let relations: Vec<(usize, &Relation)> = place
+                .namespace
+                .relations
+                .iter()
+                .enumerate()
+                .filter(|(_, relation)| {
+                    kinds.contains(&relation.kind) && passes(&relation.name, place.filter)
+                })
+                .collect();
+            elements.extend(self.render_group(
+                place,
+                label,
+                relations.len(),
+                true,
+                cx,
+                |this, _, cx| {
+                    relations
+                        .into_iter()
+                        .map(|(index, relation)| {
+                            this.render_relation(place, index, relation, cx)
+                                .into_any_element()
+                        })
+                        .collect()
+                },
+            ));
+        }
+        for group in [
+            Group::Functions,
+            Group::Indexes,
+            Group::Triggers,
+            Group::Sequences,
+        ] {
+            let count = group_count(place.namespace, group, place.filter);
+            elements.extend(self.render_group(
+                place,
+                group.label(),
+                count,
+                false,
+                cx,
+                |this, id, cx| {
+                    group_members(place.namespace, group, place.filter)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, member)| {
+                            this.render_member(
+                                format!("{id}:{index}"),
+                                member,
+                                place.connection,
+                                cx,
+                            )
+                        })
+                        .collect()
+                },
+            ));
+        }
+        elements
+    }
+
+    /// A group's heading and, while it's open, its rows; nothing when it has
+    /// no members. `rows` gets the group's element id, and runs only for an
+    /// open group: a closed group of thousands of functions costs a count.
+    fn render_group(
+        &self,
+        place: &NamespacePlace,
+        label: &str,
+        count: usize,
+        open_by_default: bool,
+        cx: &mut Context<Self>,
+        rows: impl FnOnce(&Self, &str, &mut Context<Self>) -> Vec<AnyElement>,
+    ) -> Vec<AnyElement> {
+        if count == 0 {
+            return Vec::new();
+        }
+        // Remembered by the connection's key; named on screen by its place,
+        // so ids stay short and predictable.
+        let group_key = format!("{}|{}|{label}", place.connection_key, place.namespace.name);
+        let id = format!(
+            "{}:{:?}:{label}",
+            place.connection_index, place.namespace.name
+        );
+        let open = !place.filter.is_empty() || self.is_open(&group_key, open_by_default);
+        let heading = if place.named {
+            format!("{} · {label}", place.namespace.name)
+        } else {
+            label.to_string()
+        };
+        let mut elements =
+            vec![self.render_group_heading(&group_key, &id, heading, count, open, cx)];
+        if open {
+            elements.extend(rows(self, &id, cx));
+        }
+        elements
+    }
+
+    /// A table or view, and its columns when it's expanded.
     fn render_relation(
         &self,
-        connection: &Entity<Connection>,
-        connection_index: usize,
-        namespace_name: &str,
-        namespace: usize,
+        place: &NamespacePlace,
         relation_index: usize,
         relation: &Relation,
-        expanded: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (connection, connection_index) = (place.connection, place.connection_index);
+        let (namespace_name, namespace) = (place.namespace.name.as_str(), place.namespace_index);
         let theme = cx.theme();
         let (hover, muted) = (theme.list_hover, theme.muted_foreground);
         // Debug formatting quotes both names, so no two relations share an id.
         let id = format!("{connection_index}:{namespace_name:?}.{:?}", relation.name);
         let key = (
-            connection.read(cx).saved().key(),
+            place.connection_key.to_string(),
             namespace_name.to_string(),
             relation.name.clone(),
         );
+        let expanded = self.expanded_relations.contains(&key);
         let opened = connection.clone();
         let names = (namespace_name.to_string(), relation.name.clone());
         let sidebar = cx.entity().downgrade();
@@ -649,6 +667,20 @@ fn relation_definition(
     ))
 }
 
+/// One namespace of an expanded connection, and what its rows need to know:
+/// keys to remember what's open, places for element ids, and the filter.
+struct NamespacePlace<'a> {
+    connection: &'a Entity<Connection>,
+    connection_index: usize,
+    connection_key: &'a str,
+    namespace: &'a Namespace,
+    namespace_index: usize,
+    /// Whether headings name the namespace, as they do when there are several.
+    named: bool,
+    /// The filter's text, lowercased.
+    filter: &'a str,
+}
+
 /// The groups under each schema, after its tables and views.
 #[derive(Clone, Copy)]
 enum Group {
@@ -736,7 +768,6 @@ struct Member {
 
 impl Sidebar {
     /// A group's heading, which opens or closes it: "INDEXES  12".
-    #[allow(clippy::too_many_arguments)]
     fn render_group_heading(
         &self,
         group: &str,
