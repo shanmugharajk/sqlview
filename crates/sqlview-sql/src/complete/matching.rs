@@ -1,4 +1,20 @@
-//! Ordering suggestions best first.
+//! Matching what's typed, and the final order of the menu.
+//!
+//! Why one suggestion comes before another is decided in three layers, each
+//! only breaking the ties the one before it leaves:
+//!
+//! 1. **How well it matches what's typed** ([`rank`], here): a prefix beats
+//!    a word's prefix, which beats initials, then letters in order, then a
+//!    typo. Suggestions that don't match at all are dropped.
+//! 2. **What the context prefers** ([`super::preferences`]): among equal
+//!    matches, a value of the expected type, aggregates in `HAVING`, and so on;
+//!    then the kind of suggestion, and for tables the shorter name ([`rank`]).
+//! 3. **The order each generator made them in**: the sort here is stable, so
+//!    when matching and preferences tie, the generator's own order stands.
+//!    Generators put what fits the clause first: the column being compared
+//!    with (`compared_column_first` in `columns.rs`), the selected columns
+//!    in `ORDER BY` (`order_for_clause`), a table's columns in their
+//!    declared order, the join to the awaited alias first (`joins.rs`).
 
 use super::{Suggestion, SuggestionKind};
 

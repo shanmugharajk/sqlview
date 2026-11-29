@@ -9,9 +9,9 @@
 mod catalog;
 mod columns;
 mod joins;
+mod matching;
 mod next;
-mod rank;
-mod ranking;
+mod preferences;
 mod sources;
 mod statement;
 mod tables;
@@ -27,8 +27,8 @@ use crate::schema::{Relation, Schema};
 use crate::scope::{Context, Scope};
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind};
+use matching::rank;
 use next::{Clause, Next};
-use rank::rank;
 use statement::Statement;
 use words::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 

@@ -8,7 +8,7 @@
 //! row. As bare text inside a string the user has opened, and already
 //! quoted where no string has been started yet.
 
-use super::rank::rank;
+use super::matching::rank;
 use super::{
     ColumnOf, Completer, Completions, Names, Statement, Suggestion, SuggestionKind, extra_relations,
 };

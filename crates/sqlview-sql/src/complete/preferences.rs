@@ -1,6 +1,7 @@
 //! What the context prefers when several suggestions match equally well.
 //!
-//! The matcher ranks by how well a suggestion fits what's typed. This adds
+//! The matcher ([`super::matching`]) ranks by how well a suggestion fits
+//! what's typed. This adds
 //! what an expert would reach for at this spot:
 //!
 //! - a value of the type expected: after `expires_at < `, other timestamps

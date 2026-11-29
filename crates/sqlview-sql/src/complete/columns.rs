@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::next::Clause;
+use super::preferences::Family;
 use super::tables::relation_kind;
 use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
 use crate::schema::Relation;
@@ -573,7 +574,7 @@ impl<'a> Completer<'a> {
         let typed = self.scope.prefix.to_ascii_lowercase();
         let could_match = |name: &str| {
             let name = name.to_ascii_lowercase();
-            super::rank::is_subsequence(&typed, &name)
+            super::matching::is_subsequence(&typed, &name)
         };
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut suggestions = Vec::new();
@@ -822,8 +823,7 @@ fn generated_key(relation: &Relation) -> Option<String> {
         return None;
     };
     let column = relation.columns.iter().find(|column| &column.name == key)?;
-    (super::ranking::Family::of(&column.type_name) == Some(super::ranking::Family::Number))
-        .then(|| key.to_lowercase())
+    (Family::of(&column.type_name) == Some(Family::Number)).then(|| key.to_lowercase())
 }
 
 /// The columns of a relation's keys, primary and foreign, in lowercase.
@@ -850,7 +850,7 @@ fn sort_key_rank(column: &str, type_name: &str) -> u8 {
         "rank",
     ]
     .contains(&name.as_str());
-    let temporal = super::ranking::Family::of(type_name) == Some(super::ranking::Family::Temporal)
+    let temporal = Family::of(type_name) == Some(Family::Temporal)
         || name.ends_with("_at")
         || name.ends_with("_date");
     if sort_key {

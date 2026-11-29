@@ -696,7 +696,7 @@ pub(super) fn plain(text: &str) -> String {
 /// (`order_lines` → `ol`, `UserAccounts` → `ua`), made unique against the
 /// aliases already taken and never a keyword (`order_refunds` → `or2`, not `or`).
 pub(super) fn unique_alias(table: &str, taken: &[String], dialect: Dialect) -> String {
-    let initials = super::rank::initials(table);
+    let initials = super::matching::initials(table);
     let base = match initials.chars().next() {
         Some(first) if first.is_ascii_alphabetic() => initials,
         _ => "t".to_string(),
