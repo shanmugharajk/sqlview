@@ -8,7 +8,10 @@
 
 mod catalog;
 mod columns;
+mod functions;
+mod identifiers;
 mod joins;
+mod keyword_suggestions;
 mod matching;
 mod next;
 mod preferences;
@@ -19,7 +22,6 @@ mod tables;
 mod tests;
 mod trigger;
 mod values;
-mod words;
 
 use std::ops::Range;
 
@@ -27,10 +29,10 @@ use crate::schema::{Relation, Schema};
 use crate::scope::{Context, Scope};
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind};
+use keyword_suggestions::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 use matching::rank;
 use next::{Clause, Next};
 use statement::Statement;
-use words::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 
 /// One suggestion in the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
