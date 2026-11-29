@@ -4,10 +4,8 @@
 //! cursor. Each tab's text is in its own file, `tabs/<id>.sql`, so saving one
 //! tab never rewrites the others.
 //!
-//! Saves can come from a background thread (after typing stops) and from the
-//! UI thread (on quit) at once. Each save is a numbered [`Snapshot`]; they're
-//! written one at a time, and one older than a snapshot already written is
-//! dropped.
+//! Each save is a numbered [`TabsSnapshot`], kept in order like every save
+//! (see `save_order`): one older than a snapshot already written is dropped.
 
 use std::fs;
 use std::io;
@@ -61,7 +59,7 @@ pub struct SavedTab {
 
 /// What one save writes.
 #[derive(Debug, Clone, Default)]
-pub struct Snapshot {
+pub struct TabsSnapshot {
     /// Numbers snapshots in the order they were taken; higher is newer.
     pub number: u64,
     pub manifest: Manifest,
@@ -114,20 +112,16 @@ impl Store {
 
     /// Writes a snapshot: its texts, then the manifest, then removes the text
     /// files of tabs no longer in it. Skipped if a newer one was written.
-    pub fn save_tabs(&self, snapshot: &Snapshot) -> io::Result<Saved> {
-        let mut newest = self
-            .newest_tabs_written
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if snapshot.number < *newest {
+    pub fn save_tabs(&self, snapshot: &TabsSnapshot) -> io::Result<Saved> {
+        let Some(mut turn) = self.tab_saves.turn(snapshot.number) else {
             return Ok(Saved::Stale);
-        }
+        };
         for (id, text) in &snapshot.texts {
             write_atomically(&self.tab_text_path(*id), text.as_bytes())?;
         }
         let json = serde_json::to_vec_pretty(&snapshot.manifest).map_err(io::Error::other)?;
         write_atomically(&self.manifest_path(), &json)?;
-        *newest = snapshot.number;
+        turn.mark_written();
         if !self.keep_every_tab_text.load(Ordering::Relaxed) {
             self.remove_closed_tab_texts(&snapshot.manifest)?;
         }
@@ -198,8 +192,8 @@ mod tests {
         }
     }
 
-    fn snapshot(number: u64, tabs: Vec<SavedTab>, texts: &[(u64, &str)]) -> Snapshot {
-        Snapshot {
+    fn snapshot(number: u64, tabs: Vec<SavedTab>, texts: &[(u64, &str)]) -> TabsSnapshot {
+        TabsSnapshot {
             number,
             manifest: Manifest {
                 tabs,

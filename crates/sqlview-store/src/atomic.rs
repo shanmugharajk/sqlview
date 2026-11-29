@@ -1,3 +1,5 @@
+//! Writing a file so a crash never leaves it half-written.
+
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;

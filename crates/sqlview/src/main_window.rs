@@ -19,7 +19,7 @@ use gpui_kit::component::{IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, SqliteConfig};
-use sqlview_store::tabs::{Manifest, Saved, SavedTab, Snapshot, next_untitled_number};
+use sqlview_store::tabs::{Manifest, Saved, SavedTab, TabsSnapshot, next_untitled_number};
 use sqlview_store::{SavedConnection, Store};
 
 use crate::actions::{
@@ -1107,7 +1107,7 @@ impl MainWindow {
 
     /// What a save writes now: the list of tabs, and each text that differs
     /// from what was last written.
-    fn take_snapshot(&mut self, cx: &App) -> Snapshot {
+    fn take_snapshot(&mut self, cx: &App) -> TabsSnapshot {
         self.saves_started += 1;
         let mut texts = Vec::new();
         let tabs = self
@@ -1131,7 +1131,7 @@ impl MainWindow {
                 saved
             })
             .collect();
-        Snapshot {
+        TabsSnapshot {
             number: self.saves_started,
             manifest: Manifest {
                 tabs,
@@ -1144,7 +1144,7 @@ impl MainWindow {
 
     /// Records which texts are now on disk. A failed save is reported, never
     /// fatal: those texts still differ, so the next save writes them again.
-    fn note_saved(&mut self, (saved, snapshot): (std::io::Result<Saved>, Snapshot)) {
+    fn note_saved(&mut self, (saved, snapshot): (std::io::Result<Saved>, TabsSnapshot)) {
         match saved {
             Ok(Saved::Written) => {
                 for (id, text) in &snapshot.texts {

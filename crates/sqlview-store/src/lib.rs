@@ -1,43 +1,47 @@
-//! What sqlview keeps between launches, under one folder: the open tabs (so
-//! quitting never loses work) and the history of queries run.
+//! What sqlview keeps between launches, under one folder: the saved
+//! connections, the open tabs (so quitting never loses work), the history of
+//! queries run, and the schemas last loaded.
 //!
 //! - [`Store`] holds the folder and a lock on it, so two copies of sqlview
-//!   never write the same files. Opening it is cheap enough for the startup
-//!   path: it reads one small manifest.
+//!   never write the same files. Opening it only creates the folder and takes
+//!   the lock, so it's cheap enough for the startup path.
+//! - `connections` keeps the saved connections in `connections.json`.
 //! - [`tabs`] saves each tab's text in its own file, and the list of tabs in
-//!   a manifest.
-//! - [`history`] is a SQLite database, opened after the first frame.
+//!   a manifest ([`Store::load_tabs`] reads it).
+//! - [`history`] and [`schema_cache`] are SQLite databases, each in a file of
+//!   its own, opened after the first frame.
 //!
 //! Every file is written whole to a temporary name, flushed and renamed into
 //! place ([`write_atomically`]), so a crash leaves the old version or the new
 //! one, never half of each.
 
 mod atomic;
-mod connection;
 mod connections;
 pub mod history;
+mod save_order;
 pub mod schema_cache;
 pub mod tabs;
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 pub use atomic::write_atomically;
-pub use connection::SavedConnection;
+pub use connections::SavedConnection;
+
+use crate::save_order::SaveOrder;
 
 /// The folder sqlview keeps its files in, locked for this process.
 pub struct Store {
     folder: PathBuf,
     /// Held open for as long as the store lives: the lock goes with it.
     _lock: File,
-    /// Tab saves run one at a time; this is the newest snapshot written, so
-    /// an older one finishing late is dropped instead of undoing it.
-    newest_tabs_written: Mutex<u64>,
+    /// Keeps tab saves in order, so an older one finishing late is dropped
+    /// instead of undoing a newer one.
+    tab_saves: SaveOrder,
     /// Likewise for the list of saved connections.
-    newest_connections_written: Mutex<u64>,
+    connection_saves: SaveOrder,
     /// Set when `connections.json` exists but couldn't be read: it's never
     /// written over this session.
     keep_connections_file: AtomicBool,
@@ -91,8 +95,8 @@ impl Store {
         Ok(Store {
             folder: folder.to_path_buf(),
             _lock: lock,
-            newest_tabs_written: Mutex::new(0),
-            newest_connections_written: Mutex::new(0),
+            tab_saves: SaveOrder::default(),
+            connection_saves: SaveOrder::default(),
             keep_connections_file: AtomicBool::new(false),
             keep_every_tab_text: AtomicBool::new(false),
         })
