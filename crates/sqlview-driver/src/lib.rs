@@ -6,12 +6,15 @@
 mod config;
 mod error;
 mod execution;
+mod result;
 mod rows;
 mod session;
+pub mod streaming;
 
 pub use config::{ConnectionConfig, PostgresConfig, SqliteConfig, SslMode};
 pub use error::{DriverError, ExecutionError};
-pub use execution::{Column, ExecutionEvent, Flow, StatementSummary, TypeKind};
+pub use execution::{ExecutionEvent, Flow, StatementSummary};
+pub use result::{Column, TypeKind};
 pub use rows::{Cell, RowBatch, RowBuilder};
 pub use session::{CancelHandle, Session};
 pub use sqlview_sql::schema::{

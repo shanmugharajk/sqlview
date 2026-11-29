@@ -1,3 +1,5 @@
+//! How to reach a database: what a saved connection holds, minus any password.
+
 use std::path::PathBuf;
 
 use sqlview_sql::Dialect;

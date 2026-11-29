@@ -1,3 +1,6 @@
+//! The two ways a session reports failure: the session itself broke
+//! ([`DriverError`]), or running SQL stopped ([`ExecutionError`]).
+
 use std::fmt;
 
 /// A problem with the session itself: it couldn't connect, or the connection broke.
