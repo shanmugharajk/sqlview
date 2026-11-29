@@ -1,6 +1,7 @@
 use super::joins::unique_alias;
 use super::*;
 use crate::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind};
+use crate::tokens::TokenList;
 
 fn relation(
     name: &str,

@@ -166,7 +166,7 @@ impl Before<'_> {
     }
 
     fn explain(&self, last: usize) -> Option<Next> {
-        const STATEMENTS: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "WITH"];
+        const EXPLAINABLE: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "WITH"];
         let next = match (
             self.dialect,
             self.tokens.word(last)?.to_ascii_uppercase().as_str(),
@@ -175,11 +175,11 @@ impl Before<'_> {
                 Next::Only(&["QUERY PLAN", "SELECT", "INSERT", "UPDATE", "DELETE", "WITH"])
             }
             (Dialect::Sqlite, "QUERY") => Next::Only(&["PLAN"]),
-            (Dialect::Sqlite, "PLAN") => Next::Only(STATEMENTS),
+            (Dialect::Sqlite, "PLAN") => Next::Only(EXPLAINABLE),
             (Dialect::Postgres, "EXPLAIN") => Next::Only(&[
                 "ANALYZE", "VERBOSE", "SELECT", "INSERT", "UPDATE", "DELETE", "WITH",
             ]),
-            (Dialect::Postgres, "ANALYZE" | "VERBOSE") if last <= 2 => Next::Only(STATEMENTS),
+            (Dialect::Postgres, "ANALYZE" | "VERBOSE") if last <= 2 => Next::Only(EXPLAINABLE),
             _ => return None,
         };
         Some(next)

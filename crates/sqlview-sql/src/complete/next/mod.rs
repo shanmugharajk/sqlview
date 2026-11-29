@@ -11,9 +11,9 @@
 //! - places where something new is being named (`WITH |`, `CREATE TABLE |`),
 //!   where the best menu is none at all.
 
-mod statements;
+mod other_statements;
 
-pub(super) use statements::PRAGMAS;
+pub(super) use other_statements::PRAGMAS;
 
 use crate::tokens::Tokens;
 use crate::{Dialect, TokenKind, is_keyword};
@@ -61,7 +61,8 @@ pub(super) enum Clause {
     Other,
 }
 
-const STATEMENTS: &[&str] = &[
+/// What a CTE's body, `WITH name AS (|`, starts with.
+const CTE_BODY_STATEMENTS: &[&str] = &[
     "SELECT",
     "INSERT INTO",
     "UPDATE",
@@ -374,7 +375,7 @@ impl<'a> Before<'a> {
             return Some(Next::Only(&["WHERE"]));
         }
         if opener_is("AS") && self.in_with_clause() {
-            return Some(Next::Only(STATEMENTS));
+            return Some(Next::Only(CTE_BODY_STATEMENTS));
         }
         if opener_is("VALUES") || self.continues_values(open) {
             return Some(Next::Values);
