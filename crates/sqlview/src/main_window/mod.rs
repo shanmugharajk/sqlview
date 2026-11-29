@@ -79,8 +79,11 @@ pub struct MainWindow {
     next_id: u64,
     /// The save waiting for typing to stop. Replacing it cancels it.
     pending_save: Option<Task<()>>,
-    /// How many saves were started, to number the next one.
-    saves_started: u64,
+    /// How many tab saves were started, to number the next one: the store
+    /// drops a save numbered lower than one it has written.
+    tab_saves_started: u64,
+    /// Likewise for saves of the list of connections.
+    connection_saves_started: u64,
     /// Tabs closed this session, the latest last, for ⌘⇧T to bring back.
     closed: Vec<ClosedTab>,
     /// The workspace folder, whose `.sql` files the sidebar lists.
@@ -176,7 +179,8 @@ impl MainWindow {
             store,
             next_id,
             pending_save: None,
-            saves_started: 0,
+            tab_saves_started: 0,
+            connection_saves_started: 0,
             closed: Vec::new(),
             workspace: None,
             workspace_scans: 0,

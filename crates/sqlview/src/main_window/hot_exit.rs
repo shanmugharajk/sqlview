@@ -134,9 +134,10 @@ impl MainWindow {
             let saved = store.save_tabs(&snapshot);
             self.note_saved((saved, snapshot));
             // A connection removed a moment ago stays removed.
-            self.saves_started += 1;
+            self.connection_saves_started += 1;
             let connections = self.saved_connections(cx);
-            if let Err(error) = store.save_connections(self.saves_started, &connections) {
+            if let Err(error) = store.save_connections(self.connection_saves_started, &connections)
+            {
                 eprintln!("sqlview couldn't save its connections: {error}");
             }
         }
@@ -145,7 +146,7 @@ impl MainWindow {
     /// What a save writes now: the list of tabs, and each text that differs
     /// from what was last written.
     pub(super) fn take_snapshot(&mut self, cx: &App) -> TabsSnapshot {
-        self.saves_started += 1;
+        self.tab_saves_started += 1;
         let mut texts = Vec::new();
         let tabs = self
             .tabs
@@ -169,7 +170,7 @@ impl MainWindow {
             })
             .collect();
         TabsSnapshot {
-            number: self.saves_started,
+            number: self.tab_saves_started,
             manifest: Manifest {
                 tabs,
                 active: self.active,

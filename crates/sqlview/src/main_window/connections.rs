@@ -70,8 +70,8 @@ impl MainWindow {
         let Some(store) = self.store.clone() else {
             return;
         };
-        self.saves_started += 1;
-        let number = self.saves_started;
+        self.connection_saves_started += 1;
+        let number = self.connection_saves_started;
         let saved = self.saved_connections(cx);
         cx.background_spawn(async move {
             if let Err(error) = store.save_connections(number, &saved) {
