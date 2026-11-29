@@ -29,8 +29,54 @@ const NOT_FROM_AN_EXTENSION: &str = "
         WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
     )";
 
+/// Relations by namespace name, then relation name, each kept in name order.
+type RelationsByNamespace = BTreeMap<String, BTreeMap<String, Relation>>;
+
+/// Loads the whole schema in one round trip: runs every catalog query as one
+/// batch, then builds the schema from each query's rows.
 pub async fn load(client: &Client) -> Result<Schema, DriverError> {
-    let relations_query = format!(
+    let [
+        relation_rows,
+        key_rows,
+        foreign_key_rows,
+        check_rows,
+        function_rows,
+        object_rows,
+    ] = run_catalog_queries(client).await?;
+
+    let mut relations = read_relations(&relation_rows);
+    apply_primary_keys(&mut relations, &key_rows);
+    apply_foreign_keys(&mut relations, &foreign_key_rows);
+    apply_checks(&mut relations, &check_rows);
+    let functions = read_by_namespace(&function_rows, read_function);
+    let objects = read_by_namespace(&object_rows, read_object);
+    Ok(assemble(relations, functions, objects))
+}
+
+/// Sends the six catalog queries as one batch, and returns each one's rows.
+async fn run_catalog_queries(client: &Client) -> Result<[Vec<SimpleQueryRow>; 6], DriverError> {
+    let batch = [
+        relations_query(),
+        primary_keys_query(),
+        foreign_keys_query(),
+        checks_query(),
+        functions_query(),
+        objects_query(),
+    ]
+    .join(";\n");
+    let messages = client
+        .simple_query(&batch)
+        .await
+        .map_err(|error| DriverError::new(format!("Couldn't read the schema: {error}")))?;
+    let mut results = rows_per_statement(messages);
+    results.truncate(6);
+    <[_; 6]>::try_from(results)
+        .map_err(|_| DriverError::new("The server answered the schema queries unexpectedly."))
+}
+
+/// Every relation with its columns (and an enum column's values), one row per column.
+fn relations_query() -> String {
+    format!(
         "SELECT n.nspname, c.relname, c.relkind::text,
                 CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END,
                 a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
@@ -41,8 +87,12 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
          LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
          WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND {VISIBLE_NAMESPACE} AND {NOT_FROM_AN_EXTENSION}
          ORDER BY n.nspname, c.relname, a.attnum"
-    );
-    let keys_query = format!(
+    )
+}
+
+/// Each primary key's columns, in key order.
+fn primary_keys_query() -> String {
+    format!(
         "SELECT n.nspname, c.relname, a.attname
          FROM pg_constraint k
          JOIN pg_class c ON c.oid = k.conrelid
@@ -51,8 +101,12 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = key.attnum
          WHERE k.contype = 'p' AND {VISIBLE_NAMESPACE}
          ORDER BY n.nspname, c.relname, key.position"
-    );
-    let foreign_keys_query = format!(
+    )
+}
+
+/// Each foreign key's column pairs, one row per pair, grouped by constraint.
+fn foreign_keys_query() -> String {
+    format!(
         "SELECT k.oid::bigint, n.nspname, c.relname, a.attname, rn.nspname, rc.relname, ra.attname
          FROM pg_constraint k
          JOIN pg_class c ON c.oid = k.conrelid
@@ -64,18 +118,24 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
          JOIN pg_attribute ra ON ra.attrelid = rc.oid AND ra.attnum = key.ref_attnum
          WHERE k.contype = 'f' AND {VISIBLE_NAMESPACE}
          ORDER BY k.oid, key.position"
-    );
+    )
+}
 
-    let checks_query = format!(
+/// Every check constraint's definition.
+fn checks_query() -> String {
+    format!(
         "SELECT n.nspname, c.relname, pg_get_constraintdef(k.oid)
          FROM pg_constraint k
          JOIN pg_class c ON c.oid = k.conrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE k.contype = 'c' AND {VISIBLE_NAMESPACE}"
-    );
-    // Functions you'd call in a query: not procedures, not trigger functions,
-    // not those an extension brought.
-    let functions_query = format!(
+    )
+}
+
+/// Functions you'd call in a query: not procedures, not trigger functions,
+/// not those an extension brought.
+fn functions_query() -> String {
+    format!(
         "SELECT n.nspname, p.proname,
                 pg_get_function_identity_arguments(p.oid), pg_get_function_result(p.oid),
                 CASE WHEN p.prokind <> 'a' THEN pg_get_functiondef(p.oid) END
@@ -88,13 +148,16 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
                WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
            )
          ORDER BY n.nspname, p.proname"
-    );
+    )
+}
 
-    // Indexes and triggers by the table they belong to, then sequences.
-    // Left out, as SQLite leaves out its own: indexes a constraint made
-    // (primary keys, UNIQUE), the copies a partition gets of its parent's
-    // indexes and triggers, and the sequences behind identity columns.
-    let objects_query = format!(
+/// Indexes and triggers by the table they belong to, then sequences.
+///
+/// Left out, as SQLite leaves out its own: indexes a constraint made (primary
+/// keys, UNIQUE), the copies a partition gets of its parent's indexes and
+/// triggers, and the sequences behind identity columns.
+fn objects_query() -> String {
+    format!(
         "SELECT n.nspname, 'index', ic.relname, c.relname, pg_get_indexdef(i.indexrelid)
          FROM pg_index i
          JOIN pg_class ic ON ic.oid = i.indexrelid
@@ -119,46 +182,13 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
                WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i'
            )
          ORDER BY 1, 2, 3"
-    );
-
-    let batch = [
-        relations_query,
-        keys_query,
-        foreign_keys_query,
-        checks_query,
-        functions_query,
-        objects_query,
-    ]
-    .join(";\n");
-    let messages = client
-        .simple_query(&batch)
-        .await
-        .map_err(|error| DriverError::new(format!("Couldn't read the schema: {error}")))?;
-    let mut results = rows_per_statement(messages).into_iter();
-    let (
-        Some(relation_rows),
-        Some(key_rows),
-        Some(foreign_key_rows),
-        Some(check_rows),
-        Some(function_rows),
-        Some(object_rows),
-    ) = (
-        results.next(),
-        results.next(),
-        results.next(),
-        results.next(),
-        results.next(),
-        results.next(),
     )
-    else {
-        return Err(DriverError::new(
-            "The server answered the schema queries unexpectedly.",
-        ));
-    };
+}
 
-    // Namespace name → relation name → relation, kept in name order.
-    let mut namespaces: BTreeMap<String, BTreeMap<String, Relation>> = BTreeMap::new();
-    for row in &relation_rows {
+/// The relations and their columns, from [`relations_query`]'s rows.
+fn read_relations(rows: &[SimpleQueryRow]) -> RelationsByNamespace {
+    let mut namespaces = RelationsByNamespace::new();
+    for row in rows {
         let namespace = text(row, 0);
         let name = text(row, 1);
         let kind = text(row, 2);
@@ -190,17 +220,24 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
             });
         }
     }
+    namespaces
+}
 
-    for row in &key_rows {
-        if let Some(relation) = relation_mut(&mut namespaces, row.get(0), row.get(1)) {
+fn apply_primary_keys(relations: &mut RelationsByNamespace, rows: &[SimpleQueryRow]) {
+    for row in rows {
+        if let Some(relation) = relation_mut(relations, row.get(0), row.get(1)) {
             relation.primary_key.push(text(row, 2));
         }
     }
+}
 
+/// Adds each foreign key to its table. A key's column pairs arrive on
+/// consecutive rows, so a new constraint id starts a new key.
+fn apply_foreign_keys(relations: &mut RelationsByNamespace, rows: &[SimpleQueryRow]) {
     let mut last_constraint = None;
-    for row in &foreign_key_rows {
+    for row in rows {
         let constraint = row.get(0);
-        let Some(relation) = relation_mut(&mut namespaces, row.get(1), row.get(2)) else {
+        let Some(relation) = relation_mut(relations, row.get(1), row.get(2)) else {
             continue;
         };
         if last_constraint != Some(constraint) {
@@ -216,43 +253,67 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
         key.columns.push(text(row, 3));
         key.referenced_columns.push(text(row, 6));
     }
+}
 
-    for row in &check_rows {
-        if let Some(relation) = relation_mut(&mut namespaces, row.get(0), row.get(1)) {
+/// Fills in the values a `CHECK (column IN (…))` allows.
+fn apply_checks(relations: &mut RelationsByNamespace, rows: &[SimpleQueryRow]) {
+    for row in rows {
+        if let Some(relation) = relation_mut(relations, row.get(0), row.get(1)) {
             fill_allowed_values(&mut relation.columns, &text(row, 2), Dialect::Postgres);
         }
     }
+}
 
-    let mut functions: BTreeMap<String, Vec<Function>> = BTreeMap::new();
-    for row in &function_rows {
-        functions.entry(text(row, 0)).or_default().push(Function {
-            name: text(row, 1),
-            arguments: text(row, 2),
-            result: text(row, 3),
-            definition: row.get(4).map(str::to_string),
-        });
+/// Rows whose first column is the namespace, each read by `read`, by namespace.
+fn read_by_namespace<T>(
+    rows: &[SimpleQueryRow],
+    read: impl Fn(&SimpleQueryRow) -> T,
+) -> BTreeMap<String, Vec<T>> {
+    let mut by_namespace: BTreeMap<String, Vec<T>> = BTreeMap::new();
+    for row in rows {
+        by_namespace
+            .entry(text(row, 0))
+            .or_default()
+            .push(read(row));
     }
-    let mut objects: BTreeMap<String, Vec<SchemaObject>> = BTreeMap::new();
-    for row in &object_rows {
-        let kind = match row.get(1) {
-            Some("index") => ObjectKind::Index,
-            Some("trigger") => ObjectKind::Trigger,
-            _ => ObjectKind::Sequence,
-        };
-        objects.entry(text(row, 0)).or_default().push(SchemaObject {
-            name: text(row, 2),
-            kind,
-            table: row.get(3).map(str::to_string),
-            definition: row.get(4).map(str::to_string),
-        });
+    by_namespace
+}
+
+fn read_function(row: &SimpleQueryRow) -> Function {
+    Function {
+        name: text(row, 1),
+        arguments: text(row, 2),
+        result: text(row, 3),
+        definition: row.get(4).map(str::to_string),
     }
+}
+
+fn read_object(row: &SimpleQueryRow) -> SchemaObject {
+    let kind = match row.get(1) {
+        Some("index") => ObjectKind::Index,
+        Some("trigger") => ObjectKind::Trigger,
+        _ => ObjectKind::Sequence,
+    };
+    SchemaObject {
+        name: text(row, 2),
+        kind,
+        table: row.get(3).map(str::to_string),
+        definition: row.get(4).map(str::to_string),
+    }
+}
+
+/// Puts the relations, functions and other objects together, one namespace each.
+fn assemble(
+    mut relations: RelationsByNamespace,
+    mut functions: BTreeMap<String, Vec<Function>>,
+    mut objects: BTreeMap<String, Vec<SchemaObject>>,
+) -> Schema {
     // A schema can hold only functions, or only sequences and the like.
     for namespace in functions.keys().chain(objects.keys()) {
-        namespaces.entry(namespace.clone()).or_default();
+        relations.entry(namespace.clone()).or_default();
     }
-
-    Ok(Schema {
-        namespaces: namespaces
+    Schema {
+        namespaces: relations
             .into_iter()
             .map(|(name, relations)| Namespace {
                 functions: functions.remove(&name).unwrap_or_default(),
@@ -261,11 +322,11 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
                 relations: relations.into_values().collect(),
             })
             .collect(),
-    })
+    }
 }
 
 fn relation_mut<'a>(
-    namespaces: &'a mut BTreeMap<String, BTreeMap<String, Relation>>,
+    namespaces: &'a mut RelationsByNamespace,
     namespace: Option<&str>,
     name: Option<&str>,
 ) -> Option<&'a mut Relation> {
