@@ -12,8 +12,8 @@ use super::matching::rank;
 use super::{
     ColumnOf, Completer, Completions, Names, Statement, Suggestion, SuggestionKind, extra_relations,
 };
+use crate::quoting::is_closed;
 use crate::schema::Schema;
-use crate::scope::is_closed;
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind, tokenize};
 
@@ -286,7 +286,7 @@ fn listed_strings(tokens: Tokens, open: usize, at: usize) -> Vec<String> {
         .filter(|&index| {
             tokens.kind(index) == Some(TokenKind::String) && tokens[index].range.start != at
         })
-        .filter_map(|index| crate::scope::string_value(tokens.text_of(index)))
+        .filter_map(|index| crate::quoting::string_value(tokens.text_of(index)))
         .collect()
 }
 

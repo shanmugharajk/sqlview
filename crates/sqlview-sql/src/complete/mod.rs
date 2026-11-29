@@ -121,7 +121,7 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     if let Some(completions) = values::inside_string(text, &lexed, cursor, schema, dialect) {
         return completions;
     }
-    if crate::scope::inside_text_or_comment(text, &lexed, cursor) {
+    if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {
         return Completions {
             replace: cursor..cursor,
             suggestions: Vec::new(),
@@ -147,7 +147,7 @@ fn open_quote_ends(text: &str, lexed: &[Token], cursor: usize) -> Option<usize> 
             && token.range.start < cursor
             && cursor <= token.range.end
     })?;
-    if crate::scope::is_closed(&text[token.range.clone()]) {
+    if crate::quoting::is_closed(&text[token.range.clone()]) {
         return None;
     }
     let name_end = cursor

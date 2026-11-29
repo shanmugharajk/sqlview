@@ -50,7 +50,7 @@ pub fn allowed_values(sql: &str, columns: &[&str], dialect: Dialect) -> Vec<(Str
                     }
                 }
                 Some(TokenKind::String) => {
-                    if let Some(value) = crate::scope::string_value(text)
+                    if let Some(value) = crate::quoting::string_value(text)
                         && !values.contains(&value)
                     {
                         values.push(value);

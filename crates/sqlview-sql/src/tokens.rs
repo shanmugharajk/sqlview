@@ -145,7 +145,7 @@ impl<'t> Tokens<'t> {
     pub(crate) fn name(&self, index: usize) -> Option<String> {
         match self.kind(index)? {
             TokenKind::Word => Some(self.text_of(index).to_string()),
-            TokenKind::QuotedIdentifier => Some(crate::scope::unquote(self.text_of(index))),
+            TokenKind::QuotedIdentifier => Some(crate::quoting::unquote(self.text_of(index))),
             _ => None,
         }
     }
