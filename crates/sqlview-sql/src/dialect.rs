@@ -1,3 +1,7 @@
+//! The dialects sqlview speaks, and the small facts that differ between
+//! them: how names are quoted and qualified, which namespace is the default,
+//! and which quotes the lexer accepts.
+
 /// The SQL dialects sqlview understands.
 ///
 /// Drivers report their dialect; the language tools use it to lex, split and

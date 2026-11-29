@@ -5,6 +5,38 @@
 //! - in a select list, every visible column, qualified where a name is ambiguous;
 //! - after `JOIN`, whole `table alias ON …` clauses built from foreign keys;
 //! - after `ON`, the foreign-key conditions between the newest table and the others.
+//!
+//! # How a keystroke flows
+//!
+//! [`complete`] finds the statement around the cursor and its scope, builds a
+//! `Completer` for it, asks it for its `candidates`, and orders those best
+//! first. `candidates` asks the grammar (`next/`) which words
+//! can come next; where the grammar has no opinion, `by_context` asks the
+//! scope what kind of thing goes here (a table, a column, …) and gathers it.
+//!
+//! # Where things live
+//!
+//! `Completer` is one type, with its methods grouped by what they suggest:
+//!
+//! - `statement.rs`: the statement around the cursor, lexed on its own.
+//! - `next/`: the grammar: which keywords can come next (`mod.rs` for
+//!   queries, `other_statements.rs` for DDL, `PRAGMA`, transactions and the like).
+//! - `tables.rs`: tables, views, CTEs and schemas.
+//! - `columns.rs`: columns, of everything in scope or of one alias (`members`).
+//! - `sources.rs`: what a name in `FROM` stands for and which columns it
+//!   provides; subqueries, CTEs and views seen as tables, with their keys.
+//! - `joins.rs`: join clauses, `ON` conditions, and the other end of a
+//!   foreign key while typing a column (`key_partners`).
+//! - `values.rs`: the values an enum or `CHECK` allows, and which column a
+//!   value is compared with.
+//! - `functions.rs`: functions and type names.
+//! - `keyword_suggestions.rs`: keywords, in the case being typed.
+//! - `identifiers.rs`: writing a name bare or quoted; schema and window names.
+//! - `catalog.rs`: tables beyond the schema: created by the script, or built in.
+//! - `trigger.rs`: `NEW` and `OLD` inside a trigger.
+//! - `matching.rs`: matching what's typed, and the final order of the menu.
+//! - `preferences.rs`: what the context prefers among equal matches, and
+//!   whether aggregates are allowed here.
 
 mod catalog;
 mod columns;
@@ -271,7 +303,7 @@ impl<'a> Completer<'a> {
 }
 
 /// `text` without spaces or double quotes, in lowercase, for comparing SQL
-/// loosely: how [`Completer::written`] holds the statement.
+/// loosely: how `Completer::written` holds the statement.
 fn plain(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_whitespace() && *c != '"')
