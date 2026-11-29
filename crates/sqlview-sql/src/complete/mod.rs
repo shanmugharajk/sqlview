@@ -12,6 +12,7 @@ mod joins;
 mod next;
 mod rank;
 mod ranking;
+mod sources;
 mod tables;
 #[cfg(test)]
 mod tests;
