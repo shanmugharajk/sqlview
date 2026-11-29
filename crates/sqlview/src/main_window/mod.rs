@@ -46,7 +46,7 @@ use crate::sidebar::{
 };
 use crate::tab_files::{self};
 use crate::welcome::Welcome;
-use crate::{theme, trace};
+use crate::{drivers, theme, trace};
 
 /// Where the macOS traffic lights sit, matching our title bar height.
 const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
@@ -364,8 +364,8 @@ impl MainWindow {
 
     /// Opens a Postgres URL, or else treats `target` as a SQLite file path.
     fn open_target(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if target.starts_with("postgres://") || target.starts_with("postgresql://") {
-            match sqlview_postgres::parse_url(target) {
+        if drivers::is_postgres_url(target) {
+            match drivers::parse_postgres_url(target) {
                 Ok((config, password)) => {
                     let password = Password {
                         typed: password,
