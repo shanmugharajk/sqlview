@@ -11,14 +11,35 @@ crates/
   sqlview-sqlite/     the SQLite driver (rusqlite, bundled SQLite)
   sqlview-postgres/   the Postgres driver (tokio-postgres, TLS through macOS Security.framework)
   sqlview-sql/        SQL language tools: lexer, statement splitting and classification, completion, formatting
-  sqlview-store/      (planned) what we remember between launches: tabs, workspaces, recents, history, schema cache
-xtask/                developer tasks: `cargo xtask icon`, `cargo xtask bundle`
+  sqlview-store/      what we remember between launches: connections, tabs, history, schema cache
+xtask/                developer tasks: `cargo xtask icon`, `bundle`, `run`, `bench-db`, `release`
 assets/brand/         the icon and palette
 scripts/              budget checks
 docs/                 this file, the roadmap, research, the decision log and experiments
 ```
 
-Dependencies point one way: `sqlview` → `sqlview-{sqlite,postgres}` → `sqlview-driver` → `sqlview-sql`. The UI holds a `Box<dyn Session>` and never names SQLite or Postgres; one small module (`drivers.rs`) picks the driver for a connection.
+Dependencies point one way: `sqlview` → `sqlview-{sqlite,postgres}` → `sqlview-driver` → `sqlview-sql`. The UI holds a `Box<dyn Session>` and never names SQLite or Postgres; one small module (`database/drivers.rs`) picks the driver for a connection and is the only app code that names one.
+
+## Finding your way
+
+Each crate is laid out so a reader can guess where a thing lives, and every module opens with a `//!` saying what it holds.
+
+**The app (`crates/sqlview/src`)** is grouped by role; `lib.rs` lists the groups:
+
+| Folder | Holds |
+|---|---|
+| `shell/` | Startup pieces: actions and key bindings, assets, menus, themes, timing traces |
+| `screens/` | What's on screen: the main window (split into tabs, connections, files, hot exit, render), the query tab (run, render, editing), the sidebar, the welcome and Postgres screens, the history panel |
+| `results/` | A run's rows, the grid, staged grid edits and their commit, export |
+| `editor/` | Completion and highlighting for the SQL editor |
+| `database/` | Saved connections, the session worker thread, driver choice, the Keychain, the on-disk history and schema cache |
+| `files/` | `.sql` files and workspace folders |
+
+A good first thread to follow is a run: `screens/query_tab/run.rs` (`run_query` → `start_run`) → `database/session_worker.rs` (`Worker`) → the driver's `execute.rs` → back through `apply` and `finish`.
+
+**The drivers** share one layout, so learning one teaches the other: `lib.rs` is the `Session` impl, delegating to `connect.rs`, `execute.rs` (the script loop and each statement), `types.rs` (type families and cells), `schema.rs` and `cancel.rs`. Postgres adds `transaction.rs`, `url.rs` and `pgpass.rs`. Row batching they share lives in `sqlview-driver/src/streaming.rs`.
+
+**Completion** (`sqlview-sql/src/complete/`) starts at `complete::complete`; the top of `complete/mod.rs` traces one keystroke and maps each file to its part.
 
 ## The driver abstraction
 
@@ -101,7 +122,7 @@ Row editing works on a **table data view** (opening a table shows its rows), whe
 - **Saved connections** (`connections.json`): every SQLite file opened and Postgres connection made, listed in the sidebar. A connection connects only when you click it, or when a tab on it runs a query ([connections and tabs](../discussions/connections-and-tabs.md)).
 - **Open tabs (hot exit).** A small manifest lists the open tabs, each with the connection it's attached to, and each tab's text lives in its own file, so saving one tab never rewrites the others. A tab is saved half a second after you stop typing, and on quit or when the window closes. Tabs come back as Untitled-N with their text and cursor, without connecting. Saves are numbered snapshots written one at a time, so a late save never undoes a newer one. Writes go to a temp file of their own, are flushed to disk, then renamed into place.
 - **Workspaces.** A workspace is a folder with your saved queries as plain `.sql` files (they work with git and any editor). Connections are saved once, globally, not per workspace.
-- **History, recents and the schema cache** live in a SQLite database opened on a background thread at launch. The schema cache is keyed by connection and invalidated after DDL, so a reopened tab completes instantly, before it has even connected.
+- **History and the schema cache** each live in a SQLite database of their own, opened on a background thread at launch. The schema cache is keyed by connection and invalidated after DDL, so a reopened tab completes instantly, before it has even connected.
 - **One instance at a time:** a lock file stops two copies of sqlview from writing the same files.
 
 Passwords live in the macOS Keychain. Keychain prompts are tied to the app's code signature, so they only stop repeating once releases are signed with a stable identity (see the roadmap).
