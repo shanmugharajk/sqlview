@@ -1,6 +1,7 @@
-//! Mapping SQLite's declared column types to the grid's type families.
+//! How SQLite's types map to the grid's type families, and its values to cells.
 
-use sqlview_driver::TypeKind;
+use rusqlite::types::ValueRef;
+use sqlview_driver::{RowBuilder, TypeKind};
 
 /// The type family for a declared column type, following SQLite's own
 /// affinity rules (<https://sqlite.org/datatype3.html#determination_of_column_affinity>)
@@ -27,6 +28,18 @@ pub fn type_kind(declared_type: &str) -> TypeKind {
         // REAL, FLOAT, DOUBLE, NUMERIC, DECIMAL and anything else have numeric affinity.
         TypeKind::Numeric
     }
+}
+
+/// Adds one value as a cell. SQLite types each value on its own, so a cell
+/// follows its value, not its column's declared type.
+pub fn push_cell(cells: &mut RowBuilder<'_>, value: ValueRef<'_>) {
+    match value {
+        ValueRef::Null => cells.null(),
+        ValueRef::Integer(value) => cells.int(value),
+        ValueRef::Real(value) => cells.float(value),
+        ValueRef::Text(bytes) => cells.text(&String::from_utf8_lossy(bytes)),
+        ValueRef::Blob(bytes) => cells.bytes(bytes),
+    };
 }
 
 #[cfg(test)]

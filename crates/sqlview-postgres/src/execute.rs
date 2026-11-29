@@ -1,4 +1,4 @@
-//! Running one statement and streaming what happens.
+//! Running a script, one statement at a time, and streaming what happens.
 //!
 //! Each statement is sent twice in the same network round trip: once to
 //! *prepare* it, which tells us its columns' exact types, and once through the
@@ -18,37 +18,62 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
 
 use futures_util::StreamExt;
 use futures_util::future::Either;
-use postgres_native_tls::MakeTlsConnector;
+use sqlview_driver::streaming::{BatchCollector, MAX_ROWS_PER_BATCH, finish_statement};
 use sqlview_driver::{
-    Column, Dialect, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementKind,
+    Column, Dialect, DriverError, ExecutionError, ExecutionEvent, Flow, StatementKind,
     StatementSummary, TypeKind,
 };
 use tokio_postgres::error::{ErrorPosition, SqlState};
-use tokio_postgres::{
-    CancelToken, Client, SimpleQueryMessage, SimpleQueryRow, SimpleQueryStream, Statement,
-};
+use tokio_postgres::{Client, SimpleQueryMessage, SimpleQueryRow, SimpleQueryStream, Statement};
 
+use crate::PostgresSession;
+use crate::cancel::Stopper;
+use crate::transaction::transaction_state_after;
 use crate::types::{CellKind, classify, push_cell};
 
-/// Rows go to the caller in batches of at most this many, or about this many bytes.
-const MAX_ROWS_PER_BATCH: usize = 1024;
-const MAX_BATCH_BYTES: usize = 1024 * 1024;
+impl PostgresSession {
+    /// Runs each statement of `sql` in turn, stopping at the first that fails.
+    pub(crate) fn run_script(
+        &mut self,
+        sql: &str,
+        on_event: &mut dyn FnMut(ExecutionEvent) -> Flow,
+    ) -> Result<(), ExecutionError> {
+        for statement in sqlview_sql::split_statements(sql, Dialect::Postgres) {
+            self.wait_for_cancels_to_land();
+            let text = &sql[statement.clone()];
+            let outcome = self.runtime.block_on(run_statement(
+                &self.client,
+                text,
+                statement.start,
+                on_event,
+                self.stopper(),
+            ));
+            self.report_notices(on_event);
+            if outcome.is_err() && self.client.is_closed() {
+                return Err(ExecutionError::Session(DriverError::new(
+                    "The connection to the server was lost.",
+                )));
+            }
+            outcome?;
+            self.in_transaction = transaction_state_after(text, self.in_transaction);
+        }
+        Ok(())
+    }
 
-/// How to stop the server sending rows when the caller has seen enough.
-pub struct Stopper<'a> {
-    pub token: CancelToken,
-    pub tls: &'a MakeTlsConnector,
-    /// Inside a transaction a cancel would abort it, so the rest of the rows
-    /// are read and dropped instead.
-    pub in_transaction: bool,
+    fn report_notices(&self, on_event: &mut dyn FnMut(ExecutionEvent) -> Flow) {
+        for notice in self.notices.try_iter() {
+            on_event(ExecutionEvent::Notice(notice));
+        }
+    }
 }
 
 /// Runs `statement`, which starts at byte `offset` of the submitted SQL.
-pub async fn run_statement(
+async fn run_statement(
     client: &Client,
     statement: &str,
     offset: usize,
@@ -60,71 +85,81 @@ pub async fn run_statement(
     let mut incoming = Incoming::start(client, statement, kind)
         .await
         .map_err(|error| execution_error(&error, statement, offset))?;
-    let mut result: Option<ResultInProgress> = None;
-    let mut stopped_early = false;
-    let mut rows_affected = None;
+    let read = read_messages(&mut incoming, kind, &range, on_event, &stopper).await;
+    incoming.finish_prepare().await;
+    let read = read.map_err(|error| execution_error(&error, statement, offset))?;
 
-    loop {
-        let message = match incoming.next().await {
-            None => break,
-            Some(Ok(message)) => message,
-            Some(Err(error)) if stopped_early && is_cancelled(&error) => break,
-            Some(Err(error)) => {
-                incoming.finish_prepare().await;
-                return Err(execution_error(&error, statement, offset));
-            }
+    if let Some(result) = read.result
+        && !read.stopped_early
+        && let Some(last) = result.batches.finish()
+    {
+        on_event(ExecutionEvent::Rows(last));
+    }
+    let summary = StatementSummary {
+        kind,
+        rows_affected: read.rows_affected,
+        stopped_early: read.stopped_early,
+    };
+    finish_statement(range, summary, on_event)
+}
+
+/// What reading a statement's messages found.
+#[derive(Default)]
+struct Read {
+    /// The result's rows not yet sent, if it returns rows.
+    result: Option<ResultInProgress>,
+    /// Whether the caller asked to stop before the last row.
+    stopped_early: bool,
+    rows_affected: Option<u64>,
+}
+
+/// Reads the statement's messages to the end, sending its columns and full
+/// batches of rows as they come. The last, partial batch is left in the result.
+async fn read_messages(
+    incoming: &mut Incoming<'_>,
+    kind: StatementKind,
+    range: &Range<usize>,
+    on_event: &mut dyn FnMut(ExecutionEvent) -> Flow,
+    stopper: &Stopper<'_>,
+) -> Result<Read, tokio_postgres::Error> {
+    let mut read = Read::default();
+    while let Some(message) = incoming.next().await {
+        let message = match message {
+            Ok(message) => message,
+            // The cancel that stopped the rows ends the statement.
+            Err(error) if read.stopped_early && is_cancelled(&error) => break,
+            Err(error) => return Err(error),
         };
         match message {
             SimpleQueryMessage::RowDescription(names) => {
                 let typed = incoming.types().await;
                 let (columns, cell_kinds) = describe_columns(&names, typed.as_ref());
-                result = Some(ResultInProgress::new(cell_kinds));
+                read.result = Some(ResultInProgress::new(cell_kinds));
                 on_event(ExecutionEvent::ResultStarted {
                     statement: range.clone(),
                     columns,
                 });
             }
-            SimpleQueryMessage::Row(row) if !stopped_early => {
-                let Some(result) = result.as_mut() else {
+            SimpleQueryMessage::Row(row) if !read.stopped_early => {
+                let Some(result) = read.result.as_mut() else {
                     continue;
                 };
                 result.push(&row);
-                if result.is_full() && on_event(ExecutionEvent::Rows(result.take())) == Flow::Stop {
-                    stopped_early = true;
-                    if !stopper.in_transaction {
-                        // Waiting for the cancel to be delivered keeps it from
-                        // landing on whatever runs next.
-                        let _ = stopper.token.cancel_query(stopper.tls.clone()).await;
-                    }
+                if result.batches.is_full()
+                    && on_event(ExecutionEvent::Rows(result.batches.take())) == Flow::Stop
+                {
+                    read.stopped_early = true;
+                    stopper.stop_sending_rows().await;
                 }
             }
             SimpleQueryMessage::Row(_) => {} // Rows still in flight after we stopped.
             SimpleQueryMessage::CommandComplete(count) => {
-                rows_affected = (kind == StatementKind::DataChange).then_some(count);
+                read.rows_affected = (kind == StatementKind::DataChange).then_some(count);
             }
             _ => {}
         }
     }
-    incoming.finish_prepare().await;
-
-    if let Some(mut result) = result
-        && !stopped_early
-        && !result.batch.is_empty()
-    {
-        on_event(ExecutionEvent::Rows(result.take()));
-    }
-    let flow = on_event(ExecutionEvent::StatementDone {
-        statement: range,
-        summary: StatementSummary {
-            kind,
-            rows_affected,
-            stopped_early,
-        },
-    });
-    match flow {
-        Flow::Continue => Ok(()),
-        Flow::Stop => Err(ExecutionError::Cancelled),
-    }
+    Ok(read)
 }
 
 type Prepare<'a> = Pin<Box<dyn Future<Output = Result<Statement, tokio_postgres::Error>> + 'a>>;
@@ -242,31 +277,23 @@ impl<'a> Incoming<'a> {
 /// A result's rows being collected into batches.
 struct ResultInProgress {
     cell_kinds: Vec<CellKind>,
-    batch: RowBatch,
+    batches: BatchCollector,
 }
 
 impl ResultInProgress {
     fn new(cell_kinds: Vec<CellKind>) -> Self {
-        let batch = RowBatch::with_capacity(cell_kinds.len(), MAX_ROWS_PER_BATCH);
-        Self { cell_kinds, batch }
-    }
-
-    fn push(&mut self, row: &SimpleQueryRow) {
-        let mut cells = self.batch.push_row();
-        for (index, kind) in self.cell_kinds.iter().enumerate() {
-            push_cell(&mut cells, *kind, row.get(index));
+        let batches = BatchCollector::new(cell_kinds.len());
+        Self {
+            cell_kinds,
+            batches,
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.batch.row_count() >= MAX_ROWS_PER_BATCH || self.batch.byte_size() >= MAX_BATCH_BYTES
-    }
-
-    fn take(&mut self) -> RowBatch {
-        let fresh = RowBatch::with_capacity(self.cell_kinds.len(), MAX_ROWS_PER_BATCH);
-        let mut full = std::mem::replace(&mut self.batch, fresh);
-        full.shrink_to_fit();
-        full
+    fn push(&mut self, row: &SimpleQueryRow) {
+        let mut cells = self.batches.push_row();
+        for (index, kind) in self.cell_kinds.iter().enumerate() {
+            push_cell(&mut cells, *kind, row.get(index));
+        }
     }
 }
 

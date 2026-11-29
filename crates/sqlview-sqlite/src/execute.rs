@@ -2,19 +2,14 @@
 
 use std::ops::Range;
 
-use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, Row, Statement};
-use sqlview_driver::{Column, ExecutionError, ExecutionEvent, Flow, RowBatch, StatementSummary};
+use sqlview_driver::streaming::{BatchCollector, finish_statement};
+use sqlview_driver::{Column, ExecutionError, ExecutionEvent, Flow, StatementSummary};
 use sqlview_sql::{Dialect, StatementKind, split_statements};
 
-use crate::types::type_kind;
+use crate::types::{push_cell, type_kind};
 
-/// Rows go to the caller in batches of at most this many…
-const MAX_ROWS_PER_BATCH: usize = 1024;
-/// …or about this many bytes, whichever comes first, so a few huge values
-/// don't pile up before the grid sees them.
-const MAX_BATCH_BYTES: usize = 1024 * 1024;
-
+/// Runs each statement of `sql` in turn, stopping at the first that fails.
 pub fn run_script(
     connection: &Connection,
     sql: &str,
@@ -53,18 +48,12 @@ fn run_statement(
     // SQLite's change counter isn't reset by other statements, so only read it after a data change.
     let kind = StatementKind::of(&sql[range.clone()], Dialect::Sqlite);
     let rows_affected = (kind == StatementKind::DataChange).then(|| connection.changes());
-    let flow = on_event(ExecutionEvent::StatementDone {
-        statement: range,
-        summary: StatementSummary {
-            kind,
-            rows_affected,
-            stopped_early,
-        },
-    });
-    match flow {
-        Flow::Continue => Ok(()),
-        Flow::Stop => Err(ExecutionError::Cancelled),
-    }
+    let summary = StatementSummary {
+        kind,
+        rows_affected,
+        stopped_early,
+    };
+    finish_statement(range, summary, on_event)
 }
 
 /// Steps through the statement, sending rows in batches. Returns whether the
@@ -75,38 +64,28 @@ fn stream_rows(
 ) -> rusqlite::Result<bool> {
     let column_count = statement.column_count();
     let mut rows = statement.raw_query();
-    let new_batch = || RowBatch::with_capacity(column_count, MAX_ROWS_PER_BATCH);
-    let mut batch = new_batch();
+    let mut batches = BatchCollector::new(column_count);
 
     while let Some(row) = rows.next()? {
-        append_row(&mut batch, row, column_count)?;
-        let batch_is_full =
-            batch.row_count() >= MAX_ROWS_PER_BATCH || batch.byte_size() >= MAX_BATCH_BYTES;
-        if batch_is_full {
-            let mut full_batch = std::mem::replace(&mut batch, new_batch());
-            full_batch.shrink_to_fit();
-            if on_event(ExecutionEvent::Rows(full_batch)) == Flow::Stop {
-                return Ok(true);
-            }
+        append_row(&mut batches, row, column_count)?;
+        if batches.is_full() && on_event(ExecutionEvent::Rows(batches.take())) == Flow::Stop {
+            return Ok(true);
         }
     }
-    if !batch.is_empty() {
-        batch.shrink_to_fit();
-        on_event(ExecutionEvent::Rows(batch));
+    if let Some(last) = batches.finish() {
+        on_event(ExecutionEvent::Rows(last));
     }
     Ok(false)
 }
 
-fn append_row(batch: &mut RowBatch, row: &Row<'_>, column_count: usize) -> rusqlite::Result<()> {
-    let mut cells = batch.push_row();
+fn append_row(
+    batches: &mut BatchCollector,
+    row: &Row<'_>,
+    column_count: usize,
+) -> rusqlite::Result<()> {
+    let mut cells = batches.push_row();
     for index in 0..column_count {
-        match row.get_ref(index)? {
-            ValueRef::Null => cells.null(),
-            ValueRef::Integer(value) => cells.int(value),
-            ValueRef::Real(value) => cells.float(value),
-            ValueRef::Text(bytes) => cells.text(&String::from_utf8_lossy(bytes)),
-            ValueRef::Blob(bytes) => cells.bytes(bytes),
-        };
+        push_cell(&mut cells, row.get_ref(index)?);
     }
     Ok(())
 }

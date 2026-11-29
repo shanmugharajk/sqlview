@@ -2,14 +2,18 @@
 
 use rusqlite::{Connection, params};
 use sqlview_driver::{
-    ColumnInfo, Dialect, ForeignKey, Namespace, ObjectKind, Relation, RelationKind, Schema,
-    SchemaObject,
+    ColumnInfo, Dialect, DriverError, ForeignKey, Namespace, ObjectKind, Relation, RelationKind,
+    Schema, SchemaObject,
 };
 use sqlview_sql::checks::fill_allowed_values;
 
 /// Loads every table, view, index and trigger in every attached database (`main`, `temp`, and
 /// any `ATTACH`ed ones). Empty databases, usually `temp`, are left out.
-pub fn load(connection: &Connection) -> rusqlite::Result<Schema> {
+pub fn load(connection: &Connection) -> Result<Schema, DriverError> {
+    read_catalog(connection).map_err(|error| DriverError::new(error.to_string()))
+}
+
+fn read_catalog(connection: &Connection) -> rusqlite::Result<Schema> {
     let mut namespaces = Vec::new();
     for database in database_names(connection)? {
         let relations = load_relations(connection, &database)?;
