@@ -197,6 +197,8 @@ impl Drop for SessionHandle {
     }
 }
 
+/// The worker thread: opens the session, then answers requests one at a time
+/// until the handle is dropped.
 fn run_worker(
     config: ConnectionConfig,
     password: Option<String>,
@@ -204,7 +206,7 @@ fn run_worker(
     connected: flume::Sender<Result<Dialect, DriverError>>,
     canceller: Arc<Canceller>,
 ) {
-    let mut session = match drivers::open_session(&config, password.as_deref()) {
+    let session = match drivers::open_session(&config, password.as_deref()) {
         Ok(session) => session,
         Err(error) => {
             let _ = connected.send(Err(error.clone()));
@@ -214,23 +216,43 @@ fn run_worker(
     };
     canceller.set_session(session.cancel_handle());
     let _ = connected.send(Ok(session.dialect()));
-    // A drop noticed while a transaction was open, not yet reported to the user.
-    let mut lost_transaction = false;
-
+    let mut worker = Worker {
+        session,
+        config,
+        password,
+        canceller,
+        lost_transaction: false,
+    };
     for request in incoming.iter() {
+        worker.answer(request);
+    }
+}
+
+/// What the worker thread holds: the session, and what it takes to open a
+/// fresh one when the connection drops.
+struct Worker {
+    session: Box<dyn Session>,
+    config: ConnectionConfig,
+    password: Option<String>,
+    canceller: Arc<Canceller>,
+    /// A drop noticed while a transaction was open, not yet reported to the user.
+    lost_transaction: bool,
+}
+
+impl Worker {
+    /// Answers one request, reconnecting first if the connection dropped
+    /// since the last one.
+    fn answer(&mut self, request: Request) {
         // Mark the request running first, so a cancel during a reconnect still counts.
         if let Request::Execute { id, .. } = &request {
-            canceller.set_running(Some(*id));
+            self.canceller.set_running(Some(*id));
         }
-        if !session.is_connected() {
-            match reconnect(&config, password.as_deref(), &canceller) {
-                Ok(fresh) => session = fresh,
-                Err(error) => {
-                    canceller.set_running(None);
-                    answer_with_error(request, error);
-                    continue;
-                }
-            }
+        if !self.session.is_connected()
+            && let Err(error) = self.reconnect()
+        {
+            self.canceller.set_running(None);
+            answer_with_error(request, error);
+            return;
         }
         match request {
             Request::Execute {
@@ -238,63 +260,89 @@ fn run_worker(
                 result_byte_cap,
                 updates,
                 ..
-            } => {
-                let mut outcome = if std::mem::take(&mut lost_transaction) {
-                    // Never carry on as if the lost transaction were still open.
-                    Err(ExecutionError::Session(connection_lost(true)))
-                } else if canceller.is_cancelled() {
-                    Err(ExecutionError::Cancelled)
-                } else {
-                    execute(
-                        session.as_mut(),
-                        &sql,
-                        result_byte_cap,
-                        &updates,
-                        &canceller,
-                    )
-                };
-                if !session.is_connected() {
-                    // This run found the connection gone. Say what was lost, and
-                    // reconnect now so the next run works. Never retry the SQL:
-                    // it may already have reached the server.
-                    outcome = Err(ExecutionError::Session(connection_lost(
-                        session.in_transaction(),
-                    )));
-                    if let Ok(fresh) = reconnect(&config, password.as_deref(), &canceller) {
-                        session = fresh;
-                    }
-                }
-                canceller.set_running(None);
-                let _ = updates.send(ExecutionUpdate::Transaction(session.in_transaction()));
-                let _ = updates.send(ExecutionUpdate::Finished(outcome));
-            }
+            } => self.execute(&sql, result_byte_cap, &updates),
             Request::LoadSchema { reply } => {
-                let mut schema = session.load_schema();
-                if !session.is_connected() {
-                    lost_transaction = session.in_transaction();
-                    schema = reconnect(&config, password.as_deref(), &canceller).and_then(
-                        |mut fresh| {
-                            let reloaded = fresh.load_schema();
-                            session = fresh;
-                            reloaded
-                        },
-                    );
-                }
-                let _ = reply.send(schema);
+                let _ = reply.send(self.load_schema());
             }
             Request::Commit { statements, reply } => {
-                let outcome = if std::mem::take(&mut lost_transaction) {
-                    Err(connection_lost(true).message)
-                } else {
-                    crate::commit::commit(session.as_mut(), &statements)
-                };
-                let in_transaction = session.in_transaction();
-                let _ = reply.send(Commit {
-                    outcome,
-                    in_transaction,
-                });
+                let _ = reply.send(self.commit(&statements));
             }
         }
+    }
+
+    /// Runs `sql`, sending its updates, and last whether a transaction is
+    /// open and how the run ended.
+    fn execute(
+        &mut self,
+        sql: &str,
+        result_byte_cap: usize,
+        updates: &flume::Sender<ExecutionUpdate>,
+    ) {
+        let mut outcome = if std::mem::take(&mut self.lost_transaction) {
+            // Never carry on as if the lost transaction were still open.
+            Err(ExecutionError::Session(connection_lost(true)))
+        } else if self.canceller.is_cancelled() {
+            Err(ExecutionError::Cancelled)
+        } else {
+            run_and_forward(
+                self.session.as_mut(),
+                sql,
+                result_byte_cap,
+                updates,
+                &self.canceller,
+            )
+        };
+        if !self.session.is_connected() {
+            // This run found the connection gone. Say what was lost, and
+            // reconnect now so the next run works. Never retry the SQL:
+            // it may already have reached the server.
+            outcome = Err(ExecutionError::Session(connection_lost(
+                self.session.in_transaction(),
+            )));
+            let _ = self.reconnect();
+        }
+        self.canceller.set_running(None);
+        let _ = updates.send(ExecutionUpdate::Transaction(self.session.in_transaction()));
+        let _ = updates.send(ExecutionUpdate::Finished(outcome));
+    }
+
+    /// Loads the schema. A drop found on the way is remembered, so the next
+    /// run reports a lost transaction, and the schema loads again on a fresh
+    /// session.
+    fn load_schema(&mut self) -> Result<Schema, DriverError> {
+        let schema = self.session.load_schema();
+        if self.session.is_connected() {
+            return schema;
+        }
+        self.lost_transaction = self.session.in_transaction();
+        self.reconnect()?;
+        self.session.load_schema()
+    }
+
+    /// Commits a grid's edits ([`crate::commit`]).
+    fn commit(&mut self, statements: &[String]) -> Commit {
+        let outcome = if std::mem::take(&mut self.lost_transaction) {
+            Err(connection_lost(true).message)
+        } else {
+            crate::commit::commit(self.session.as_mut(), statements)
+        };
+        Commit {
+            outcome,
+            in_transaction: self.session.in_transaction(),
+        }
+    }
+
+    /// Opens a fresh session after the old one's connection dropped.
+    fn reconnect(&mut self) -> Result<(), DriverError> {
+        let session =
+            drivers::open_session(&self.config, self.password.as_deref()).map_err(|error| {
+                DriverError::new(format!(
+                    "The connection was lost, and reconnecting failed: {error}"
+                ))
+            })?;
+        self.canceller.set_session(session.cancel_handle());
+        self.session = session;
+        Ok(())
     }
 }
 
@@ -305,21 +353,6 @@ fn connection_lost(was_in_transaction: bool) -> DriverError {
     } else {
         "The connection was lost. Run again to continue on a new connection."
     })
-}
-
-/// Opens a fresh session after the old one's connection dropped.
-fn reconnect(
-    config: &ConnectionConfig,
-    password: Option<&str>,
-    canceller: &Canceller,
-) -> Result<Box<dyn Session>, DriverError> {
-    let session = drivers::open_session(config, password).map_err(|error| {
-        DriverError::new(format!(
-            "The connection was lost, and reconnecting failed: {error}"
-        ))
-    })?;
-    canceller.set_session(session.cancel_handle());
-    Ok(session)
 }
 
 fn answer_with_error(request: Request, error: DriverError) {
@@ -342,7 +375,7 @@ fn answer_with_error(request: Request, error: DriverError) {
 
 /// Runs the SQL, forwarding events, cutting off rows past the byte cap, and
 /// stopping at the next statement if the request was cancelled.
-fn execute(
+fn run_and_forward(
     session: &mut dyn Session,
     sql: &str,
     result_byte_cap: usize,
