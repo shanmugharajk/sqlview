@@ -12,6 +12,27 @@
 //! - the parts of `CASE`, window specs and `INSERT … ON CONFLICT`;
 //! - places where something new is being named (`WITH |`, `CREATE TABLE |`),
 //!   where the best menu is none at all.
+//!
+//! # Finding what may follow a word
+//!
+//! [`expected`] asks these in turn, and the first with an opinion decides:
+//!
+//! 1. `statement_grammar`: a statement that isn't a query (`CREATE`,
+//!    `ALTER`, `PRAGMA`, `MERGE`, …), by its first word, in `ddl.rs` or
+//!    `other_statements.rs`.
+//! 2. `after_word`: a word that asks for a particular next one: a pair
+//!    (`GROUP` → `BY`, in `second_word`), a window's frame, `AS`, `SET`, `DO`.
+//! 3. `after_count`, `after_conflict_target`, `in_extract`: a row count, an
+//!    upsert's conflict target, a date field.
+//! 4. `naming`: where something new is named, so nothing is offered.
+//! 5. `in_parentheses`: right inside `(` or after a `,`, by what opened it.
+//! 6. `in_case`: the parts of `CASE … END`.
+//! 7. `after_operand`: after a finished operand or table, by the clause it
+//!    ends (`after_table` for `FROM`, `JOIN`, `UPDATE`, `INTO`); each picks
+//!    one of the `AFTER_*` lists below.
+//!
+//! Token positions here are indexes into the tokens before the cursor;
+//! `last` is the one just before the word being typed.
 
 mod ddl;
 mod other_statements;
@@ -145,18 +166,6 @@ const AFTER_LIKE_PATTERN: [&str; 7] = joined(["AND", "OR", "ESCAPE"], AFTER_WHER
 const AFTER_LIKE_PATTERN_CHANGING: [&str; 4] =
     joined(["AND", "OR", "ESCAPE"], AFTER_WHERE_CHANGING);
 
-/// What an operand finishes in a condition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Finishes {
-    /// Just itself: an operator can follow (`total |`).
-    Operand,
-    /// A whole predicate: `status = 'open'`, `paid_at IS NULL`, `id IN (1, 2)`.
-    Predicate,
-    /// The pattern of a `LIKE`.
-    LikePattern,
-    /// The lower bound of a `BETWEEN`, which its `AND` must follow.
-    LowerBound,
-}
 const AFTER_ORDER_ITEM: &[&str] = &[
     "ASC",
     "DESC",
@@ -189,6 +198,19 @@ const AFTER_ROW_LOCK: &[&str] = &["OF", "NOWAIT", "SKIP LOCKED"];
 const DATE_FIELDS: &[&str] = &[
     "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "EPOCH", "DOW", "DOY", "WEEK", "QUARTER",
 ];
+
+/// What an operand finishes in a condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finishes {
+    /// Just itself: an operator can follow (`total |`).
+    Operand,
+    /// A whole predicate: `status = 'open'`, `paid_at IS NULL`, `id IN (1, 2)`.
+    Predicate,
+    /// The pattern of a `LIKE`.
+    LikePattern,
+    /// The lower bound of a `BETWEEN`, which its `AND` must follow.
+    LowerBound,
+}
 
 /// The words of `first`, then those of `second`: one keyword list built from
 /// shared parts.
@@ -263,7 +285,7 @@ impl<'a> Before<'a> {
         let Some(last) = self.tokens.len().checked_sub(1) else {
             return None; // The statement's first word: the context offers statements.
         };
-        self.statement_words(last, typed)
+        self.statement_grammar(last, typed)
             .or_else(|| self.after_word(last, typed))
             .or_else(|| self.after_count(last))
             .or_else(|| self.after_conflict_target(last))
@@ -493,15 +515,8 @@ impl<'a> Before<'a> {
         }
         let opener = open.checked_sub(1);
         let opener_is = |keyword| opener.is_some_and(|index| self.tokens.is(index, keyword));
-        if opener_is("OVER") && last == open {
-            return Some(Next::Only(&["PARTITION BY", "ORDER BY"]));
-        }
-        // `WINDOW w AS (`
-        let names_window = opener_is("AS")
-            && open >= 3
-            && (self.tokens.is(open - 3, "WINDOW")
-                || self.tokens.kind(open - 3) == Some(TokenKind::Comma));
-        if names_window && last == open {
+
+        if last == open && (opener_is("OVER") || self.defines_window(open)) {
             return Some(Next::Only(&["PARTITION BY", "ORDER BY"]));
         }
         if opener_is("RAISE") {
@@ -531,8 +546,22 @@ impl<'a> Before<'a> {
                 listed: self.tokens.names_in(open + 1..last + 1),
             });
         }
-        // `AS g (|`, `WITH a (|`: naming columns.
-        let names_columns = opener.is_some_and(|index| {
+        self.lists_new_column_names(open).then_some(Next::Nothing)
+    }
+
+    /// Whether the `(` at `open` holds a named window's definition: `WINDOW w AS (`,
+    /// or a later one of the same list.
+    fn defines_window(&self, open: usize) -> bool {
+        open >= 3
+            && self.tokens.is(open - 1, "AS")
+            && (self.tokens.is(open - 3, "WINDOW")
+                || self.tokens.kind(open - 3) == Some(TokenKind::Comma))
+    }
+
+    /// Whether the `(` at `open` follows a name just given, and so lists the
+    /// names of its columns: `AS g (|`, `WITH a (|`.
+    fn lists_new_column_names(&self, open: usize) -> bool {
+        open.checked_sub(1).is_some_and(|index| {
             self.tokens.kind(index) == Some(TokenKind::Word)
                 && !is_keyword(self.tokens.text_of(index), self.dialect)
                 && index > 0
@@ -540,8 +569,7 @@ impl<'a> Before<'a> {
                     || self.tokens.is(index - 1, "WITH")
                     || self.tokens.kind(index - 1) == Some(TokenKind::Comma)
                         && self.in_with_clause())
-        });
-        names_columns.then_some(Next::Nothing)
+        })
     }
 
     /// Inside `CASE … END`: `WHEN`, `THEN`, `ELSE` and `END` in their places.
@@ -569,6 +597,7 @@ impl<'a> Before<'a> {
         }
         let clause = self.clause()?;
         let keyword = self.tokens.word(clause)?.to_ascii_uppercase();
+
         if let Some(next) = self.after_table(clause, &keyword, last, typed) {
             return Some(next);
         }
@@ -594,6 +623,8 @@ impl<'a> Before<'a> {
         if !self.ends_operand(last) {
             return None;
         }
+
+        // A finished operand: what its clause allows next.
         if matches!(keyword.as_str(), "WHERE" | "ON" | "HAVING")
             && self.finishes(last) == Finishes::LowerBound
         {

@@ -118,9 +118,10 @@ fn pragma_values(pragma: &str) -> Option<&'static [&'static str]> {
 }
 
 impl Before<'_> {
-    /// The grammar of the statement's own kind, when it isn't a query.
+    /// The grammar of the statement's own kind, by its first word, when it
+    /// isn't a plain query; for `INSERT` and `UPDATE`, SQLite's `OR …`.
     /// `typed` is the word being typed.
-    pub(super) fn statement_words(&self, last: usize, typed: &str) -> Option<Next> {
+    pub(super) fn statement_grammar(&self, last: usize, typed: &str) -> Option<Next> {
         let first = self.tokens.word(0)?.to_ascii_uppercase();
         let postgres = self.is_postgres();
         match first.as_str() {
