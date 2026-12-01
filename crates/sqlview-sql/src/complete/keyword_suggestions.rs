@@ -168,6 +168,8 @@ const POSTGRES_ONLY_KEYWORDS: &[&str] = &[
     "FOR UPDATE",
     "DISTINCT FROM",
     "NOT DISTINCT FROM",
+    "ON CONSTRAINT",
+    "WITHIN GROUP",
 ];
 
 /// Keywords only SQLite has.

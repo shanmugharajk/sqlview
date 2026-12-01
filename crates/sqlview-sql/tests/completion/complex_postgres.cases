@@ -128,3 +128,135 @@ SELECT id, (SELECT count(*) FROM sales.order_lines l WHERE l.order_id = o.|) FRO
 first: id
 BEGIN;\nUPDATE sales.orders SET |\nCOMMIT;
 first: status
+
+== What can follow a finished predicate
+# `ESCAPE` belongs to a LIKE's pattern, nowhere else.
+SELECT * FROM sales.orders o WHERE o.status = 'paid' |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM sales.orders o WHERE o.status LIKE 'p%' |
+exactly: AND, OR, ESCAPE, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM sales.orders o WHERE o.status ILIKE 'p%' ESC|
+exactly: ESCAPE
+SELECT * FROM sales.orders o WHERE o.status LIKE 'p%' ESCAPE '!' |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM events e WHERE e.payload #>> '{a,b}' = 'x' |
+not: ESCAPE
+UPDATE sales.orders SET total = 1 WHERE status LIKE 'p%' |
+exactly: AND, OR, ESCAPE, RETURNING
+UPDATE sales.orders SET total = 1 WHERE status = 'paid' |
+exactly: AND, OR, RETURNING
+# A BETWEEN needs its AND, and is whole after the upper bound.
+SELECT * FROM sales.orders o WHERE o.created_at BETWEEN '2020-01-01' |
+exactly: AND
+SELECT * FROM sales.orders o WHERE o.created_at BETWEEN '2020-01-01' AND '2021-01-01' |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM sales.orders o JOIN customers c ON c.id BETWEEN 1 |
+exactly: AND
+# So is an IN list or an EXISTS.
+SELECT * FROM sales.orders o WHERE o.status IN ('paid') |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM sales.orders o WHERE EXISTS (SELECT 1) |
+first: AND
+not: IS NULL
+# A bare operand can still take an operator.
+SELECT * FROM sales.orders o WHERE o.id |
+has: IS NULL
+has: BETWEEN
+not: ESCAPE
+SELECT * FROM sales.orders o WHERE o.created_at > now() - INTERVAL |
+none
+
+== Upsert conflict targets
+INSERT INTO sales.refunds (order_id, amount) VALUES (1, 2) ON CONFLICT (id) |
+exactly: DO NOTHING, DO UPDATE SET, WHERE
+INSERT INTO sales.refunds (order_id, amount) VALUES (1, 2) ON CONFLICT |
+exactly: DO NOTHING, DO UPDATE SET, ON CONSTRAINT
+INSERT INTO sales.refunds (order_id, amount) VALUES (1, 2) ON CONFLICT ON CONSTRAINT |
+none
+INSERT INTO sales.refunds (order_id, amount) VALUES (1, 2) ON CONFLICT ON CONSTRAINT refunds_pkey |
+exactly: DO NOTHING, DO UPDATE SET, WHERE
+INSERT INTO sales.refunds (order_id, amount) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET amount = EXCLUDED.amount WHERE refunds.|
+exactly: id, order_id, amount
+
+== Windows
+SELECT sum(total) OVER (PARTITION BY customer_id ORDER BY created_at DESC | FROM sales.orders
+exactly: NULLS FIRST, NULLS LAST, ROWS, RANGE, GROUPS
+SELECT sum(total) OVER (ORDER BY created_at ROWS | FROM sales.orders
+exactly: BETWEEN, UNBOUNDED PRECEDING, CURRENT ROW
+SELECT sum(total) OVER (ORDER BY created_at ROWS BETWEEN 1 | FROM sales.orders
+exactly: PRECEDING, FOLLOWING
+SELECT sum(total) OVER (ORDER BY created_at ROWS 2 | FROM sales.orders
+exactly: PRECEDING, FOLLOWING
+SELECT sum(total) OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING | FROM sales.orders
+exactly: AND
+SELECT sum(total) OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND | FROM sales.orders
+exactly: CURRENT ROW, UNBOUNDED FOLLOWING
+SELECT sum(total) OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 | FROM sales.orders
+exactly: PRECEDING, FOLLOWING
+# A frame without BETWEEN takes no AND.
+SELECT sum(total) OVER (ORDER BY created_at ROWS UNBOUNDED PRECEDING | FROM sales.orders
+exactly: EXCLUDE
+SELECT sum(total) OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW | FROM sales.orders
+exactly: EXCLUDE
+# Nothing of a call follows a window.
+SELECT sum(total) OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) | FROM sales.orders
+exactly: FROM, AS
+SELECT sum(total) OVER w, rank() OVER (w ORDER BY |) FROM sales.orders WINDOW w AS (PARTITION BY customer_id)
+first: id
+SELECT sum(total) OVER w FROM sales.orders o WHERE o.total > 1 WINDOW |
+none
+SELECT sum(total) OVER w FROM sales.orders o WHERE o.total > 1 WINDOW w |
+exactly: AS
+SELECT sum(total) OVER w FROM sales.orders WINDOW w AS (PARTITION BY customer_id), w2 AS (|
+exactly: PARTITION BY, ORDER BY
+SELECT count(*) FILTER (WHERE status = |) FROM sales.orders
+top: pending
+
+== Ordered-set aggregates, grouping sets, DISTINCT ON, row locks
+SELECT percentile_cont(0.5) WITHIN | FROM sales.orders
+exactly: GROUP
+SELECT percentile_cont(0.5) WITHIN GROUP (| FROM sales.orders
+exactly: ORDER BY
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY |) FROM sales.orders
+first: id
+SELECT percentile_cont(0.5) | FROM sales.orders
+has: WITHIN GROUP
+# The selected column still leads; the grouping constructs are there to type.
+SELECT status, count(*) FROM sales.orders GROUP BY |
+first: status
+has: GROUPING SETS
+has: ROLLUP
+has: CUBE
+SELECT status, count(*) FROM sales.orders GROUP BY ro|
+has: rollup
+SELECT status, customer_id, count(*) FROM sales.orders GROUP BY CUBE (status, |
+has: customer_id
+SELECT DISTINCT O| FROM sales.orders
+has: ON
+SELECT DISTINCT ON (| FROM sales.orders
+first: id
+# After the key, the select list starts: columns, not a join's keywords.
+SELECT DISTINCT ON (customer_id) | FROM sales.orders
+first: id
+not: AND
+not: JOIN
+SELECT DISTINCT ON (customer_id) id, | FROM sales.orders
+first: customer_id
+has: count()
+SELECT DISTINCT ON (customer_id) id | FROM sales.orders
+exactly: FROM, AS
+SELECT * FROM sales.orders FETCH |
+exactly: FIRST, NEXT
+SELECT * FROM sales.orders ORDER BY id FETCH FIRST 5 |
+exactly: ROWS ONLY
+SELECT * FROM sales.orders FOR UPDATE |
+exactly: OF, NOWAIT, SKIP LOCKED
+SELECT * FROM sales.orders o JOIN customers c ON true FOR UPDATE OF |
+exactly: o, c
+SELECT extract(| FROM sales.orders o
+first: YEAR
+has: EPOCH
+SELECT extract(year | FROM sales.orders o
+exactly: FROM
+SELECT extract(year FROM o.|) FROM sales.orders o
+first: created_at

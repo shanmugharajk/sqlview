@@ -28,6 +28,10 @@ pub(super) enum Next {
     Only(&'static [&'static str]),
     /// These keywords first, then what the context offers.
     First(&'static [&'static str]),
+    /// What the context offers, then these keywords.
+    Also(&'static [&'static str]),
+    /// A table of the query, by the name it goes by there: `FOR UPDATE OF |`.
+    Sources,
     /// Columns of the statement's target table not listed yet: `INSERT INTO t (|`, `SET |`.
     TargetColumns { listed: Vec<String> },
     /// A type name: `CAST(x AS |`, `x::|`.
@@ -88,7 +92,7 @@ const AFTER_FROM: &[&str] = &[
 const AFTER_JOINED_TABLE: &[&str] = &["ON", "USING"];
 const AFTER_BARE_JOINED_TABLE: &[&str] = &["ON", "USING", "AS", "WHERE", "JOIN", "LEFT JOIN"];
 /// What can follow an operand in a condition: the next condition, or an operator.
-const CONDITION_GOES_ON: [&str; 13] = [
+const CONDITION_GOES_ON: [&str; 12] = [
     "AND",
     "OR",
     "IS NULL",
@@ -101,15 +105,15 @@ const CONDITION_GOES_ON: [&str; 13] = [
     "REGEXP",
     "BETWEEN",
     "NOT",
-    "ESCAPE",
 ];
+/// The clauses that can follow a query's `WHERE`.
+const AFTER_WHERE: [&str; 4] = ["GROUP BY", "ORDER BY", "LIMIT", "UNION"];
+/// What can follow the `WHERE` of an `UPDATE` or `DELETE`.
+const AFTER_WHERE_CHANGING: [&str; 1] = ["RETURNING"];
 /// After an operand in a query's `WHERE`: the condition goes on, or the next clause.
-const AFTER_CONDITION: [&str; 17] = joined(
-    CONDITION_GOES_ON,
-    ["GROUP BY", "ORDER BY", "LIMIT", "UNION"],
-);
+const AFTER_CONDITION: [&str; 16] = joined(CONDITION_GOES_ON, AFTER_WHERE);
 /// After an operand in an `UPDATE`'s or `DELETE`'s `WHERE`.
-const AFTER_CONDITION_CHANGING: [&str; 14] = joined(CONDITION_GOES_ON, ["RETURNING"]);
+const AFTER_CONDITION_CHANGING: [&str; 13] = joined(CONDITION_GOES_ON, AFTER_WHERE_CHANGING);
 const AFTER_JOIN_CONDITION: &[&str] = &[
     "AND",
     "OR",
@@ -123,12 +127,27 @@ const AFTER_JOIN_CONDITION: &[&str] = &[
 ];
 const AFTER_HAVING: &[&str] = &["AND", "OR", "ORDER BY", "LIMIT"];
 const AFTER_SELECT_ITEM: &[&str] = &["FROM", "AS"];
-const AFTER_CALL: &[&str] = &["FROM", "AS", "OVER", "FILTER"];
+const AFTER_CALL: &[&str] = &["FROM", "AS", "OVER", "FILTER", "WITHIN GROUP"];
 /// After a whole predicate (`status = 'open' |`): no operators, the next condition or clause.
-const AFTER_PREDICATE: &[&str] = &[
-    "AND", "OR", "GROUP BY", "ORDER BY", "LIMIT", "UNION", "ESCAPE",
-];
-const AFTER_PREDICATE_CHANGING: &[&str] = &["AND", "OR", "RETURNING", "ESCAPE"];
+const AFTER_PREDICATE: [&str; 6] = joined(["AND", "OR"], AFTER_WHERE);
+const AFTER_PREDICATE_CHANGING: [&str; 3] = joined(["AND", "OR"], AFTER_WHERE_CHANGING);
+/// After a `LIKE`'s pattern, which can name its escape character.
+const AFTER_LIKE_PATTERN: [&str; 7] = joined(["AND", "OR", "ESCAPE"], AFTER_WHERE);
+const AFTER_LIKE_PATTERN_CHANGING: [&str; 4] =
+    joined(["AND", "OR", "ESCAPE"], AFTER_WHERE_CHANGING);
+
+/// What an operand finishes in a condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finishes {
+    /// Just itself: an operator can follow (`total |`).
+    Operand,
+    /// A whole predicate: `status = 'open'`, `paid_at IS NULL`, `id IN (1, 2)`.
+    Predicate,
+    /// The pattern of a `LIKE`.
+    LikePattern,
+    /// The lower bound of a `BETWEEN`, which its `AND` must follow.
+    LowerBound,
+}
 const AFTER_ORDER_ITEM: &[&str] = &[
     "ASC",
     "DESC",
@@ -149,9 +168,18 @@ const AFTER_INSERT_TABLE: &[&str] = &["VALUES", "SELECT", "DEFAULT VALUES"];
 const AFTER_VALUES: &[&str] = &["ON CONFLICT", "RETURNING"];
 const AFTER_UPSERT_SET_ITEM: &[&str] = &["WHERE", "RETURNING"];
 const AFTER_CONFLICT: &[&str] = &["DO NOTHING", "DO UPDATE SET", "ON CONSTRAINT"];
+const AFTER_CONFLICT_TARGET: &[&str] = &["DO NOTHING", "DO UPDATE SET", "WHERE"];
 const AFTER_PARTITION_ITEM: &[&str] = &["ORDER BY", "ROWS", "RANGE"];
 const AFTER_WINDOW_ORDER_ITEM: &[&str] = &["ROWS", "RANGE", "GROUPS", "ASC", "DESC"];
+const AFTER_WINDOW_DIRECTION: &[&str] = &["NULLS FIRST", "NULLS LAST", "ROWS", "RANGE", "GROUPS"];
 const FRAME_START: &[&str] = &["BETWEEN", "UNBOUNDED PRECEDING", "CURRENT ROW"];
+const FRAME_UNITS: &[&str] = &["ROWS", "RANGE", "GROUPS"];
+const ROW_LOCKS: &[&str] = &["UPDATE", "SHARE", "NO KEY UPDATE", "KEY SHARE"];
+const AFTER_ROW_LOCK: &[&str] = &["OF", "NOWAIT", "SKIP LOCKED"];
+/// The fields `extract(… FROM …)` reads.
+const DATE_FIELDS: &[&str] = &[
+    "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "EPOCH", "DOW", "DOY", "WEEK", "QUARTER",
+];
 
 /// The words of `first`, then those of `second`: one keyword list built from
 /// shared parts.
@@ -228,6 +256,9 @@ impl<'a> Before<'a> {
         };
         self.statement_words(last)
             .or_else(|| self.after_word(last, typed))
+            .or_else(|| self.after_count(last))
+            .or_else(|| self.after_conflict_target(last))
+            .or_else(|| self.in_extract(last))
             .or_else(|| self.naming(last))
             .or_else(|| self.in_parentheses(last))
             .or_else(|| self.in_case(last))
@@ -239,7 +270,33 @@ impl<'a> Before<'a> {
         let word = self.tokens.word(last)?.to_ascii_uppercase();
         self.second_word(&word, last)
             .or_else(|| self.in_window_frame(&word, last))
+            .or_else(|| self.after_window_name(last))
             .or_else(|| self.in_statement_part(&word, last, typed))
+    }
+
+    /// `WINDOW w |`: its definition follows.
+    fn after_window_name(&self, last: usize) -> Option<Next> {
+        self.tokens
+            .preceded_by(last, "WINDOW")
+            .then_some(Next::Only(&["AS"]))
+    }
+
+    /// `extract(|` names a date field, and `extract(year |` reads it `FROM` a value.
+    fn in_extract(&self, last: usize) -> Option<Next> {
+        if self.dialect != Dialect::Postgres {
+            return None;
+        }
+        let opens_extract = |open: usize| {
+            self.tokens.kind(open) == Some(TokenKind::OpenParen)
+                && self.tokens.preceded_by(open, "EXTRACT")
+        };
+        if opens_extract(last) {
+            Some(Next::Only(DATE_FIELDS))
+        } else if last > 0 && opens_extract(last - 1) {
+            Some(Next::Only(&["FROM"]))
+        } else {
+            None
+        }
     }
 
     /// The second word of a pair: `GROUP |` → `BY`, `IS |` → `NULL`.
@@ -268,29 +325,92 @@ impl<'a> Before<'a> {
                 Dialect::Sqlite => Next::Only(&["NOCASE", "BINARY", "RTRIM"]),
                 Dialect::Postgres => Next::Only(&["C", "POSIX"]),
             },
+            "ASC" | "DESC" if self.in_window() => Next::Only(AFTER_WINDOW_DIRECTION),
             "ASC" | "DESC" => Next::Only(AFTER_DIRECTION),
+            // A literal follows: `INTERVAL '1 day'`.
+            "INTERVAL" => Next::Nothing,
+            _ => return self.postgres_second_word(word, last),
+        };
+        Some(next)
+    }
+
+    /// The pairs only Postgres has: `WITHIN GROUP`, `FETCH FIRST`, `FOR UPDATE OF`,
+    /// and what it adds to `SELECT DISTINCT` and `GROUP BY`.
+    fn postgres_second_word(&self, word: &str, last: usize) -> Option<Next> {
+        if self.dialect != Dialect::Postgres {
+            return None;
+        }
+        let follows = |keyword| self.tokens.preceded_by(last, keyword);
+        let next = match word {
+            "WITHIN" => Next::Only(&["GROUP"]),
+            "FETCH" => Next::Only(&["FIRST", "NEXT"]),
+            "DISTINCT" if follows("SELECT") => Next::Also(&["ON"]),
+            "BY" if follows("GROUP") => Next::Also(&["GROUPING SETS", "ROLLUP", "CUBE"]),
+            "UPDATE" | "SHARE" if follows("FOR") || follows("KEY") => Next::Only(AFTER_ROW_LOCK),
+            "OF" if self.locks_rows(last) => Next::Sources,
             _ => return None,
         };
         Some(next)
+    }
+
+    /// Whether the `OF` at `last` is that of `FOR UPDATE OF`, not a trigger's `UPDATE OF`.
+    fn locks_rows(&self, last: usize) -> bool {
+        last >= 2
+            && self.tokens.is_any(last - 1, &["UPDATE", "SHARE"])
+            && self.tokens.is_any(last - 2, &["FOR", "KEY"])
+    }
+
+    /// After a number that counts rows: a frame's offset (`ROWS 1 |`), or
+    /// how many to fetch (`FETCH FIRST 5 |`).
+    fn after_count(&self, last: usize) -> Option<Next> {
+        if self.tokens.kind(last) != Some(TokenKind::Number) {
+            return None;
+        }
+        if self.in_frame() {
+            return Some(Next::Only(&["PRECEDING", "FOLLOWING"]));
+        }
+        let fetching = last >= 2
+            && self.tokens.is_any(last - 1, &["FIRST", "NEXT"])
+            && self.tokens.is(last - 2, "FETCH");
+        fetching.then_some(Next::Only(&["ROWS ONLY"]))
+    }
+
+    /// After an upsert's conflict target, `ON CONFLICT (key) |` or
+    /// `ON CONFLICT ON CONSTRAINT name |`: what to do about the conflict.
+    fn after_conflict_target(&self, last: usize) -> Option<Next> {
+        if self.tokens.is(last, "CONSTRAINT") && self.mentions("CONFLICT") {
+            return Some(Next::Nothing);
+        }
+        let names_constraint = last >= 1 && self.tokens.is(last - 1, "CONSTRAINT");
+        let closes_target = self.tokens.kind(last) == Some(TokenKind::CloseParen)
+            && self
+                .tokens
+                .matching(last)
+                .is_some_and(|open| self.tokens.preceded_by(open, "CONFLICT"));
+        if closes_target || (names_constraint && self.mentions("CONFLICT")) {
+            return Some(Next::Only(AFTER_CONFLICT_TARGET));
+        }
+        None
     }
 
     /// A window's frame: `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`.
     fn in_window_frame(&self, word: &str, last: usize) -> Option<Next> {
         let next = match word {
             "ROWS" | "RANGE" | "GROUPS" => Next::Only(FRAME_START),
-            "BETWEEN"
-                if self
-                    .tokens
-                    .is_any(last.checked_sub(1)?, &["ROWS", "RANGE", "GROUPS"]) =>
-            {
+            "BETWEEN" if self.tokens.is_any(last.checked_sub(1)?, FRAME_UNITS) => {
                 Next::Only(&["UNBOUNDED PRECEDING", "CURRENT ROW"])
             }
             "UNBOUNDED" => Next::Only(&["PRECEDING", "FOLLOWING"]),
             "CURRENT" => Next::Only(&["ROW"]),
-            "ROW" | "PRECEDING" | "FOLLOWING" if self.in_window() => {
-                Next::Only(&["AND", "EXCLUDE"])
+            // A frame's bound: its `BETWEEN` still needs the `AND`, or it's whole.
+            "ROW" | "PRECEDING" | "FOLLOWING" if self.in_frame() => {
+                if self.frame_awaits_and() {
+                    Next::Only(&["AND"])
+                } else {
+                    Next::Only(&["EXCLUDE"])
+                }
             }
-            "AND" if self.in_window() && self.mentions("BETWEEN") => {
+            "AND" if self.in_frame() && self.frame_awaits_and_after(last) => {
                 Next::Only(&["CURRENT ROW", "UNBOUNDED FOLLOWING"])
             }
             "EXCLUDE" => Next::Only(&["CURRENT ROW", "GROUP", "TIES", "NO OTHERS"]),
@@ -312,7 +432,7 @@ impl<'a> Before<'a> {
                 Next::Only(&["MATERIALIZED", "NOT MATERIALIZED"])
             }
             "FOR" if self.dialect == Dialect::Postgres && !self.statement_is("CREATE") => {
-                Next::Only(&["UPDATE", "SHARE", "NO KEY UPDATE", "KEY SHARE"])
+                Next::Only(ROW_LOCKS)
             }
             "DO" if self.mentions("CONFLICT") => Next::Only(&["NOTHING", "UPDATE SET"]),
             "ON" if self.statement_is("INSERT") && !self.mentions("JOIN") => {
@@ -344,12 +464,14 @@ impl<'a> Before<'a> {
                 ],
             );
         let renaming = self.tokens.is(last, "TO") && self.mentions("RENAME");
+        let naming_window = self.tokens.is(last, "WINDOW");
         let adding_column = self.statement_is("ALTER") && self.tokens.is(last, "ADD");
         // `WITH a AS (…), |`: the next CTE's name.
         let next_cte = self.tokens.kind(last) == Some(TokenKind::Comma)
             && self.tokens.depth(last) == 0
             && self.in_with_clause();
-        (creating || renaming || adding_column || next_cte).then_some(Next::Nothing)
+        (creating || renaming || adding_column || next_cte || naming_window)
+            .then_some(Next::Nothing)
     }
 
     /// Right inside `(` or after a `,` in a list: what the parentheses hold.
@@ -378,6 +500,12 @@ impl<'a> Before<'a> {
         if opener_is("FILTER") {
             return Some(Next::Only(&["WHERE"]));
         }
+        if opener_is("GROUP")
+            && opener.is_some_and(|group| self.tokens.preceded_by(group, "WITHIN"))
+        {
+            return Some(Next::Only(&["ORDER BY"]));
+        }
+
         if opener_is("AS") && self.in_with_clause() {
             return Some(Next::Only(CTE_BODY_STATEMENTS));
         }
@@ -430,6 +558,10 @@ impl<'a> Before<'a> {
         if let Some(next) = self.after_table(clause, &keyword, last, typed) {
             return Some(next);
         }
+        // `SELECT DISTINCT ON (key) |`: the select list starts here.
+        if self.closes_distinct_on(last) {
+            return None;
+        }
         if self.tokens.text_of(last) == "=" && keyword == "SET" {
             return Some(Next::First(&["DEFAULT"]));
         }
@@ -444,6 +576,11 @@ impl<'a> Before<'a> {
         if !self.ends_operand(last) {
             return None;
         }
+        if matches!(keyword.as_str(), "WHERE" | "ON" | "HAVING")
+            && self.finishes(last) == Finishes::LowerBound
+        {
+            return Some(Next::Only(&["AND"]));
+        }
         let changing = self.statement_is("UPDATE") || self.statement_is("DELETE");
         let in_window = self
             .tokens
@@ -452,12 +589,7 @@ impl<'a> Before<'a> {
         let next = match keyword.as_str() {
             "SELECT" | "DISTINCT" if self.ends_call(last) => AFTER_CALL,
             "SELECT" | "DISTINCT" => AFTER_SELECT_ITEM,
-            "WHERE" | "AND" | "OR" if changing && self.completes_predicate(last) => {
-                AFTER_PREDICATE_CHANGING
-            }
-            "WHERE" | "AND" | "OR" if changing => &AFTER_CONDITION_CHANGING,
-            "WHERE" if self.completes_predicate(last) => AFTER_PREDICATE,
-            "WHERE" => &AFTER_CONDITION,
+            "WHERE" => self.after_where_operand(last, changing),
             "ON" => AFTER_JOIN_CONDITION,
             "HAVING" => AFTER_HAVING,
             "BY" if self.tokens.preceded_by(clause, "PARTITION") => AFTER_PARTITION_ITEM,
@@ -583,8 +715,12 @@ impl<'a> Before<'a> {
         self.tokens
             .same_level_before(self.tokens.len())
             .filter(|&index| self.tokens.is_any(index, CLAUSES))
-            // `SELECT DISTINCT` is the select list; `IS DISTINCT FROM` isn't a clause.
+            // `SELECT DISTINCT` is the select list, `DISTINCT ON (…)` part of
+            // it; `IS DISTINCT FROM` isn't a clause.
             .find(|&index| {
+                if self.tokens.is(index, "ON") && self.tokens.preceded_by(index, "DISTINCT") {
+                    return false;
+                }
                 let distinct_alone =
                     self.tokens.is(index, "DISTINCT") && !self.tokens.preceded_by(index, "SELECT");
                 let is_distinct_from = self.tokens.is(index, "FROM")
@@ -633,9 +769,52 @@ impl<'a> Before<'a> {
         }
     }
 
-    /// Whether the operand ending at `last` is the right side of a comparison,
-    /// so the predicate is whole: `status = 'open'`, `paid_at IS NULL`.
-    fn completes_predicate(&self, last: usize) -> bool {
+    /// What can follow the operand ending at `last` in a `WHERE`, in a
+    /// statement that changes rows (`changing`) or a query.
+    fn after_where_operand(&self, last: usize, changing: bool) -> &'static [&'static str] {
+        match (self.finishes(last), changing) {
+            (Finishes::LowerBound, _) => &["AND"],
+            (Finishes::LikePattern, false) => &AFTER_LIKE_PATTERN,
+            (Finishes::LikePattern, true) => &AFTER_LIKE_PATTERN_CHANGING,
+            (Finishes::Predicate, false) => &AFTER_PREDICATE,
+            (Finishes::Predicate, true) => &AFTER_PREDICATE_CHANGING,
+            (Finishes::Operand, false) => &AFTER_CONDITION,
+            (Finishes::Operand, true) => &AFTER_CONDITION_CHANGING,
+        }
+    }
+
+    /// What the operand ending at `last` finishes, from what stands before it.
+    fn finishes(&self, last: usize) -> Finishes {
+        if self.tokens.is(last, "NULL") || self.closes_list(last) {
+            return Finishes::Predicate;
+        }
+        let Some(before) = self.operand_start(last).checked_sub(1) else {
+            return Finishes::Operand;
+        };
+        let comparison = self.tokens.kind(before) == Some(TokenKind::Operator)
+            && matches!(
+                self.tokens.text_of(before),
+                "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">="
+            );
+        if self.tokens.is_any(before, &["LIKE", "ILIKE"]) {
+            Finishes::LikePattern
+        } else if self.tokens.is(before, "BETWEEN") {
+            Finishes::LowerBound
+        } else if comparison
+            || self
+                .tokens
+                .is_any(before, &["IS", "GLOB", "REGEXP", "NOT", "ESCAPE"])
+            || self.is_between_and(before)
+        {
+            Finishes::Predicate
+        } else {
+            Finishes::Operand
+        }
+    }
+
+    /// Where the operand ending at token `last` starts: the qualifier of
+    /// `o.status`, the name of a call, the `(` of a parenthesized one.
+    fn operand_start(&self, last: usize) -> usize {
         let mut start = last;
         if self.tokens.kind(last) == Some(TokenKind::CloseParen) {
             start = self.tokens.matching(last).unwrap_or(0);
@@ -646,29 +825,41 @@ impl<'a> Before<'a> {
         while start >= 2 && self.tokens.kind(start - 1) == Some(TokenKind::Dot) {
             start -= 2;
         }
-        let Some(before) = start.checked_sub(1) else {
-            return false;
-        };
-        let comparison = self.tokens.kind(before) == Some(TokenKind::Operator)
-            && matches!(
-                self.tokens.text_of(before),
-                "=" | "==" | "<>" | "!=" | "<" | ">" | "<=" | ">="
-            );
-        comparison
-            || self
-                .tokens
-                .is_any(before, &["IS", "LIKE", "ILIKE", "GLOB", "NOT"])
-            || self.tokens.is(last, "NULL")
+        start
     }
 
-    /// Whether token `index` closes a function call: `count(*)`.
+    /// Whether the `)` at `last` closes the list of an `IN (…)` or `EXISTS (…)`.
+    fn closes_list(&self, last: usize) -> bool {
+        self.tokens.kind(last) == Some(TokenKind::CloseParen)
+            && self
+                .tokens
+                .matching(last)
+                .and_then(|open| open.checked_sub(1))
+                .is_some_and(|opener| self.tokens.is_any(opener, &["IN", "EXISTS"]))
+    }
+
+    /// Whether the `AND` at `index` is the one of a `BETWEEN low AND high`:
+    /// the nearest `BETWEEN`, `AND` or `OR` before it is a `BETWEEN`.
+    fn is_between_and(&self, index: usize) -> bool {
+        self.tokens.is(index, "AND")
+            && self
+                .tokens
+                .same_level_before(index)
+                .find(|&earlier| self.tokens.is_any(earlier, &["BETWEEN", "AND", "OR"]))
+                .is_some_and(|earlier| self.tokens.is(earlier, "BETWEEN"))
+    }
+
+    /// Whether token `index` closes a function call: `count(*)`. Not a
+    /// window's `OVER (…)`, which nothing of a call can follow.
     fn ends_call(&self, index: usize) -> bool {
         if self.tokens.kind(index) != Some(TokenKind::CloseParen) {
             return false;
         }
-        self.tokens
-            .matching(index)
-            .is_some_and(|open| open > 0 && self.tokens.kind(open - 1) == Some(TokenKind::Word))
+        self.tokens.matching(index).is_some_and(|open| {
+            open > 0
+                && self.tokens.kind(open - 1) == Some(TokenKind::Word)
+                && !self.tokens.is(open - 1, "OVER")
+        })
     }
 
     /// The part of the innermost unfinished `CASE` the end is in: `WHEN`,
@@ -723,6 +914,42 @@ impl<'a> Before<'a> {
                 && (self.tokens.is(open - 1, "OVER")
                     || (self.tokens.is(open - 1, "AS") && self.mentions("WINDOW")))
         })
+    }
+
+    /// Whether the end is in a window's frame: after its `ROWS`, `RANGE` or `GROUPS`.
+    fn in_frame(&self) -> bool {
+        self.in_window() && self.frame_start().is_some()
+    }
+
+    /// The `ROWS`, `RANGE` or `GROUPS` that starts the frame of the window the end is in.
+    fn frame_start(&self) -> Option<usize> {
+        let open = self.tokens.open_at_end()?;
+        (open + 1..self.tokens.len()).find(|&index| self.tokens.is_any(index, FRAME_UNITS))
+    }
+
+    /// Whether the frame the end is in has a `BETWEEN` without its `AND` yet.
+    fn frame_awaits_and(&self) -> bool {
+        self.frame_awaits_and_after(self.tokens.len())
+    }
+
+    /// Whether the frame's `BETWEEN` has no `AND` before token `end` yet.
+    fn frame_awaits_and_after(&self, end: usize) -> bool {
+        self.frame_start().is_some_and(|start| {
+            let has = |keyword| (start..end).any(|index| self.tokens.is(index, keyword));
+            has("BETWEEN") && !has("AND")
+        })
+    }
+
+    /// Whether the `)` at `last` closes the key of a `SELECT DISTINCT ON (…)`.
+    fn closes_distinct_on(&self, last: usize) -> bool {
+        self.tokens.kind(last) == Some(TokenKind::CloseParen)
+            && self
+                .tokens
+                .matching(last)
+                .and_then(|open| open.checked_sub(1))
+                .is_some_and(|on| {
+                    self.tokens.is(on, "ON") && self.tokens.preceded_by(on, "DISTINCT")
+                })
     }
 
     /// Whether the end is inside `CAST(… AS`.

@@ -412,6 +412,8 @@ impl<'a> Completer<'a> {
             Some(Next::First(keywords)) => {
                 [self.expected_keywords(keywords), self.by_context()].concat()
             }
+            Some(Next::Also(keywords)) => [self.by_context(), self.keywords(keywords)].concat(),
+            Some(Next::Sources) => self.source_names(),
             Some(Next::TargetColumns { listed }) => self.target_columns(&listed),
             Some(Next::Types) => self.types(),
             Some(Next::Windows) => self.windows(),
