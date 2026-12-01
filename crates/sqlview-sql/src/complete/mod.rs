@@ -96,7 +96,8 @@
 //! - `joins.rs`: join clauses, `ON` conditions, and the other end of a
 //!   foreign key while typing a column (`key_partners`).
 //! - `keys.rs`: the foreign keys joins follow: declared, or guessed from a
-//!   column's name where none is declared.
+//!   column's name where none is declared; and the reference columns two
+//!   tables share.
 //! - `values.rs`: the values an enum or `CHECK` allows, and which column a
 //!   value is compared with.
 //! - `functions.rs`: functions and type names.

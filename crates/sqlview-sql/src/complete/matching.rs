@@ -46,6 +46,9 @@ pub(super) enum Reason {
     CteHere,
 
     // What the generator knows: these break ties among one kind, most telling first.
+    /// Along a reference column two tables share (`tenant_id`), not a key:
+    /// usually an extra filter, rarely the join, so behind every key.
+    SharedName,
     /// Along a key guessed from a column's name: behind every declared key,
     /// since a confident wrong join costs more than a missing one.
     GuessedKey,
@@ -121,6 +124,7 @@ impl Reason {
             FitsType | Aggregate | Interval | HasWrittenColumns | CteHere => {
                 (Tier::Context, 0, raises)
             }
+            SharedName => (Tier::Fit, 24, lowers),
             GuessedKey => (Tier::Fit, 23, lowers),
             AwaitedAlias => (Tier::Fit, 22, raises),
             AliasNamesKey => (Tier::Fit, 21, raises),
@@ -148,7 +152,7 @@ impl Reason {
         }
     }
 
-    const ALL: [Reason; 30] = {
+    const ALL: [Reason; 31] = {
         use Reason::*;
         [
             FitsType,
@@ -156,6 +160,7 @@ impl Reason {
             Interval,
             HasWrittenColumns,
             CteHere,
+            SharedName,
             GuessedKey,
             AwaitedAlias,
             AliasNamesKey,

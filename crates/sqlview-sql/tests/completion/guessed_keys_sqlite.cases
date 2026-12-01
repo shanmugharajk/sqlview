@@ -34,3 +34,6 @@ SELECT * FROM Invoice i JOIN Customer c ON i.CustomerId = |
 first: c.CustomerId
 SELECT * FROM Invoice i JOIN Customer c ON c.CustomerId = |
 first: i.CustomerId
+# A column both share that neither has as its key: a condition, by name.
+SELECT * FROM Note n JOIN Tag t ON |
+first: t.TagId = n.TagId

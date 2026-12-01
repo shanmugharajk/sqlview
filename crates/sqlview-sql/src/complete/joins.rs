@@ -1,7 +1,7 @@
 //! Joins from foreign keys: whole `JOIN` clauses, `ON` conditions and `USING` lists.
 //! The keys are declared, or guessed from column names (`keys.rs`).
 
-use super::keys::Key;
+use super::keys::{Basis, Key, shared_references};
 use super::sources::innermost_group;
 use super::{Completer, Names, Reason, Score, Suggestion, SuggestionKind};
 use crate::schema::{ForeignKey, Relation};
@@ -67,7 +67,11 @@ impl<'a> Completer<'a> {
                 &cte_namespace,
                 &cte_relation,
             );
-            for link in links.into_iter().map(Link::reversed) {
+            for link in links
+                .into_iter()
+                .filter(Link::makes_a_clause)
+                .map(Link::reversed)
+            {
                 let written = self.identifier(&cte.name);
                 let mut clause = self.join_clause(&written, &cte.name, &link, table, aliases);
                 if inside_it && self.scope.recursive {
@@ -195,7 +199,8 @@ impl<'a> Completer<'a> {
     /// The tables `relation` joins to along a foreign key, as (namespace,
     /// table, link from that table to `relation`): first those its own keys
     /// point at, in declaration order, then those whose keys point at it.
-    /// Links along declared keys come before guessed ones.
+    /// Links along declared keys come before guessed ones. Never a shared
+    /// column: that makes a condition, not a join of its own.
     pub(super) fn links_from(
         &self,
         namespace: &str,
@@ -234,12 +239,13 @@ impl<'a> Completer<'a> {
                 links.push((candidate_namespace, candidate, Link::along(&key, pairs)));
             }
         }
-        links.sort_by_key(|(_, _, link)| link.guessed);
+        links.sort_by_key(|(_, _, link)| link.basis);
         links
     }
 
     /// Every foreign key between `first` and `second`, in either direction,
-    /// as column pairs (first's column, second's column).
+    /// as column pairs (first's column, second's column), then the reference
+    /// columns they share that no key pairs already.
     pub(super) fn links_between(
         &self,
         first_namespace: &str,
@@ -262,6 +268,21 @@ impl<'a> Completer<'a> {
                 .zip(key.foreign.columns.iter().cloned())
                 .collect();
             links.push(Link::along(&key, pairs));
+        }
+        // A table shares every column with itself: its copies don't join on one.
+        let same_table = first_namespace.eq_ignore_ascii_case(second_namespace)
+            && first.name.eq_ignore_ascii_case(&second.name);
+        if same_table {
+            return links;
+        }
+        for column in shared_references(first, second) {
+            let keyed = links.iter().any(|link| link.pairs_alike(&column));
+            if !keyed {
+                links.push(Link {
+                    pairs: vec![(column.clone(), column)],
+                    basis: Basis::SharedName,
+                });
+            }
         }
         links
     }
@@ -355,7 +376,7 @@ impl<'a> Completer<'a> {
             .collect();
         (!pairs.is_empty()).then_some(Link {
             pairs,
-            guessed: link.guessed,
+            basis: link.basis,
         })
     }
 
@@ -583,18 +604,25 @@ fn join_suggestion(text: String, link: &Link) -> Suggestion {
 }
 
 /// Something joining along `link`: a clause, a condition, a key's partner.
-/// Its detail says whether the key is declared or guessed by name.
+/// Its detail says what the link rests on.
 fn link_suggestion(label: String, insert: String, link: &Link) -> Suggestion {
+    let detail = match link.basis {
+        Basis::DeclaredKey => "FK",
+        Basis::GuessedKey => "by name",
+        Basis::SharedName => "same name",
+    };
     let mut suggestion = Suggestion {
         label,
         insert,
         kind: SuggestionKind::Join,
-        detail: if link.guessed { "by name" } else { "FK" }.into(),
+        detail: detail.into(),
         names: Names::Nothing,
         score: Score::default(),
     };
-    if link.guessed {
-        suggestion.tag(Reason::GuessedKey);
+    match link.basis {
+        Basis::DeclaredKey => {}
+        Basis::GuessedKey => suggestion.tag(Reason::GuessedKey),
+        Basis::SharedName => suggestion.tag(Reason::SharedName),
     }
     suggestion
 }
@@ -611,12 +639,11 @@ fn names_a_key(alias: &str, column: &str) -> bool {
     shared == alias.len() || shared >= 4
 }
 
-/// How two tables join along one foreign key: pairs of (column in the first
-/// table, column in the second).
+/// How two tables join along one foreign key, or one column they share:
+/// pairs of (column in the first table, column in the second).
 pub(super) struct Link {
     pairs: Vec<(String, String)>,
-    /// Along a key guessed from a column's name, not a declared one.
-    guessed: bool,
+    basis: Basis,
 }
 
 impl Link {
@@ -624,8 +651,21 @@ impl Link {
     fn along(key: &Key, pairs: Vec<(String, String)>) -> Link {
         Link {
             pairs,
-            guessed: key.guessed,
+            basis: key.basis,
         }
+    }
+
+    /// Whether a whole join clause can rest on it: a shared column is an
+    /// extra condition, rarely the join itself.
+    fn makes_a_clause(&self) -> bool {
+        self.basis != Basis::SharedName
+    }
+
+    /// Whether it pairs `column` with the column of the same name.
+    fn pairs_alike(&self, column: &str) -> bool {
+        self.pairs.iter().any(|(first, second)| {
+            first.eq_ignore_ascii_case(column) && second.eq_ignore_ascii_case(column)
+        })
     }
 
     /// The same link, from the second table's side.
@@ -636,7 +676,7 @@ impl Link {
                 .into_iter()
                 .map(|(first, second)| (second, first))
                 .collect(),
-            guessed: self.guessed,
+            basis: self.basis,
         }
     }
 

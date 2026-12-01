@@ -8,24 +8,41 @@
 //! only for a column no declared key uses. A view joins through the tables
 //! its definition reads instead. A guess is worth less than a declared key,
 //! so joins built on one rank behind all of those (`Reason::GuessedKey`).
+//!
+//! Two tables can also share a reference column that's neither one's own
+//! key (`tenant_id`). That's no key, but it's a condition people write: it
+//! ranks behind every key, and never makes a join clause on its own
+//! (`Basis::SharedName`).
 
 use std::borrow::Cow;
 
 use super::Completer;
+use super::preferences::Family;
 use crate::schema::{ForeignKey, Relation, RelationKind};
+
+/// What a join between two tables rests on, most trusted first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Basis {
+    /// A foreign key the schema declares.
+    DeclaredKey,
+    /// A key guessed from a column named for a table.
+    GuessedKey,
+    /// A reference column both tables have: `a.tenant_id = b.tenant_id`.
+    SharedName,
+}
 
 /// A foreign key joins can follow.
 pub(super) struct Key<'k> {
     pub(super) foreign: Cow<'k, ForeignKey>,
-    /// Guessed from a column's name, not declared.
-    pub(super) guessed: bool,
+    /// Declared, or guessed from a column's name.
+    pub(super) basis: Basis,
 }
 
 impl<'k> Key<'k> {
     fn declared(foreign: &'k ForeignKey) -> Self {
         Key {
             foreign: Cow::Borrowed(foreign),
-            guessed: false,
+            basis: Basis::DeclaredKey,
         }
     }
 }
@@ -99,9 +116,42 @@ impl Completer<'_> {
                 referenced_relation: target.name.clone(),
                 referenced_columns: vec![primary_key.clone()],
             }),
-            guessed: true,
+            basis: Basis::GuessedKey,
         })
     }
+}
+
+/// The reference columns both `first` and `second` have, by name: named
+/// for a table (`tenant_id`), of compatible types, and neither table's own
+/// one-column primary key. Never `id` or `name`, which say nothing of a link.
+pub(super) fn shared_references(first: &Relation, second: &Relation) -> Vec<String> {
+    first
+        .columns
+        .iter()
+        .filter(|column| key_stem(&column.name).is_some() && !is_own_key(first, &column.name))
+        .filter(|column| {
+            second.columns.iter().any(|other| {
+                other.name.eq_ignore_ascii_case(&column.name)
+                    && !is_own_key(second, &other.name)
+                    && compatible(&column.type_name, &other.type_name)
+            })
+        })
+        .map(|column| column.name.clone())
+        .collect()
+}
+
+/// Whether `column` alone is `relation`'s primary key.
+fn is_own_key(relation: &Relation, column: &str) -> bool {
+    matches!(relation.primary_key.as_slice(), [key] if key.eq_ignore_ascii_case(column))
+}
+
+/// Whether values of the two types can be equal: the same type, or the same
+/// family of them. A type that isn't known (a CTE's column) could be either.
+fn compatible(first: &str, second: &str) -> bool {
+    first.is_empty()
+        || second.is_empty()
+        || first.eq_ignore_ascii_case(second)
+        || Family::of(first).is_some_and(|family| Family::of(second) == Some(family))
 }
 
 /// Whether foreign `key` points at `relation` in `namespace`.

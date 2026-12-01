@@ -5,6 +5,10 @@
 dialect postgres
 table public.customers: id bigint pk, name text, created_at timestamptz, tenant_id bigint
 table public.tenants: id bigint pk, name text
+# Keyed by its customer: `customer_id` is its own key, not a shared column.
+table public.customer_profiles: customer_id bigint pk, bio text
+# Its `tenant_id` holds text: no condition pairs it with a number.
+table public.audit_events: id bigint pk, tenant_id text, body text
 # Two tables fit `user_id`: no guess.
 table public.users: id bigint pk, email text
 table public.user: id bigint pk, email text
@@ -43,8 +47,28 @@ not: customers c ON c.id = b.customer_id
 == Conditions
 SELECT * FROM sales.orders o JOIN customers c ON |
 first: c.id = o.customer_id
-# Two tenant-scoped tables share `tenant_id`, but that's no join.
-not: c.tenant_id = o.tenant_id
+# Ruling (changed): two tables sharing a reference column get it as a
+# condition, behind every key. Never `id`, `name` or a timestamp.
+top: c.tenant_id = o.tenant_id
+not: c.id = o.id
+not: c.created_at = o.created_at
+# The partner of a shared column is the other table's.
+SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id AND o.tenant_id = |
+first: c.tenant_id
+# Never a whole join clause on its own.
+SELECT * FROM sales.orders o JOIN |
+not: customers c ON c.tenant_id = o.tenant_id
+SELECT * FROM sales.products p JOIN sales.categories c ON |
+first: c.id = p.category_id
+not: c.name = p.name
+SELECT * FROM sales.orders o JOIN customer_profiles cp ON |
+not: cp.customer_id = o.customer_id
+# A table's copies share every column: none is offered.
+SELECT * FROM sales.orders o JOIN sales.orders o2 ON |
+not: o2.tenant_id = o.tenant_id
+# Types that can't be equal.
+SELECT * FROM customers c JOIN audit_events a ON |
+not: a.tenant_id = c.tenant_id
 SELECT * FROM sales.orders o JOIN sales.shipments s ON |
 first: s.order_id = o.id
 

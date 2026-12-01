@@ -89,7 +89,7 @@ Every suggestion carries a score, and the whole menu is sorted by one key built 
 
 **Used** is the one field that doesn't come from the statement. `complete` is handed a `Knowledge`: the schema, and a `Usage` (`sqlview-sql/src/usage.rs`) that counts, for each name, how many of the statements run successfully on the connection held it. The app learns it from the latest 500 successful runs once a connection's tables have loaded, adds each run as it succeeds, and learns it again when the history is cleared or an entry forgotten. It counts for tables, views, columns and functions, never for keywords, values or join clauses. It says something about names in general, not about the cursor, so everything the position says outranks it: a value the column allows, a join from a key, a column already selected. A list written in the table's order (`INSERT INTO t (|`, `ON CONFLICT (|`, an index's columns) keeps it; the columns `SET |` assigns are ranked by use like any others (`Want::ranks_by_use`). With nothing learned, the menu is what it would be without it.
 
-A **reason** is a named fact about a suggestion that raises or lowers it. There are 30, each with a line in `Reason` (`complete/matching.rs`) saying why it matters to the person typing, and one table, `Reason::rule`, giving each its weight. Some of them, and the ruling each carries out:
+A **reason** is a named fact about a suggestion that raises or lowers it. There are 31, each with a line in `Reason` (`complete/matching.rs`) saying why it matters to the person typing, and one table, `Reason::rule`, giving each its weight. Some of them, and the ruling each carries out:
 
 | Reason | Raises or lowers | Example |
 |---|---|---|
@@ -101,8 +101,11 @@ A **reason** is a named fact about a suggestion that raises or lowers it. There 
 | `SecondaryJoin` | lowers | A join along a key the query already uses comes after a fresh one. |
 | `OffSearchPath` | lowers | A table outside the default schema comes after one in it. |
 | `GuessedKey` | lowers | A join along a key guessed from a column's name comes after every join along a declared key. |
+| `SharedName` | lowers | `c.tenant_id = o.tenant_id`, a column two tables share, comes after every condition along a key. |
 
 **Keys guessed from names.** Many databases, SQLite ones especially, declare no foreign keys. Joins read keys through `complete/keys.rs`, which hands out the declared ones and, for a table's column named for another table and its key (`customer_id`, `customerId`, `CustomerID` → `customers.id`), a guessed one, so join clauses, `ON` conditions and a key's partner all come from the same code. A key is guessed only between two tables, when exactly one relation is named for the column, its primary key is one column, and no declared key uses the column. Its detail in the menu says `by name` instead of `FK`. It's worked out only when a join is being written, for the tables the join involves.
+
+**Shared columns.** Two different tables that both have a reference column of one name (`tenant_id`, `AccountId`: a name `keys.rs` reads as naming a table), neither's own one-column primary key, with types that can be equal, get it as an `ON` condition and as the partner after `o.tenant_id = `, behind every key, with the detail `same name`. It's never a whole `JOIN` clause: it's usually an extra filter, and joining on it alone multiplies rows. A link says what it rests on (`keys::Basis`): a declared key, a guessed one, or a shared name.
 
 ## Trying a cursor
 
@@ -147,6 +150,6 @@ SELECT o.id, o.| FROM sales.orders o
 
 - It reads tokens, not a syntax tree, so it knows a query's shape only as far as its rules do. Deeply unusual SQL can be read as something simpler.
 - It never writes a function's arguments into the query: the editor inserts plain text, with nothing to tab through, so the arguments are shown beside the function instead.
-- It guesses a key only from a column named for a table (`customer_id`); two tables merely sharing a column (`tenant_id = tenant_id`) aren't joined on it, since that's rarely the join meant. A view joins through the tables its definition reads, never by a guess.
+- It guesses a key only from a column named for a table (`customer_id`); two tables sharing a reference column (`tenant_id = tenant_id`) get it only as a condition, never as a join clause, since that's rarely the join meant. A view joins through the tables its definition reads, never by a guess.
 - It never asks the database anything: it works from the schema already loaded (or cached from last time), which is why it's fast and why a table created a moment ago in another tab isn't known until the schema reloads.
 - It learns which names you use from what you run, not from what you pick in the menu, and nothing else about you: the same statement, schema and history give the same menu.
