@@ -122,6 +122,24 @@ impl History {
         rows.collect()
     }
 
+    /// Forgets every run of `sql` on `connection`.
+    pub fn forget(&self, connection: &str, sql: &str) -> rusqlite::Result<()> {
+        self.database.execute(
+            "DELETE FROM runs WHERE connection = ?1 AND sql = ?2",
+            params![connection, sql],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets everything run on `connection`.
+    pub fn clear(&self, connection: &str) -> rusqlite::Result<()> {
+        self.database.execute(
+            "DELETE FROM runs WHERE connection = ?1",
+            params![connection],
+        )?;
+        Ok(())
+    }
+
     fn forget_oldest(&self, connection: &str) -> rusqlite::Result<()> {
         self.database.execute(
             "DELETE FROM runs WHERE connection = ?1 AND id <= (
@@ -185,6 +203,24 @@ mod tests {
         let entries = history.entries("shop", "orDERS", 10).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].latest.sql, "SELECT * FROM Orders");
+    }
+
+    #[test]
+    fn forgets_one_query_or_a_whole_connection() {
+        let (_folder, history) = history();
+        history.record("shop", &run("SELECT 1", 1)).unwrap();
+        history.record("shop", &run("SELECT 1", 1)).unwrap();
+        history.record("shop", &run("SELECT 2", 1)).unwrap();
+        history.record("other", &run("SELECT 1", 1)).unwrap();
+
+        history.forget("shop", "SELECT 1").unwrap();
+        let left = history.entries("shop", "", 10).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].latest.sql, "SELECT 2");
+
+        history.clear("shop").unwrap();
+        assert!(history.entries("shop", "", 10).unwrap().is_empty());
+        assert_eq!(history.entries("other", "", 10).unwrap().len(), 1);
     }
 
     #[test]

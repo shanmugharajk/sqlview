@@ -61,3 +61,32 @@ pub fn entries(connection: String, filter: String, cx: &App) -> Task<Vec<Entry>>
             .unwrap_or_default()
     })
 }
+
+/// Forgets every run of `sql` on `connection`.
+pub fn forget(connection: String, sql: String, cx: &App) -> Task<()> {
+    change(cx, move |history| history.forget(&connection, &sql))
+}
+
+/// Forgets everything run on `connection`.
+pub fn clear(connection: String, cx: &App) -> Task<()> {
+    change(cx, move |history| history.clear(&connection))
+}
+
+/// Runs `change` on the history off the UI thread; done when the task is.
+fn change<E: std::fmt::Display>(
+    cx: &App,
+    change: impl FnOnce(&History) -> Result<(), E> + Send + 'static,
+) -> Task<()> {
+    let Some(QueryHistory(history)) = cx.try_global::<QueryHistory>().cloned() else {
+        return Task::ready(());
+    };
+    cx.background_spawn(async move {
+        let changed = history
+            .lock()
+            .map_err(|_| "poisoned".to_string())
+            .and_then(|history| change(&history).map_err(|error| error.to_string()));
+        if let Err(error) = changed {
+            eprintln!("sqlview couldn't change its query history: {error}");
+        }
+    })
+}

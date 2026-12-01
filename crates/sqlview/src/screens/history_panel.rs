@@ -1,11 +1,13 @@
 //! The queries run on a database, latest first, to find and run again.
-//! Clicking one puts it back in the editor.
+//! Clicking one puts it back in the editor; the × on a row forgets that
+//! query, and Clear forgets them all.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Sizable, StyledExt};
+use gpui_kit::component::{IconName, Sizable, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_store::history::Entry;
@@ -23,6 +25,8 @@ pub struct HistoryPanel {
     entries: Vec<Entry>,
     /// The read under way; replacing it cancels it.
     loading: Option<Task<()>>,
+    /// Whether Clear was clicked once and waits for the second click.
+    confirming_clear: bool,
 }
 
 impl EventEmitter<Picked> for HistoryPanel {}
@@ -42,12 +46,15 @@ impl HistoryPanel {
             filter,
             entries: Vec::new(),
             loading: None,
+            confirming_clear: false,
         };
         panel.reload(cx);
         panel
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        // Typing in the filter is a change of mind about clearing.
+        self.confirming_clear = false;
         let filter = self.filter.read(cx).value().to_string();
         let read = query_history::entries(self.connection.clone(), filter, cx);
         self.loading = Some(cx.spawn(async move |this, cx| {
@@ -56,6 +63,32 @@ impl HistoryPanel {
                 this.entries = entries;
                 cx.notify();
             });
+        }));
+    }
+
+    /// Forgets one query, then lists what's left.
+    fn forget(&mut self, sql: String, cx: &mut Context<Self>) {
+        let forgotten = query_history::forget(self.connection.clone(), sql, cx);
+        self.reload_after(forgotten, cx);
+    }
+
+    /// Clear asks once ("Clear all?"); the second click forgets everything
+    /// run on this database.
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.confirming_clear {
+            self.confirming_clear = true;
+            cx.notify();
+            return;
+        }
+        self.confirming_clear = false;
+        let cleared = query_history::clear(self.connection.clone(), cx);
+        self.reload_after(cleared, cx);
+    }
+
+    fn reload_after(&mut self, change: Task<()>, cx: &mut Context<Self>) {
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            change.await;
+            let _ = this.update(cx, |this, cx| this.reload(cx));
         }));
     }
 
@@ -84,8 +117,10 @@ impl HistoryPanel {
             details.push(format!("run {} times", entry.times_run));
         }
         let picked = run.sql.clone();
+        let forgotten = run.sql.clone();
         div()
             .id(("history", index))
+            .group("history-entry")
             .flex()
             .items_center()
             .gap(px(12.))
@@ -123,6 +158,23 @@ impl HistoryPanel {
                     .text_color(theme.muted_foreground)
                     .child(details.join(" · ")),
             )
+            .child(
+                div()
+                    .flex_none()
+                    .invisible()
+                    .group_hover("history-entry", |style| style.visible())
+                    .child(
+                        Button::new(("forget", index))
+                            .icon(IconName::Close)
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Remove from history")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.forget(forgotten.clone(), cx)
+                            })),
+                    ),
+            )
     }
 }
 
@@ -138,8 +190,19 @@ impl Render for HistoryPanel {
             .enumerate()
             .map(|(index, entry)| self.render_entry(index, entry, now, cx))
             .collect();
-        let theme = cx.theme();
         let empty = rows.is_empty();
+        let clear = Button::new("clear-history")
+            .label(if self.confirming_clear {
+                "Clear all?"
+            } else {
+                "Clear"
+            })
+            .ghost()
+            .xsmall()
+            .when(self.confirming_clear, |button| button.danger())
+            .tooltip("Forget every query run on this database")
+            .on_click(cx.listener(|this, _, _, cx| this.clear(cx)));
+        let theme = cx.theme();
         div()
             .size_full()
             .flex()
@@ -154,7 +217,9 @@ impl Render for HistoryPanel {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(div().text_sm().font_semibold().child("History"))
-                    .child(div().w(px(260.)).child(Input::new(&self.filter).small())),
+                    .child(div().w(px(260.)).child(Input::new(&self.filter).small()))
+                    .child(div().flex_1())
+                    .when(!empty, |bar| bar.child(clear)),
             )
             .child(
                 div()
