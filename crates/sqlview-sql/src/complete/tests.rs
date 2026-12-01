@@ -323,6 +323,19 @@ fn tables_from_other_schemas_are_qualified() {
 }
 
 #[test]
+fn a_star_is_replaced_with_its_qualifier() {
+    let text = "SELECT 1; SELECT c.* FROM customers c";
+    let star_end = "SELECT 1; SELECT c.*".len();
+    let completions = complete(text, star_end, &shop().into(), Dialect::Postgres);
+
+    assert_eq!(completions.replace, "SELECT 1; SELECT ".len()..star_end);
+    assert_eq!(
+        completions.suggestions[0].insert,
+        "c.id, c.name, c.created_at"
+    );
+}
+
+#[test]
 fn a_schema_lists_its_tables() {
     assert_eq!(
         labels("SELECT * FROM sales.|"),

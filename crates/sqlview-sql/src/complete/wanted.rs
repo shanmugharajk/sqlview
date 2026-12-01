@@ -62,6 +62,9 @@ pub(super) enum Want {
     },
     /// After `qualifier.`: its columns, or a schema's tables.
     Members(String),
+    /// Right after a select list's `*` (or `qualifier.*`): the columns it
+    /// stands for, written out in its place.
+    StarColumns(Option<String>),
     /// The changed table's columns, but those `listed` already.
     TargetColumns(Vec<String>),
     /// The columns of the table a `REFERENCES` names.
@@ -117,6 +120,8 @@ impl fmt::Display for Want {
             Want::Functions { aggregates: true } => f.write_str("functions"),
             Want::Functions { aggregates: false } => f.write_str("functions(no aggregates)"),
             Want::Members(qualifier) => write!(f, "members({qualifier})"),
+            Want::StarColumns(None) => f.write_str("star_columns"),
+            Want::StarColumns(Some(qualifier)) => write!(f, "star_columns({qualifier})"),
             Want::TargetColumns(listed) if listed.is_empty() => f.write_str("target_columns"),
             Want::TargetColumns(listed) => {
                 write!(f, "target_columns(besides {})", listed.join(" | "))
@@ -140,6 +145,9 @@ impl Completer<'_> {
             self.tokens.is(0, "PRAGMA") && matches!(self.scope.context, Context::Member { .. });
         if naming_a_pragma {
             return vec![Want::Literal(next::PRAGMAS)];
+        }
+        if let Some(star) = self.star_at_cursor() {
+            return vec![Want::StarColumns(star.qualifier)];
         }
         // Inside a string or comment, or after `alias.`, the scope knows best.
         if matches!(
@@ -268,6 +276,7 @@ impl Completer<'_> {
             Want::Functions { aggregates: true } => self.functions(),
             Want::Functions { aggregates: false } => self.functions_but_aggregates(),
             Want::Members(qualifier) => self.members(qualifier),
+            Want::StarColumns(qualifier) => self.star_columns(qualifier.as_deref()),
             Want::TargetColumns(listed) => self.target_columns(listed),
             Want::ReferencedColumns => self.referenced_table_columns(),
             Want::Types => self.types(),

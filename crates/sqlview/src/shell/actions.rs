@@ -1,5 +1,6 @@
 //! App-wide actions and their default key bindings.
 
+use gpui_kit::base::input::ShowCompletions;
 use gpui_kit::{App, KeyBinding, actions};
 
 actions!(
@@ -90,6 +91,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-.", CancelQuery, Some("QueryTab")),
         KeyBinding::new("shift-alt-f", FormatSql, Some("QueryTab")),
         KeyBinding::new("cmd-y", ShowHistory, Some("QueryTab")),
+        // The editor has no key of its own for asking for suggestions.
+        KeyBinding::new("ctrl-space", ShowCompletions, Some("QueryTab > Input")),
         KeyBinding::new("cmd-c", CopySelection, Some("ResultsPane > DataTable")),
         KeyBinding::new("space", ShowRow, Some("ResultsPane > DataTable")),
         // In a table's grid, ⌘S commits its edits (in the editor it saves the file).

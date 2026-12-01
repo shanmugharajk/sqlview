@@ -90,6 +90,7 @@
 //!   for `PRAGMA`, transactions and the like).
 //! - `tables.rs`: tables, views, CTEs and schemas.
 //! - `columns.rs`: columns, of everything in scope or of one alias (`members`).
+//! - `star.rs`: a select list's `*`, written out as the columns it stands for.
 //! - `sources.rs`: what a name in `FROM` stands for and which columns it
 //!   provides; subqueries, CTEs and views seen as tables, with their keys.
 //! - `joins.rs`: join clauses, `ON` conditions, and the other end of a
@@ -121,6 +122,7 @@ mod next;
 mod preferences;
 mod routine;
 mod sources;
+mod star;
 mod statement;
 mod tables;
 #[cfg(test)]
@@ -417,10 +419,9 @@ fn complete_in(
     rank(&mut suggestions, &scope.prefix);
     suggestions.truncate(MAX_SUGGESTIONS);
 
-    // Accepting mid-word replaces the whole word, not just the part before the cursor.
-    let word = scope.prefix_start..scope.word_end.max(statement.offset_of(cursor));
+    let replaced = completer.replaced(statement.offset_of(cursor));
     Completions {
-        replace: statement.in_text(word),
+        replace: statement.in_text(replaced),
         suggestions,
     }
 }
@@ -548,6 +549,16 @@ impl<'a> Completer<'a> {
     /// The statement's tokens before the word being typed.
     fn before(&self) -> Tokens<'a> {
         self.tokens.before(self.scope.prefix_start)
+    }
+
+    /// What a chosen suggestion replaces, in bytes from the statement's start,
+    /// for the cursor at `cursor`: a select list's `*` with its qualifier, or
+    /// else the word being typed, all of it when the cursor is mid-word.
+    fn replaced(&self, cursor: usize) -> Range<usize> {
+        match self.star_at_cursor() {
+            Some(star) => star.range,
+            None => self.scope.prefix_start..self.scope.word_end.max(cursor),
+        }
     }
 
     /// Whether the word being typed is a quoted name (`"or|`): a name, never

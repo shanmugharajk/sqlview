@@ -1,7 +1,7 @@
 //! The macOS menu bar: every command with its shortcut, where people look
 //! for them.
 
-use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, ShowCompletions, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction};
 
 use crate::shell::actions::{
@@ -33,6 +33,8 @@ pub fn install(cx: &mut App) {
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Show Suggestions", ShowCompletions),
         ]),
         Menu::new("Query").items([
             MenuItem::action("Run Statement", RunQuery),

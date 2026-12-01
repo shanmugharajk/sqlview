@@ -1,0 +1,48 @@
+# Right after a select list's `*`, asking for suggestions offers the columns
+# it stands for, written out in its place. `*` doesn't open the menu, so this
+# is there only when asked for.
+dialect postgres
+table public.customers: id int pk, name text, email text
+table sales.orders: id int pk, customer_id int -> public.customers(id), status text, total numeric
+table public.order: id int pk, PlacedAt timestamp
+
+== One table: bare names
+SELECT *| FROM sales.orders
+wants: star_columns
+first: id, customer_id, status, total
+SELECT DISTINCT *| FROM sales.orders
+first: id, customer_id, status, total
+UPDATE sales.orders SET status = 'paid' RETURNING *|
+first: id, customer_id, status, total
+# Names are written as SQL needs them.
+SELECT *| FROM "order"
+first: id, "PlacedAt"
+
+== Several tables, or a qualified star: qualified names
+SELECT *| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+first: o.id, o.customer_id, o.status, o.total, c.id, c.name, c.email
+SELECT c.*| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+wants: star_columns(c)
+first: c.id, c.name, c.email
+SELECT o.id, c.*| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+first: c.id, c.name, c.email
+
+== Through CTEs and subqueries
+WITH recent AS (SELECT id, total FROM sales.orders) SELECT *| FROM recent
+first: id, total
+SELECT *| FROM (SELECT o.*, 1 AS rank FROM sales.orders o) t
+first: id, customer_id, status, total, rank
+# A subquery's own `*` is its own tables'.
+SELECT * FROM customers c WHERE EXISTS (SELECT *| FROM sales.orders o)
+first: id, customer_id, status, total
+
+== Not a select list's star
+SELECT total *| FROM sales.orders
+not: id, customer_id, status, total
+SELECT count(*| FROM sales.orders
+not: id, customer_id, status, total
+SELECT * |FROM sales.orders
+wants: expected(FROM | AS)
+# Nothing to expand yet: no menu, rather than a guess.
+SELECT *|
+none

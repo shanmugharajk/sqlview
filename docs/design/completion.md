@@ -63,11 +63,14 @@ The grammar speaks first. Where it has no opinion, the context decides.
 | `… FROM sales.orders o JOIN |` | `join_clauses, linked_tables` | A joined table: whole clauses from keys, then tables |
 | `… JOIN customers c ON |` | `join_conditions, columns` | A join's condition |
 | `SELECT o.id, o.|` | `members(o)` | After `alias.`, only that alias's columns |
+| `SELECT o.*|` | `star_columns(o)` | Right after a select list's `*`: the columns it stands for, written out in its place |
 | `UPDATE sales.orders SET status = |` | `expected(DEFAULT), values, partners, columns, aliases, functions, expression_starts` | A value is expected: the column's allowed values first |
 | `… WHERE o.total > 5 |` | `expected(AND, OR, GROUP BY, ORDER BY, LIMIT, UNION)` | A finished condition: only what can follow one |
 | `… LIMIT |` | nothing | A number goes there |
 
 `Want` in `complete/wanted.rs` lists every kind, each with a line saying what it is.
+
+A chosen suggestion replaces the word being typed, except after a select list's `*`, where it replaces the star and its qualifier. `Completer::replaced` decides which, reading the same `star_at_cursor` that `wanted` does. `*` doesn't open the menu: it's there only when asked for (Control-Space, or Edit › Show Suggestions), so typing `SELECT *` and Return never writes a column list.
 
 ## How the menu is ordered
 
