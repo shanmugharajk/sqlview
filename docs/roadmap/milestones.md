@@ -130,6 +130,22 @@ A workspace is a folder of `.sql` files; connections stay global ([connections a
 - ✅ README states plainly how sqlview was built: by AI agents, verified against a published list ([verification](../design/verification.md)). Anything beyond that list is use at your own risk. Checking it by hand is for a person, and the list says it hasn't happened yet
 - ✅ Independent review, and its fixes ([m8-code-review](../discussions/m8-code-review.md))
 
+## Beta readiness ✅
+
+Used as a newcomer would, and reshaped where that hurt ([first-use audit](../discussions/first-use-audit.md)).
+
+- ✅ A table opens in a tab of its own: a page at a time, a `WHERE` filter, a click on a column to sort, edits in place
+- ✅ One results pane under both kinds of tab: the session, the run, the grid and its edits
+- ✅ The row panel: a row as a form beside the grid, for long and multi-line values, staging edits with the grid's
+- ✅ A sidebar drawn a screenful at a time, with a row per schema, a + to add a connection, and a menu on each: new query, disconnect, refresh, edit, remove
+- ✅ A tab's connection is a menu; clicking a connection no longer makes a tab
+- ✅ A home screen whenever no tab is open, listing the saved connections
+- ✅ History entries can be removed, and the history cleared
+- ✅ Run the whole script (⌘⇧↩); Commit and Rollback buttons while a transaction is open
+- ✅ A full menu bar (Edit, Query, View), a sidebar that resizes and hides (⌘B), a tab strip that scrolls, notices for window-level messages
+- ✅ A regression the reshaping brought (8 ms on a new tab's first frame) found and removed ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md))
+- ✅ Completion on complex SQL: definitions, `MERGE`, `COPY`, settings and grants, function bodies, statements behind `WITH` and `EXPLAIN`, blank-line-separated statements; the corpus grew from 995 to 1,344 cases
+
 ## M9 · Release 🚧
 
 - 🚧 Developer ID signing and notarization, which also stops repeated Keychain prompts: `cargo xtask release` signs, builds the DMG and notarizes ([releasing](../design/releasing.md)); waiting on a Developer ID certificate

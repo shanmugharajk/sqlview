@@ -29,13 +29,13 @@ Each crate is laid out so a reader can guess where a thing lives, and every modu
 | Folder | Holds |
 |---|---|
 | `shell/` | Startup pieces: actions and key bindings, assets, menus, themes, timing traces |
-| `screens/` | What's on screen: the main window (split into tabs, connections, files, hot exit, render), the query tab (run, render, editing), the sidebar, the welcome and Postgres screens, the history panel |
-| `results/` | A run's rows, the grid, staged grid edits and their commit, export |
+| `screens/` | What's on screen: the main window (split into tabs, connections, files, hot exit, render), the two kinds of tab (`query_tab`, `table_tab`) and the `results_pane` they share (run, editing, row panel, render), the sidebar (its rows as data in `tree`, drawn by `render`), the home and Postgres screens, the history panel |
+| `results/` | A run's rows, the grid, staged grid edits and their commit, the query that pages a table, export |
 | `editor/` | Completion and highlighting for the SQL editor |
 | `database/` | Saved connections, the session worker thread, driver choice, the Keychain, the on-disk history and schema cache |
 | `files/` | `.sql` files and workspace folders |
 
-A good first thread to follow is a run: `screens/query_tab/run.rs` (`run_query` → `start_run`) → `database/session_worker.rs` (`Worker`) → the driver's `execute.rs` → back through `apply` and `finish`.
+A good first thread to follow is a run: `screens/query_tab/mod.rs` (`run_query`) → `screens/results_pane/run.rs` (`request` → `execute`) → `database/session_worker.rs` (`Worker`) → the driver's `execute.rs` → back through `apply` and `finish`.
 
 **The drivers** share one layout, so learning one teaches the other: `lib.rs` is the `Session` impl, delegating to `connect.rs`, `execute.rs` (the script loop and each statement), `types.rs` (type families and cells), `schema.rs` and `cancel.rs`. Postgres adds `transaction.rs`, `url.rs` and `pgpass.rs`. Row batching they share lives in `sqlview-driver/src/streaming.rs`.
 
@@ -72,7 +72,7 @@ Postgres values arrive as text through the simple query protocol, which is exact
 
 ## Sessions and threads
 
-**One session per query tab, opened lazily** when the tab first runs something. A tab's session state (open transaction, `search_path`, temp tables, `SET ROLE`) belongs to that tab, as it does in psql.
+**One session per tab, opened lazily** when the tab first runs something. A tab's session state (open transaction, `search_path`, temp tables, `SET ROLE`) belongs to that tab, as it does in psql.
 
 Each session lives on its own worker thread. The app talks to it through a `SessionHandle`, which sends a request over a channel and returns a future that GPUI awaits on the main thread:
 
@@ -98,12 +98,14 @@ Large values (long text, big `bytea`) are stored in full up to a per-value limit
 
 We never rewrite the user's SQL: no appended `LIMIT`.
 
+**A table's tab is the exception that isn't one:** the query that shows a table is ours, so it reads a page of 1,000 rows, ordered by the key so pages don't shuffle, with the user's filter as its `WHERE` and the clicked column as its order (`results/table_query.rs`). Opening a table costs a page however large the table is ([first-use audit](../discussions/first-use-audit.md)).
+
 ## Row editing
 
-Row editing works on a **table data view** (opening a table shows its rows), where every column's origin is known. Editing arbitrary query results comes later, once column-origin metadata is in place.
+Row editing works in a **table's tab**, where every column's origin is known. Editing arbitrary query results comes later, once column-origin metadata is in place.
 
 - A row is identified by its primary key, or by `rowid` for SQLite rowid tables. Without one, the view is read-only and says why.
-- Edits are staged: changed cells are tinted, new and deleted rows are marked, and the generated SQL can be reviewed before committing.
+- Edits are staged: changed cells are tinted, new and deleted rows are marked, and the generated SQL can be reviewed before committing. A cell is edited in place, or in the row panel, a form of the whole row beside the grid whose fields hold values of any length; both stage into the same set.
 - **Commit** runs every change in one transaction. If the user's session already has a transaction open, the changes go inside a `SAVEPOINT` and the user's transaction stays theirs to commit. Each `UPDATE` and `DELETE` matches the primary key **and the original values of the edited cells**, so it also catches someone else's change since the rows were read. Every statement must affect exactly one row, or everything rolls back and the row is named. Postgres commits set a `lock_timeout`, so a commit can't hang on a lock.
 
 ## SQL language tools
@@ -120,7 +122,7 @@ Row editing works on a **table data view** (opening a table shows its rows), whe
 `sqlview-store` keeps everything under `~/Library/Application Support/sqlview/`:
 
 - **Saved connections** (`connections.json`): every SQLite file opened and Postgres connection made, listed in the sidebar. A connection connects only when you click it, or when a tab on it runs a query ([connections and tabs](../discussions/connections-and-tabs.md)).
-- **Open tabs (hot exit).** A small manifest lists the open tabs, each with the connection it's attached to, and each tab's text lives in its own file, so saving one tab never rewrites the others. A tab is saved half a second after you stop typing, and on quit or when the window closes. Tabs come back as Untitled-N with their text and cursor, without connecting. Saves are numbered snapshots written one at a time, so a late save never undoes a newer one. Writes go to a temp file of their own, are flushed to disk, then renamed into place.
+- **Open tabs (hot exit).** A small manifest lists the open tabs, each with the connection it's attached to, and each tab's text lives in its own file, so saving one tab never rewrites the others. A tab is saved half a second after you stop typing, and on quit or when the window closes. Tabs come back as Untitled-N with their text and cursor, without connecting. Only query tabs with something in them are kept: an empty Untitled tab and a table's tab are not. Saves are numbered snapshots written one at a time, so a late save never undoes a newer one. Writes go to a temp file of their own, are flushed to disk, then renamed into place.
 - **Workspaces.** A workspace is a folder with your saved queries as plain `.sql` files (they work with git and any editor). Connections are saved once, globally, not per workspace.
 - **History and the schema cache** each live in a SQLite database of their own, opened on a background thread at launch. The schema cache is keyed by connection and invalidated after DDL, so a reopened tab completes instantly, before it has even connected.
 - **One instance at a time:** a lock file stops two copies of sqlview from writing the same files.
@@ -144,12 +146,12 @@ Known costs we keep off the startup path:
 
 | Budget | Target | How it's measured | Latest |
 |---|---|---|---|
-| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen. Each round launches sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) back to back as app bundles, in alternating order; the budget is the median of the per-round differences, so machine load cancels out ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)). Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | **25 ms over: over budget** (restoring a tab: 34–40 ms) |
-| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 21.0 MB |
+| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen. Each round launches sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) back to back as app bundles, in alternating order; the budget is the median of the per-round differences, so machine load cancels out ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)). Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | **22 ms over: over budget** (restoring a tab: 27–36 ms) |
+| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 22.1 MB |
 | Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open, median of 3 launches | 56 MB |
 | Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle, with the pointer outside it (hover redraws are real work), median of 3 launches: one launch swings with whatever else the machine is doing | 0.01 s |
 | A large result | ≤ 96 MB | Footprint growth after loading all 1M rows × 5 columns of the benchmark database's `orders` through a real session ([experiment](../experiments/what-a-million-rows-cost.md)) | 80.5 MB |
-| Connection ready → usable | ≤ 30 ms | `SQLVIEW_TRACE=connect`: from the session reporting "connected" to the first frame showing its tables, median of 10. The app connects half a second after launch, so this measures connecting in a running app, not launching it. | SQLite 27.0 ms, Postgres 20.4 ms (local) |
-| A completion keystroke | ≤ 5 ms | The editor's whole keystroke path (copying its text, completing, building the menu) on a 2,400-line script and a 300-table schema, the slowest of four common spots, median of 50 ([`examples/keystroke_latency.rs`](../../crates/sqlview/examples/keystroke_latency.rs)) | 0.60 ms |
+| Connection ready → usable | ≤ 30 ms | `SQLVIEW_TRACE=connect`: from the session reporting "connected" to the first frame showing its tables, median of 10. The app connects half a second after launch, so this measures connecting in a running app, not launching it. | SQLite 28–33 ms, Postgres 21–29 ms (local); level with the build before the first-use audit when the two are run alternately ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md)) |
+| A completion keystroke | ≤ 5 ms | The editor's whole keystroke path (copying its text, completing, building the menu) on a 2,400-line script and a 300-table schema, the slowest of four common spots, median of 50 ([`examples/keystroke_latency.rs`](../../crates/sqlview/examples/keystroke_latency.rs)) | 0.72 ms |
 
-*Latest: 2026-11-28, on an Apple Silicon laptop. Every launch gets an empty store of its own (`SQLVIEW_HOME`), so saved tabs never skew a measurement.*
+*Latest: 2026-12-01, on an Apple Silicon laptop, on a day when the same build read several milliseconds apart from one batch to the next. Every launch gets an empty store of its own (`SQLVIEW_HOME`), so saved tabs never skew a measurement.*

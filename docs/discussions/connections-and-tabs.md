@@ -30,6 +30,15 @@ Through M3, a tab *was* a connection: opening a database made a tab with its own
 - **Connections stay global**, not per workspace: they're already saved and listed in the sidebar, and a second list per folder would mean choosing which one a tab's connection lives in. The architecture's earlier plan of a settings file per workspace is dropped.
 - **A tab saved to a file still keeps its unsaved changes in the store**, so quitting never loses them, and the file changes only on ⌘S.
 
+## Table tabs, and tabs that move
+
+*Added 2026-12-01, after the [first-use audit](first-use-audit.md).*
+
+- **Clicking a connection no longer makes a tab.** It connects and shows the schema. A query tab is asked for: ⌘T, the + on the connection's row, or the home screen.
+- **A table opens in a tab of its own**, paged, filtered and sorted there, and edited there. It isn't kept across restarts.
+- **A query tab's connection can be changed** from the pill in its toolbar. Its session closes and its results clear; its SQL stays.
+- **With no tab open the home screen shows**, listing the saved connections.
+
 ## Open questions
 
-- A tab's connection can't be changed yet, and a `.sql` file can't be opened before a connection exists: every tab runs on one.
+- A `.sql` file can't be opened before a connection exists: every tab runs on one.

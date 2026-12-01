@@ -4,16 +4,16 @@ sqlview was written by AI agents. This page lists what has been checked, and how
 
 ## Checked automatically, on every change
 
-`cargo test --workspace` (186 tests) and `cargo clippy --workspace --all-targets` must pass before a change is committed.
+`cargo test --workspace` (202 tests) and `cargo clippy --workspace --all-targets` must pass before a change is committed.
 
 | Area | How it's checked |
 |---|---|
-| **Completion** | A corpus of 995 cases, much of it written blind (by agents that hadn't seen the code), in `crates/sqlview-sql/tests/completion/`; 992 pass, and the three that don't are recorded as declined. A fuzz test types awkward text (multibyte characters, unclosed quotes and brackets) at every case's cursor and checks completion never crashes. |
+| **Completion** | A corpus of 1,344 cases, much of it written blind (by agents that hadn't seen the code) and the rest from probing long, nested SQL, in `crates/sqlview-sql/tests/completion/`; 1,340 pass, and the four that don't are recorded gaps. A fuzz test types awkward text (multibyte characters, unclosed quotes and brackets) at every case's cursor and checks completion never crashes. |
 | **SQLite and Postgres drivers** | Tests against real databases: types, cancelling, results cut off by size, transactions, a lost connection, the schema each one loads. The Postgres tests run against a local development server and are skipped without one. |
 | **Row editing** | The SQL a commit runs is tested statement by statement; the commit itself runs against real SQLite and Postgres databases, including a stale row (everything rolls back), a commit inside the user's own transaction, typed keys in untyped SQLite columns, JSON columns, and backslashes with `standard_conforming_strings` off. |
 | **Destructive-statement detection** | Tests of what counts as destroying data and what doesn't, including CTEs, `EXPLAIN ANALYZE`, quoted names and SQL that only looks dangerous. |
 | **Hot exit, files and the store** | Racing saves, a corrupt manifest, closing the window right after typing, a file changed by another program, symlinks, read-only files. |
-| **The app's screens** | `crates/sqlview/tests/screens.rs` drives the real app offscreen (keystrokes, clicks, right-clicks) through 29 screens in both themes: opening a database, running queries, completion, the confirmation, history, tabs, hot exit, workspaces, `.sql` files, grid editing and committing. Each flow asserts what it can (the database's contents after a commit, a file's contents after a save), and the screenshots are looked at. |
+| **The app's screens** | `crates/sqlview/tests/screens.rs` drives the real app offscreen (keystrokes, clicks, right-clicks) through 33 screens in both themes: opening a database, a table's tab and its filter, running queries, completion, the confirmation, history, tabs, a second connection, the home screen, hot exit, workspaces, `.sql` files, editing in the grid and in the row panel, and committing. Each flow asserts what it can (the database's contents after a commit, a file's contents after a save), and the screenshots are looked at. |
 | **Speed and memory** | `scripts/check-budgets.sh` measures startup, app size, idle memory and CPU, connecting, a million-row result and a completion keystroke against the [budgets](architecture.md#budgets-and-how-theyre-measured). |
 
 Every milestone also got an independent review by a separate model, which read the code and probed it against real files and databases; its findings and the fixes are in `docs/discussions/m*-code-review.md`.
@@ -28,6 +28,7 @@ No one has yet used sqlview by hand end to end. In particular, nothing here has 
 
 ## Known gaps
 
-- Startup is about 5 ms over its budget ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)).
+- Startup is about 2 ms over its budget ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)), and connecting to SQLite sits at its budget's edge, over it in some runs ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md)).
 - Temporary tables and attached databases made in a tab don't appear in its tree or completion.
-- Multi-line values and binary values can't be edited in the grid.
+- Binary values can't be edited. Multi-line values are edited in the row panel, not in the grid's cells.
+- A table's tab pages with `OFFSET`, which slows far into a very large table, and shows no total row count.

@@ -28,6 +28,10 @@ Three blind reviewers wrote 884 completion cases ([how](../experiments/testing-c
 | Joins guessed from column names alone (no key declared) | Not offered. | A confident wrong join is worse than none. Declared keys, and keys inherited through views, CTEs and subqueries, are offered. |
 | `INSERT INTO t (|` | A generated integer key last. | It's almost never written by hand. (Overturned earlier cases that expected `id` first.) |
 | `UPDATE t SET |` | Data columns first, keys last. | Keys rarely change. |
+| `a.x = |` where a key is declared on `x` | The key's other end first, whatever `x` is called. (Was: only for columns named `…_id`.) | The declared key says more than the name. Added after the [first-use audit](first-use-audit.md). |
+| `LIMIT |`, `OFFSET |` | No menu. | A number goes there; no column or function does. |
+| `ESCAPE` | Only after a `LIKE` or `ILIKE` pattern. | It means nothing after any other comparison. |
+| A blank line between two statements with no `;` | Ends the first only where the next word can't continue it (a second `SELECT`, not `UNION` or a CTE's own statement). | People separate statements with blank lines; a trigger body or a `WITH` must not be cut in two. |
 | `ON CONFLICT (|`, `DO UPDATE SET |` | The inserted columns first; in `SET`, the conflict key last. | The conflict target is one of the columns just inserted. |
 | `SET name = EXCLUDED.|` | `name` first. | An upsert copies like to like, unlike a trigger's `NEW`. |
 | A value of a known type | Columns of that type first; `now()` for timestamps (first when assigning), `true` for booleans, text inside `lower(`, non-key numbers inside `sum(`. | What an expert reaches for. Not when the compared column is a key (its partner leads) or lists its values (they lead). |

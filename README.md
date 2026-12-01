@@ -11,9 +11,10 @@
 sqlview aims to be quick to open, light on memory, and still have the features you reach for every day:
 
 - **Completion that understands your SQL:** joins along foreign keys, the values a column allows, CTEs and subqueries, before you've even connected.
-- **Saved connections** in a sidebar, with each database's tables, views, functions, indexes, triggers and sequences, and their definitions.
-- **Tabs that never lose work:** they come back after a restart, and save as plain `.sql` files in a workspace folder.
-- **Row editing** with a clear commit step: review the SQL, then commit it all or none.
+- **Saved connections** in a sidebar, each opening to its schemas, tables, views, functions, indexes, triggers and sequences, and their definitions. A tab moves between connections from its toolbar.
+- **A tab per table:** a page at a time however large the table, a filter, a click to sort.
+- **Tabs that never lose work:** query tabs come back after a restart, and save as plain `.sql` files in a workspace folder.
+- **Row editing** with a clear commit step: edit a cell in place or the whole row as a form, review the SQL, then commit it all or none.
 - Formatting on a hotkey, query history, CSV and JSON export, and a confirmation before SQL that destroys data.
 
 Built in Rust with [GPUI](https://www.gpui.rs). Early development.
