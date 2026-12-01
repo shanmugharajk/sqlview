@@ -30,12 +30,14 @@ Each crate is laid out so a reader can guess where a thing lives, and every modu
 |---|---|
 | `shell/` | Startup pieces: actions and key bindings, assets, menus, themes, timing traces |
 | `screens/` | What's on screen: the main window (split into tabs, connections, files, hot exit, render), the two kinds of tab (`query_tab`, `table_tab`) and the `results_pane` they share (run, editing, row panel, render), the sidebar (its rows as data in `tree`, drawn by `render`), the home and Postgres screens, the history panel |
-| `results/` | A run's rows, the grid, staged grid edits and their commit, the query that pages a table, export |
+| `results/` | A run's rows, the grid (`results_table`: the results held, staging edits, sorting, drawing cells), staged grid edits and their commit, the query that pages a table, export |
 | `editor/` | Completion and highlighting for the SQL editor |
 | `database/` | Saved connections, the session worker thread, driver choice, the Keychain, the on-disk history and schema cache |
 | `files/` | `.sql` files and workspace folders |
 
-A good first thread to follow is a run: `screens/query_tab/mod.rs` (`run_query`) → `screens/results_pane/run.rs` (`request` → `execute`) → `database/session_worker.rs` (`Worker`) → the driver's `execute.rs` → back through `apply` and `finish`.
+A good first thread to follow is a run: `screens/query_tab/mod.rs` (`run_query`) → `screens/results_pane/run.rs`, whose top lists the stages a request passes through (`request` → `start` → `execute`) → `database/session_worker.rs` (`Worker`) → the driver's `execute.rs` → back through `apply` and `finish`.
+
+Two things to know before reading the grid. A row number from the grid (a click, the selection, the row panel) is always the grid's row: `ResultsTable` turns it into the result's row, which differs once a header click sorts a query's rows, and into the staged edits' row, so callers never convert. And a query tab's text is saved two ways: to the store for hot exit (`Document::text_in_store`, `hot_exit.rs`) and to its `.sql` file on ⌘S (`Document::file`, `files.rs`).
 
 **The drivers** share one layout, so learning one teaches the other: `lib.rs` is the `Session` impl, delegating to `connect.rs`, `execute.rs` (the script loop and each statement), `types.rs` (type families and cells), `schema.rs` and `cancel.rs`. Postgres adds `transaction.rs`, `url.rs` and `pgpass.rs`. Row batching they share lives in `sqlview-driver/src/streaming.rs`.
 
