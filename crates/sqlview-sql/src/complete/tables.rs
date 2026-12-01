@@ -183,7 +183,7 @@ impl Completer<'_> {
             if built_in && (typed.len() < 2 || !relation.name.starts_with(&typed)) {
                 return None;
             }
-            if super::catalog::is_table_function(&relation.name) {
+            if built_in && super::catalog::is_table_function(&relation.name, self.dialect) {
                 return Some(Suggestion {
                     label: format!("{}()", relation.name),
                     insert: format!("{}(", relation.name),

@@ -734,11 +734,14 @@ impl<'a> ScopeReader<'a> {
     fn source_at(&self, index: usize) -> Option<Source> {
         let (index, lateral) = self.past_reference_prefix(index);
         let position = self.tokens.get(index)?.range.start;
-        let (relation, after) = if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
+        let (relation, mut after) = if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
             self.subquery_at(index, lateral)
         } else {
             self.named_relation_at(index)?
         };
+        if self.tokens.is(after, "WITH") && self.tokens.is(after + 1, "ORDINALITY") {
+            after += 2;
+        }
         let alias_index = if self.tokens.is(after, "AS") {
             after + 1
         } else {
@@ -749,7 +752,7 @@ impl<'a> ScopeReader<'a> {
         let relation = match alias {
             Some(_) if self.tokens.kind(alias_index + 1) == Some(TokenKind::OpenParen) => {
                 let close = self.matching_paren(alias_index + 1);
-                relation.renamed(self.tokens.names_in(alias_index + 2..close))
+                relation.renamed(self.listed_columns(alias_index + 1, close))
             }
             _ => relation,
         };
@@ -759,6 +762,24 @@ impl<'a> ScopeReader<'a> {
             position,
             group: 0..0,
         })
+    }
+
+    /// The names an alias's column list gives, between the `(` at `open` and
+    /// its `)` at `close`: each item's first word, so a type after it isn't
+    /// taken for a column (`AS x (a int, b text)`).
+    fn listed_columns(&self, open: usize, close: usize) -> Vec<String> {
+        let in_list = self.tokens.depth(open) + 1;
+        let mut names = Vec::new();
+        let mut starts_item = true;
+        for index in open + 1..close {
+            let separates = self.tokens.kind(index) == Some(TokenKind::Comma)
+                && self.tokens.depth(index) == in_list;
+            if starts_item {
+                names.extend(self.tokens.name(index));
+            }
+            starts_item = separates;
+        }
+        names
     }
 
     /// Where a table reference at `index` really starts, past `LATERAL`,

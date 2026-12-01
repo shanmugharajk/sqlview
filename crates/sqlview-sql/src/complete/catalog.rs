@@ -1,6 +1,6 @@
 //! Tables completion knows of beyond the loaded schema: those the script
-//! itself creates before the cursor, and SQLite's built-in ones
-//! (`sqlite_master`, and table-valued functions like `json_each`).
+//! itself creates before the cursor, and the built-in ones: SQLite's
+//! `sqlite_master`, and table-valued functions like `json_each`.
 
 use std::sync::LazyLock;
 
@@ -75,15 +75,36 @@ pub(super) fn built_in(dialect: Dialect) -> &'static [(String, Relation)] {
             ),
         ]
     });
+    static POSTGRES: LazyLock<Vec<(String, Relation)>> = LazyLock::new(|| {
+        let function = |name: &str, columns: &[&str]| {
+            (
+                "pg_catalog".to_string(),
+                relation(name, RelationKind::View, columns),
+            )
+        };
+        vec![
+            function("json_each", &["key", "value"]),
+            function("jsonb_each", &["key", "value"]),
+            function("json_each_text", &["key", "value"]),
+            function("jsonb_each_text", &["key", "value"]),
+            function("json_array_elements", &["value"]),
+            function("jsonb_array_elements", &["value"]),
+            function("json_array_elements_text", &["value"]),
+            function("jsonb_array_elements_text", &["value"]),
+        ]
+    });
     match dialect {
         Dialect::Sqlite => &SQLITE,
-        Dialect::Postgres => &[],
+        Dialect::Postgres => &POSTGRES,
     }
 }
 
-/// Whether a built-in relation is a function called with arguments (`json_each(…)`).
-pub(super) fn is_table_function(name: &str) -> bool {
-    name.starts_with("json_") || name.starts_with("pragma_")
+/// Whether `name` is a built-in function called with arguments where a
+/// table goes (`json_each(…)`): the built-ins that aren't catalog tables.
+pub(super) fn is_table_function(name: &str, dialect: Dialect) -> bool {
+    built_in(dialect)
+        .iter()
+        .any(|(_, relation)| relation.name == name && relation.kind == RelationKind::View)
 }
 
 /// The tables and views `script` (the text before the cursor's statement,

@@ -260,3 +260,29 @@ SELECT extract(year | FROM sales.orders o
 exactly: FROM
 SELECT extract(year FROM o.|) FROM sales.orders o
 first: created_at
+
+== Table functions and column lists
+# A column definition list names columns; the types aren't columns.
+SELECT x.| FROM jsonb_to_recordset('[]'::jsonb) AS x(a int, b text)
+exactly: a, b
+SELECT | FROM jsonb_to_recordset('[]'::jsonb) AS x(a int, b numeric(10, 2))
+first: a
+has: b
+not: int
+not: numeric
+SELECT * FROM events e, jsonb_each(e.payload) AS kv WHERE kv.|
+exactly: key, value
+SELECT * FROM events e CROSS JOIN LATERAL jsonb_array_elements_text(e.payload) AS t WHERE t.|
+exactly: value
+SELECT * FROM events e, jsonb_array_elements(e.payload) WITH ORDINALITY AS a(elem, idx) WHERE a.|
+exactly: elem, idx
+SELECT * FROM jsonb_e|
+first: jsonb_each()
+SELECT * FROM events e, unnest(e.|) AS t(tag)
+exactly: id, payload, tags, kind
+SELECT * FROM events e CROSS JOIN LATERAL unnest(e.tags) AS t(tag) WHERE t.|
+exactly: tag
+SELECT v.| FROM (VALUES (1, 'a'), (2, 'b')) AS v(num, letter)
+exactly: num, letter
+SELECT x.| FROM (SELECT id, total FROM sales.orders) AS x(a, b)
+exactly: a, b
