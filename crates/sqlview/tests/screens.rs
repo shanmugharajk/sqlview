@@ -59,9 +59,10 @@ fn main() {
         let mut screen = Screen::open(mode);
         screen.save(&output_dir.join(format!("welcome-{theme_name}.png")));
 
+        // Opening a database gives it a query tab; a table opens in a tab of its own.
         screen.open_database(&database);
-        screen.click(r#"relation:0:"main"."customers""#);
-        screen.click(r#"expand:0:"main"."orders""#);
+        screen.click("relation:0:main.customers");
+        screen.click("expand:0:main.orders");
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
 
         // Edit the table in its grid: rename a customer, add one, review, commit.
@@ -91,15 +92,22 @@ fn main() {
             query_one(&database, "SELECT count(*) FROM customers"),
             (customers_before + 1).to_string()
         );
+        // A filter narrows the table; it's a condition as it would follow WHERE.
+        screen.click("table-filter");
+        screen.type_text("country = 'India'");
+        screen.press("enter");
+        screen.save(&output_dir.join(format!("table-filter-{theme_name}.png")));
         // The indexes, in a group that opens; one's definition in a new tab.
-        screen.click(r#"expand:0:"main"."orders""#);
-        screen.click(r#"group:0:"main":Indexes"#);
+        screen.click("expand:0:main.orders");
+        screen.click("group:0:main:Indexes");
         screen.save(&output_dir.join(format!("schema-objects-{theme_name}.png")));
-        screen.click(r#"member:0:"main":Indexes:1"#);
+        screen.click("member:0:main:Indexes:1");
         screen.save(&output_dir.join(format!("definition-{theme_name}.png")));
         screen.press("cmd-w");
-        screen.click(r#"group:0:"main":Indexes"#);
-        screen.click(r#"expand:0:"main"."orders""#);
+        screen.click("group:0:main:Indexes");
+        screen.click("expand:0:main.orders");
+        // Back to the query tab, leaving the table's tab open beside it.
+        screen.press("ctrl-shift-tab");
 
         // Real keystrokes: type into the editor, then ⌘↩.
         screen.type_text("SELECT country, count(*) AS customers\nFROM customers\nGROUP BY country\nORDER BY customers DESC;\n\nSELECT nme FROM customers;");
@@ -245,7 +253,7 @@ fn main() {
             screen.save(&output_dir.join(format!("connect-tested-{theme_name}.png")));
             screen.click("connect");
             screen.settle_for(Duration::from_millis(500));
-            screen.click(r#"relation:0:"sales"."orders""#);
+            screen.click("relation:0:sales.orders");
             screen.settle_for(Duration::from_millis(300));
             screen.save(&output_dir.join(format!("postgres-{theme_name}.png")));
             // An enum's values, straight from the server's catalog.
@@ -417,9 +425,9 @@ impl Screen {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 let tab = main
-                    .update(cx, |main, _| main.active_tab())
+                    .update(cx, |main, _| main.active_table_tab())
                     .expect("the window is open")
-                    .expect("a tab is showing");
+                    .expect("a table's tab is showing");
                 tab.update(cx, |tab, cx| tab.begin_cell_edit(row, column, window, cx));
             })
             .expect("double-click");

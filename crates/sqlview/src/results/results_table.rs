@@ -4,7 +4,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{
-    Column as TableColumn, TableDelegate, TableSelection, TableState,
+    Column as TableColumn, ColumnSort, TableDelegate, TableSelection, TableState,
 };
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
@@ -12,6 +12,7 @@ use sqlview_driver::{Cell, TypeKind};
 
 use crate::results::grid_edits::{GridEdits, Shown, value_text};
 use crate::results::result_set::{ResultSet, copy_text, display_text};
+use crate::results::table_query::Sort;
 use crate::shell::actions::{CopyRow, DeleteRow, SetNull};
 use sqlview_sql::row_edits::Value;
 
@@ -43,6 +44,19 @@ pub struct ResultsTable {
     edits: Option<GridEdits>,
     /// The cell being typed in, and its field.
     editing: Option<CellEditing>,
+    /// How column headers sort, when the grid's owner orders the rows.
+    sorting: Option<Sorting>,
+}
+
+/// Sorting done by the grid's owner (a table's tab orders its own query):
+/// headers offer it, and a click leaves a request for the owner to take.
+#[derive(Default)]
+struct Sorting {
+    /// The order the rows came in, shown on its column's header.
+    current: Option<Sort>,
+    /// The order a header click asked for (`None` for the table's own),
+    /// until the owner takes it.
+    requested: Option<Option<Sort>>,
 }
 
 /// A cell being edited in place.
@@ -69,6 +83,20 @@ impl ResultsTable {
         self.context_menu_row = None;
         self.edits = None;
         self.editing = None;
+    }
+
+    /// Lets headers ask for an order, and shows `current` as the one in
+    /// force. It outlives `clear`: every page of a table sorts the same way.
+    pub fn sort_by_owner(&mut self, current: Option<Sort>) {
+        self.sorting = Some(Sorting {
+            current,
+            requested: None,
+        });
+    }
+
+    /// The order a header click asked for since the last call, if one did.
+    pub fn take_sort_request(&mut self) -> Option<Option<Sort>> {
+        self.sorting.as_mut()?.requested.take()
     }
 
     /// Makes the grid editable with `edits`, or read-only with `None`.
@@ -221,6 +249,17 @@ impl ResultsTable {
     }
 }
 
+impl Sorting {
+    /// The arrow column `name`'s header shows.
+    fn shown_on(&self, name: &str) -> ColumnSort {
+        match &self.current {
+            Some(sort) if sort.column == name && sort.descending => ColumnSort::Descending,
+            Some(sort) if sort.column == name => ColumnSort::Ascending,
+            _ => ColumnSort::Default,
+        }
+    }
+}
+
 /// A cell whose value was edited, in `color`.
 fn edited_cell(value: Value, color: Hsla) -> AnyElement {
     match value_text(&value) {
@@ -291,11 +330,42 @@ impl TableDelegate for ResultsTable {
             .unwrap_or(px(MIN_COLUMN_WIDTH * 2.));
         let column =
             TableColumn::new(SharedString::from(index.to_string()), info.name.clone()).width(width);
+        let column = match &self.sorting {
+            Some(sorting) => column.sort(sorting.shown_on(&info.name)),
+            None => column,
+        };
         if info.kind == TypeKind::Numeric {
             column.text_right()
         } else {
             column
         }
+    }
+
+    fn perform_sort(
+        &mut self,
+        column: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) {
+        let Some(name) = self
+            .result()
+            .columns
+            .get(column)
+            .map(|info| info.name.clone())
+        else {
+            return;
+        };
+        let Some(sorting) = &mut self.sorting else {
+            return;
+        };
+        sorting.requested = Some(match sort {
+            ColumnSort::Default => None,
+            ColumnSort::Ascending | ColumnSort::Descending => Some(Sort {
+                column: name,
+                descending: sort == ColumnSort::Descending,
+            }),
+        });
     }
 
     fn render_td(

@@ -1,5 +1,6 @@
-//! Hot exit: the open tabs are saved to the store as you type, and come
-//! back as text on the next launch, without connecting.
+//! Hot exit: the open query tabs are saved to the store as you type, and
+//! come back as text on the next launch, without connecting. A table's tab
+//! isn't kept (it's one click to open again), nor an empty Untitled one.
 //!
 //! A save runs half a second after typing stops, on a background thread,
 //! and writes only the texts that changed. Saves are numbered, so a late
@@ -13,7 +14,7 @@ use sqlview_store::tabs::{Manifest, Saved, SavedTab, TabsSnapshot};
 use crate::database::connection::Password;
 use crate::files::tab_files::{self, fingerprint};
 
-use super::{MainWindow, SAVE_AFTER, Tab, TabFile};
+use super::{Document, MainWindow, SAVE_AFTER, Tab, TabFile, TabView};
 
 impl MainWindow {
     /// Brings back a tab from the last session, as text, on its connection.
@@ -46,12 +47,14 @@ impl MainWindow {
         });
         self.tabs.push(Tab {
             id: saved.id,
-            untitled: saved.untitled,
-            query,
-            saved_text: Some(fingerprint(&text)),
-            file,
-            dirty: saved.dirty,
-            saving: false,
+            view: TabView::Query(Document {
+                untitled: saved.untitled,
+                query,
+                saved_text: Some(fingerprint(&text)),
+                file,
+                dirty: saved.dirty,
+                saving: false,
+            }),
         });
     }
 
@@ -63,7 +66,7 @@ impl MainWindow {
         let files: Vec<(u64, PathBuf)> = self
             .tabs
             .iter()
-            .filter_map(|tab| Some((tab.id, tab.file.as_ref()?.path.clone())))
+            .filter_map(|tab| Some((tab.id, tab.document()?.file.as_ref()?.path.clone())))
             .collect();
         if files.is_empty() {
             return;
@@ -79,21 +82,21 @@ impl MainWindow {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 for (id, on_disk) in read {
-                    let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) else {
+                    let Some(document) = this.document_mut(id) else {
                         continue;
                     };
-                    let Some(file) = tab.file.as_mut() else {
+                    let Some(file) = document.file.as_mut() else {
                         continue;
                     };
-                    if tab.dirty {
+                    if document.dirty {
                         // Keep what it last saw: a changed file stops the next save.
                         file.contents = file.contents.or(Some(fingerprint(&on_disk)));
                         continue;
                     }
                     file.contents = Some(fingerprint(&on_disk));
-                    if fingerprint(&tab.query.read(cx).text(cx)) != fingerprint(&on_disk) {
-                        tab.saved_text = None;
-                        tab.query.update(cx, |query, cx| {
+                    if fingerprint(&document.query.read(cx).text(cx)) != fingerprint(&on_disk) {
+                        document.saved_text = None;
+                        document.query.update(cx, |query, cx| {
                             let cursor = query.cursor(cx);
                             query.restore_text(&on_disk, cursor, window, cx)
                         });
@@ -143,41 +146,57 @@ impl MainWindow {
         }
     }
 
-    /// What a save writes now: the list of tabs, and each text that differs
-    /// from what was last written.
+    /// What a save writes now: the query tabs worth keeping, and each text
+    /// that differs from what was last written.
     pub(super) fn take_snapshot(&mut self, cx: &App) -> TabsSnapshot {
         self.tab_saves_started += 1;
         let mut texts = Vec::new();
-        let tabs = self
-            .tabs
-            .iter()
-            .map(|tab| {
-                let query = tab.query.read(cx);
-                let text = query.text(cx);
-                let saved = SavedTab {
-                    id: tab.id,
-                    untitled: tab.untitled,
-                    connection: Some(query.connection().read(cx).saved().clone()),
-                    cursor: query.cursor(cx),
-                    file: tab.file.as_ref().map(|file| file.path.clone()),
-                    file_contents: tab.file.as_ref().and_then(|file| file.contents),
-                    dirty: tab.dirty,
-                };
-                if tab.saved_text != Some(fingerprint(&text)) {
-                    texts.push((tab.id, text));
-                }
-                saved
-            })
-            .collect();
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            // The tab showing shows next time, or else the kept one after it.
+            if index <= self.active {
+                active = tabs.len();
+            }
+            let Some(document) = tab.document() else {
+                continue;
+            };
+            let query = document.query.read(cx);
+            let text = query.text(cx);
+            // An empty tab nobody typed in is noise next time.
+            if document.file.is_none() && text.is_empty() {
+                continue;
+            }
+            tabs.push(SavedTab {
+                id: tab.id,
+                untitled: document.untitled,
+                connection: Some(query.connection().read(cx).saved().clone()),
+                cursor: query.cursor(cx),
+                file: document.file.as_ref().map(|file| file.path.clone()),
+                file_contents: document.file.as_ref().and_then(|file| file.contents),
+                dirty: document.dirty,
+            });
+            if document.saved_text != Some(fingerprint(&text)) {
+                texts.push((tab.id, text));
+            }
+        }
         TabsSnapshot {
             number: self.tab_saves_started,
             manifest: Manifest {
+                active: active.min(tabs.len().saturating_sub(1)),
                 tabs,
-                active: self.active,
                 workspace: self.workspace.clone(),
             },
             texts,
         }
+    }
+
+    /// The query tab `id`'s document, if that tab is still open.
+    pub(super) fn document_mut(&mut self, id: u64) -> Option<&mut Document> {
+        self.tabs
+            .iter_mut()
+            .find(|tab| tab.id == id)
+            .and_then(Tab::document_mut)
     }
 
     /// Records which texts are now on disk. A failed save is reported, never
@@ -186,8 +205,8 @@ impl MainWindow {
         match saved {
             Ok(Saved::Written) => {
                 for (id, text) in &snapshot.texts {
-                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
-                        tab.saved_text = Some(fingerprint(text));
+                    if let Some(document) = self.document_mut(*id) {
+                        document.saved_text = Some(fingerprint(text));
                     }
                 }
             }

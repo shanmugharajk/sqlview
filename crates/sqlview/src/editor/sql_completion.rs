@@ -1,6 +1,6 @@
 //! Feeds sqlview's completion engine into the editor's completion menu.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -42,16 +42,22 @@ const OPENS_ON_SPACE: &[&str] = &[
 ];
 
 pub struct SqlCompletionProvider {
-    dialect: Dialect,
+    dialect: Cell<Dialect>,
     schema: RefCell<Arc<Schema>>,
 }
 
 impl SqlCompletionProvider {
     pub fn new(dialect: Dialect) -> Rc<Self> {
         Rc::new(Self {
-            dialect,
+            dialect: Cell::new(dialect),
             schema: RefCell::new(Arc::default()),
         })
+    }
+
+    /// Suggestions are for this dialect from now on: the tab moved to
+    /// another connection.
+    pub fn set_dialect(&self, dialect: Dialect) {
+        self.dialect.set(dialect);
     }
 
     /// Suggestions use this schema from now on.
@@ -133,7 +139,7 @@ impl CompletionProvider for SqlCompletionProvider {
     ) -> Task<Result<CompletionResponse>> {
         let typed_a_character = trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER;
         let schema = self.schema.borrow().clone();
-        let items = menu_items(text, offset, typed_a_character, &schema, self.dialect);
+        let items = menu_items(text, offset, typed_a_character, &schema, self.dialect.get());
         Task::ready(Ok(CompletionResponse::Array(items)))
     }
 

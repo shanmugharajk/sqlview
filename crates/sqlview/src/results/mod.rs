@@ -6,3 +6,4 @@ pub mod export;
 pub mod grid_edits;
 pub mod result_set;
 pub mod results_table;
+pub mod table_query;

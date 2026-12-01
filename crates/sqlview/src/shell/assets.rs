@@ -7,35 +7,38 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-/// Icon paths, for `Icon::default().path(…)`.
-pub mod icon {
-    pub const PLAY: &str = "icons/sqlview/play.svg";
-    pub const STOP: &str = "icons/sqlview/stop.svg";
-    pub const FORMAT: &str = "icons/sqlview/format.svg";
-    pub const TABLE: &str = "icons/sqlview/table.svg";
-    pub const VIEW: &str = "icons/sqlview/view.svg";
-    pub const DATABASE: &str = "icons/sqlview/database.svg";
-    pub const HISTORY: &str = "icons/sqlview/history.svg";
+/// Declares each of our icons once: its path for `Icon::default().path(…)`,
+/// and its bytes, built into the app.
+macro_rules! own_icons {
+    ($($name:ident => $file:literal,)*) => {
+        /// Icon paths, for `Icon::default().path(…)`.
+        pub mod icon {
+            $(pub const $name: &str = concat!("icons/sqlview/", $file, ".svg");)*
+        }
+
+        const OWN_ICONS: &[(&str, &[u8])] = &[
+            $((icon::$name, include_bytes!(concat!("../../assets/icons/", $file, ".svg"))),)*
+        ];
+    };
 }
 
-const OWN_ICONS: &[(&str, &[u8])] = &[
-    (icon::PLAY, include_bytes!("../../assets/icons/play.svg")),
-    (icon::STOP, include_bytes!("../../assets/icons/stop.svg")),
-    (
-        icon::FORMAT,
-        include_bytes!("../../assets/icons/format.svg"),
-    ),
-    (icon::TABLE, include_bytes!("../../assets/icons/table.svg")),
-    (icon::VIEW, include_bytes!("../../assets/icons/view.svg")),
-    (
-        icon::DATABASE,
-        include_bytes!("../../assets/icons/database.svg"),
-    ),
-    (
-        icon::HISTORY,
-        include_bytes!("../../assets/icons/history.svg"),
-    ),
-];
+own_icons! {
+    PLAY => "play",
+    STOP => "stop",
+    RUN_ALL => "run-all",
+    FORMAT => "format",
+    HISTORY => "history",
+    NEW_QUERY => "new-query",
+    FILTER => "filter",
+    ROW => "row",
+    DATABASE => "database",
+    TABLE => "table",
+    VIEW => "view",
+    FUNCTION => "function",
+    INDEX => "index",
+    TRIGGER => "trigger",
+    SEQUENCE => "sequence",
+}
 
 pub struct Assets;
 

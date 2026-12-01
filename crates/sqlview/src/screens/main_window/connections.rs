@@ -20,7 +20,7 @@ impl MainWindow {
         password: Password,
         cx: &mut Context<Self>,
     ) -> Entity<Connection> {
-        if let Some(known) = self.find_connection(saved, cx) {
+        if let Some(known) = self.connections.read(cx).find(&saved.key(), cx) {
             return known;
         }
         let connection = cx.new(|cx| {
@@ -28,38 +28,29 @@ impl MainWindow {
             connection.load_cached_schema(cx);
             connection
         });
-        self.connections.push(connection.clone());
+        self.connections
+            .update(cx, |list, cx| list.add(connection.clone(), cx));
+        // The first connection replaces the welcome screen.
+        cx.notify();
         connection
     }
 
-    pub(super) fn find_connection(
-        &self,
-        saved: &SavedConnection,
-        cx: &App,
-    ) -> Option<Entity<Connection>> {
-        let key = saved.key();
-        self.connections
-            .iter()
-            .find(|connection| connection.read(cx).saved().key() == key)
-            .cloned()
-    }
-
-    /// Shows the connections in the sidebar, with which ones have tabs.
-    pub(super) fn show_connections(&mut self, cx: &mut Context<Self>) {
-        let connections = self.connections.clone();
+    /// Tells the sidebar which connections have tabs: those can't be removed.
+    pub(super) fn show_connections_with_tabs(&mut self, cx: &mut Context<Self>) {
         let with_tabs = self
             .tabs
             .iter()
-            .map(|tab| tab.query.read(cx).connection().read(cx).saved().key())
+            .map(|tab| tab.connection(cx).read(cx).saved().key())
             .collect();
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_connections(connections, with_tabs, cx)
-        });
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_with_tabs(with_tabs, cx));
     }
 
     /// The connections as saved, in order.
     pub(super) fn saved_connections(&self, cx: &App) -> Vec<SavedConnection> {
         self.connections
+            .read(cx)
+            .all()
             .iter()
             .map(|connection| connection.read(cx).saved().clone())
             .collect()
@@ -81,17 +72,15 @@ impl MainWindow {
         .detach();
     }
 
-    /// The user clicked a connection: open it, and give it a tab if it has none.
-    pub(super) fn open_connection(
-        &mut self,
-        connection: Entity<Connection>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        connection.update(cx, |connection, cx| connection.open(cx));
-        if self.tab_on(&connection, cx).is_none() {
-            self.add_tab(connection, window, cx);
+    /// Disconnects `connection` and every tab's session on it. The tabs
+    /// stay, and connect again on their next run.
+    pub(super) fn disconnect(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if &tab.connection(cx) == connection {
+                tab.disconnect(cx);
+            }
         }
+        connection.update(cx, |connection, cx| connection.close(cx));
     }
 
     /// Removes a saved connection, and forgets its saved password. Only one
@@ -108,14 +97,14 @@ impl MainWindow {
         if let ConnectionConfig::Postgres(postgres) = connection.read(cx).config().clone() {
             std::thread::spawn(move || crate::database::keychain::forget_password(&postgres));
         }
-        self.connections.retain(|known| known != connection);
-        self.show_connections(cx);
+        self.connections
+            .update(cx, |list, cx| list.remove(connection, cx));
         self.save_connections(cx);
         cx.notify();
     }
 
-    /// Saves the connection (or finds it saved), opens it, and shows a tab on
-    /// it: its first tab, or a new one.
+    /// Saves the connection (or finds it saved), opens it, and shows a query
+    /// tab on it: its first, or a new one.
     pub(super) fn open_database(
         &mut self,
         config: ConnectionConfig,
@@ -126,27 +115,19 @@ impl MainWindow {
         self.postgres_form = None;
         // What the user just entered wins over what was saved for it.
         let saved = SavedConnection::from(&config);
-        let connection = match self.find_connection(&saved, cx) {
+        let known = self.connections.read(cx).find(&saved.key(), cx);
+        let connection = match known {
             Some(known) => {
                 known.update(cx, |known, cx| known.reconfigure(saved, password, cx));
                 known
             }
-            None => {
-                let connection = self.connection_for(&saved, password, cx);
-                self.show_connections(cx);
-                connection
-            }
+            None => self.connection_for(&saved, password, cx),
         };
         self.save_connections(cx);
         connection.update(cx, |connection, cx| connection.open(cx));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.expand(&connection, cx));
-        match self.tab_on(&connection, cx) {
-            Some(index) => self.activate(index, window, cx),
-            None => {
-                self.add_tab(connection, window, cx);
-            }
-        }
+        self.show_query_tab_on(connection, window, cx);
     }
 
     /// ⌘N: shows the form for a new Postgres connection.
@@ -192,9 +173,7 @@ impl MainWindow {
     pub(super) fn leave_postgres_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.postgres_form = None;
         match self.tabs.get(self.active) {
-            Some(tab) => tab
-                .query
-                .update(cx, |query, cx| query.focus_editor(window, cx)),
+            Some(tab) => tab.focus(window, cx),
             None => window.focus(&self.focus_handle, cx),
         }
         cx.notify();

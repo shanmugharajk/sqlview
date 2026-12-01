@@ -1,13 +1,14 @@
 //! The main window: the saved connections on the left, and a strip of tabs,
-//! VS Code style, each a SQL file attached to one of them.
+//! VS Code style. A tab is a SQL file attached to a connection (a query
+//! tab), or one table's rows (a table tab).
 //!
 //! Nothing connects on its own. Clicking a connection opens it; a tab opens
 //! its session on its first run. The welcome screen shows only while there
 //! are no saved connections.
 //!
-//! Tabs survive quitting ("hot exit"): each tab's text is saved half a second
-//! after typing stops, and everything is saved on quit or when the window
-//! closes. They come back as text, without connecting.
+//! Query tabs survive quitting ("hot exit"): each one's text is saved half a
+//! second after typing stops, and everything is saved on quit or when the
+//! window closes. They come back as text, without connecting.
 //!
 //! The window's work is split by subject:
 //!
@@ -30,20 +31,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, SqliteConfig};
 use sqlview_store::tabs::Manifest;
 use sqlview_store::{SavedConnection, Store};
 
-use crate::database::connection::{Connection, KeychainChoice, Password};
+use crate::database::connection::{Connection, ConnectionList, KeychainChoice, Password};
 use crate::files::tab_files;
 use crate::screens::postgres_connect::PostgresConnect;
 use crate::screens::query_tab::QueryTab;
-use crate::screens::sidebar::{
-    CloseWorkspace, OpenConnection, OpenFile, OpenRelation, RemoveConnection, ShowDefinition,
-    Sidebar,
-};
+use crate::screens::sidebar::{Sidebar, SidebarEvent};
+use crate::screens::table_tab::TableTab;
 use crate::screens::welcome::Welcome;
 use crate::shell::actions::OpenSqliteFile;
 use crate::{database::drivers, shell::theme, shell::trace};
@@ -61,7 +62,7 @@ const CLOSED_TABS_KEPT: usize = 20;
 
 pub struct MainWindow {
     /// The saved connections, in the order they were added.
-    connections: Vec<Entity<Connection>>,
+    connections: Entity<ConnectionList>,
     sidebar: Entity<Sidebar>,
     tabs: Vec<Tab>,
     /// The index of the tab showing, when there are tabs.
@@ -90,16 +91,31 @@ pub struct MainWindow {
     workspace: Option<PathBuf>,
     /// How many times the workspace was scanned, so a late scan is ignored.
     workspace_scans: u64,
+    /// The window, to show it a message from work that finished later.
+    window: AnyWindowHandle,
 }
 
-/// One tab: Untitled-N, a SQL file attached to a connection.
+/// One tab of the strip.
 struct Tab {
-    /// Names the tab's saved text.
+    /// Tells tabs apart, and names a query tab's saved text.
     id: u64,
+    view: TabView,
+}
+
+enum TabView {
+    /// A SQL file attached to a connection: Untitled-N until it's saved.
+    Query(Document),
+    /// One table's rows. Cheap to open again, so it isn't kept across
+    /// restarts.
+    Table(Entity<TableTab>),
+}
+
+/// A query tab, and where its text is kept.
+struct Document {
     untitled: u32,
     query: Entity<QueryTab>,
-    /// A fingerprint of the text as last written to disk. Set only once a
-    /// write succeeds, so a save that was cancelled or failed is tried again.
+    /// A fingerprint of the text as last written to the store. Set only once
+    /// a write succeeds, so a save that was cancelled or failed is tried again.
     saved_text: Option<u64>,
     /// The `.sql` file it's saved to (⌘S), if any.
     file: Option<TabFile>,
@@ -120,6 +136,81 @@ struct TabFile {
 }
 
 impl Tab {
+    /// The query tab's document, if it is one.
+    fn document(&self) -> Option<&Document> {
+        match &self.view {
+            TabView::Query(document) => Some(document),
+            TabView::Table(_) => None,
+        }
+    }
+
+    fn document_mut(&mut self) -> Option<&mut Document> {
+        match &mut self.view {
+            TabView::Query(document) => Some(document),
+            TabView::Table(_) => None,
+        }
+    }
+
+    /// The file's name or Untitled-N, or the table's name.
+    fn title(&self, cx: &App) -> String {
+        match &self.view {
+            TabView::Query(document) => document.title(),
+            TabView::Table(table) => table.read(cx).title(),
+        }
+    }
+
+    fn connection(&self, cx: &App) -> Entity<Connection> {
+        match &self.view {
+            TabView::Query(document) => document.query.read(cx).connection().clone(),
+            TabView::Table(table) => table.read(cx).connection().clone(),
+        }
+    }
+
+    /// Whether closing the tab would lose edits staged in its grid.
+    fn has_staged_edits(&self, cx: &App) -> bool {
+        match &self.view {
+            TabView::Query(_) => false,
+            TabView::Table(table) => table.read(cx).has_staged_edits(cx),
+        }
+    }
+
+    /// Puts the cursor where the tab is worked in: its editor, or its grid.
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match &self.view {
+            TabView::Query(document) => document
+                .query
+                .update(cx, |query, cx| query.focus_editor(window, cx)),
+            TabView::Table(table) => table.update(cx, |table, cx| table.focus(window, cx)),
+        }
+    }
+
+    /// Shows `note` in the tab's status line.
+    fn show_note(&self, note: String, cx: &mut App) {
+        match &self.view {
+            TabView::Query(document) => document
+                .query
+                .update(cx, |query, cx| query.show_note(note, cx)),
+            TabView::Table(table) => table.update(cx, |table, cx| table.show_note(note, cx)),
+        }
+    }
+
+    /// Closes the tab's session, as when its connection is disconnected.
+    fn disconnect(&self, cx: &mut App) {
+        match &self.view {
+            TabView::Query(document) => document.query.update(cx, |query, cx| query.disconnect(cx)),
+            TabView::Table(table) => table.update(cx, |table, cx| table.disconnect(cx)),
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match &self.view {
+            TabView::Query(document) => document.query.clone().into_any_element(),
+            TabView::Table(table) => table.clone().into_any_element(),
+        }
+    }
+}
+
+impl Document {
     /// The file's name, or Untitled-N.
     fn title(&self) -> String {
         match &self.file {
@@ -162,14 +253,16 @@ impl MainWindow {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         finish_setup_after_first_frame(window);
-        let sidebar = cx.new(|cx| Sidebar::new(window, cx));
-        Self::subscribe_to_sidebar(&sidebar, window, cx);
+        let connections = cx.new(|_| ConnectionList::default());
+        let sidebar = cx.new(|cx| Sidebar::new(connections.clone(), window, cx));
+        cx.subscribe_in(&sidebar, window, Self::on_sidebar_event)
+            .detach();
         let next_id = match &store {
             Some(store) => store.unused_tab_id(&manifest),
             None => 1,
         };
         let mut main = Self {
-            connections: Vec::new(),
+            connections,
             sidebar,
             tabs: Vec::new(),
             active: 0,
@@ -184,6 +277,7 @@ impl MainWindow {
             closed: Vec::new(),
             workspace: None,
             workspace_scans: 0,
+            window: window.window_handle(),
         };
         let saved_connections = main
             .store
@@ -196,9 +290,6 @@ impl MainWindow {
         for saved in manifest.tabs {
             main.restore_tab(saved, window, cx);
         }
-        // Shown, not saved: nothing changed, and a list that couldn't be read
-        // must not be written over.
-        main.show_connections(cx);
         main.workspace = manifest.workspace;
         main.list_workspace_files(cx);
         main.refresh_from_files(window, cx);
@@ -224,11 +315,8 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             cache_open.await;
             let _ = this.update(cx, |this, cx| {
-                let with_tabs: Vec<Entity<Connection>> = this
-                    .tabs
-                    .iter()
-                    .map(|tab| tab.query.read(cx).connection().clone())
-                    .collect();
+                let with_tabs: Vec<Entity<Connection>> =
+                    this.tabs.iter().map(|tab| tab.connection(cx)).collect();
                 for connection in with_tabs {
                     connection.update(cx, |connection, cx| connection.load_cached_schema(cx));
                 }
@@ -248,54 +336,41 @@ impl MainWindow {
         cx.on_release(|this, cx| this.save_now(cx)).detach();
     }
 
-    /// What the sidebar asks of the window: open a connection, a table, a
-    /// definition or a file, close the workspace, remove a connection.
-    fn subscribe_to_sidebar(
-        sidebar: &Entity<Sidebar>,
+    /// What the sidebar asks of the window.
+    fn on_sidebar_event(
+        &mut self,
+        _: &Entity<Sidebar>,
+        event: &SidebarEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.subscribe_in(
-            sidebar,
-            window,
-            |this, _, OpenConnection(connection), window, cx| {
-                this.open_connection(connection.clone(), window, cx)
-            },
-        )
-        .detach();
-        cx.subscribe_in(
-            sidebar,
-            window,
-            |this, _, open: &OpenRelation, window, cx| this.open_relation(open, window, cx),
-        )
-        .detach();
-        cx.subscribe_in(
-            sidebar,
-            window,
-            |this, _, shown: &ShowDefinition, window, cx| this.show_definition(shown, window, cx),
-        )
-        .detach();
-        cx.subscribe_in(sidebar, window, |this, _, OpenFile(path), window, cx| {
-            this.open_sql_file(path.clone(), window, cx)
-        })
-        .detach();
-        cx.subscribe(sidebar, |this, _, _: &CloseWorkspace, cx| {
-            this.workspace = None;
-            this.list_workspace_files(cx);
-            this.save_soon(cx);
-        })
-        .detach();
-        cx.subscribe_in(
-            sidebar,
-            window,
-            |this, _, RemoveConnection(connection), _, cx| this.remove_connection(connection, cx),
-        )
-        .detach();
+        match event {
+            SidebarEvent::NewQuery(connection) => self.new_query_on(connection.clone(), window, cx),
+            SidebarEvent::Disconnect(connection) => self.disconnect(connection, cx),
+            SidebarEvent::RemoveConnection(connection) => self.remove_connection(connection, cx),
+            SidebarEvent::OpenRelation {
+                connection,
+                namespace,
+                relation,
+            } => self.open_relation(connection, namespace, relation, window, cx),
+            SidebarEvent::ShowSql { connection, sql } => {
+                self.show_sql(connection.clone(), sql, window, cx)
+            }
+            SidebarEvent::OpenFile(path) => self.open_sql_file(path.clone(), window, cx),
+            SidebarEvent::CloseWorkspace => {
+                self.workspace = None;
+                self.list_workspace_files(cx);
+                self.save_soon(cx);
+            }
+        }
     }
 
-    /// The tab showing, if any.
-    pub fn active_tab(&self) -> Option<Entity<QueryTab>> {
-        self.tabs.get(self.active).map(|tab| tab.query.clone())
+    /// The table tab showing, if one is.
+    pub fn active_table_tab(&self) -> Option<Entity<TableTab>> {
+        match &self.tabs.get(self.active)?.view {
+            TabView::Table(table) => Some(table.clone()),
+            TabView::Query(_) => None,
+        }
     }
 
     /// ⌘O: asks for a SQLite file, then opens it.
@@ -356,14 +431,15 @@ impl MainWindow {
         self.open_database(config, Password::default(), window, cx);
     }
 
-    /// Shows a message in the status line of the tab showing.
+    /// Tells the user something went wrong, in a notice over the window.
     fn tell(&self, message: String, cx: &mut Context<Self>) {
-        match self.tabs.get(self.active) {
-            Some(tab) => tab
-                .query
-                .update(cx, |query, cx| query.show_note(message, cx)),
-            None => eprintln!("{message}"),
-        }
+        let window = self.window;
+        // Once this update is done: the window can't be borrowed inside it.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                window.push_notification(Notification::error(message), cx);
+            });
+        });
     }
 
     /// Opens a Postgres URL, or else treats `target` as a SQLite file path.
@@ -377,7 +453,7 @@ impl MainWindow {
                     };
                     self.open_database(ConnectionConfig::Postgres(config), password, window, cx);
                 }
-                Err(error) => eprintln!("{error}"),
+                Err(error) => self.tell(error.message, cx),
             }
         } else {
             self.open_path(PathBuf::from(target), window, cx);

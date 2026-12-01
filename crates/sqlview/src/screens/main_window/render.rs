@@ -3,32 +3,29 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{IconName, Sizable};
+use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{MainWindow, SIDEBAR_WIDTH, TAB_STRIP_HEIGHT, TRAFFIC_LIGHTS_WIDTH, Tab};
+use super::{MainWindow, SIDEBAR_WIDTH, TAB_STRIP_HEIGHT, TRAFFIC_LIGHTS_WIDTH, Tab, TabView};
 use crate::shell::actions::NewTab;
 
 impl MainWindow {
     /// The title bar: the traffic lights, then one tab per Untitled-N, then +.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> Div {
         // Worked out once per frame, not once per tab.
-        let first_connection = self
-            .tabs
-            .first()
-            .map(|tab| tab.query.read(cx).connection().clone());
+        let first_connection = self.tabs.first().map(|tab| tab.connection(cx));
         let one_connection = self
             .tabs
             .iter()
-            .all(|tab| Some(tab.query.read(cx).connection()) == first_connection.as_ref());
+            .all(|tab| Some(tab.connection(cx)) == first_connection);
         let tabs: Vec<Stateful<Div>> = self
             .tabs
             .iter()
             .enumerate()
             .map(|(index, tab)| self.render_tab(index, tab, one_connection, cx))
             .collect();
-        let has_connections = !self.connections.is_empty();
+        let has_connections = !self.connections.read(cx).is_empty();
         let theme = cx.theme();
         div()
             .h(TAB_STRIP_HEIGHT)
@@ -68,8 +65,15 @@ impl MainWindow {
     ) -> Stateful<Div> {
         let is_active = index == self.active && self.postgres_form.is_none();
         // The connection's name only says something when tabs are on different ones.
-        let connection_name =
-            (!one_connection).then(|| tab.query.read(cx).connection().read(cx).name());
+        let connection_name = (!one_connection).then(|| tab.connection(cx).read(cx).name());
+        let title = tab.title(cx);
+        let dirty = tab.document().is_some_and(|document| document.dirty);
+        let table_icon = matches!(tab.view, TabView::Table(_)).then(|| {
+            Icon::default()
+                .path(crate::shell::assets::icon::TABLE)
+                .xsmall()
+                .flex_none()
+        });
         let theme = cx.theme();
         // The close button shows on the tab showing and on hover. A tab with
         // unsaved changes shows a dot in its place instead, as editors do.
@@ -87,7 +91,7 @@ impl MainWindow {
             .flex()
             .items_center()
             .justify_center();
-        let close_slot = if tab.dirty {
+        let close_slot = if dirty {
             slot.child(
                 div()
                     .group_hover("tab", |style| style.invisible())
@@ -134,7 +138,8 @@ impl MainWindow {
                     .hover(|style| style.bg(theme.background.opacity(0.5)))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
-            .child(div().flex_none().child(tab.title()))
+            .children(table_icon)
+            .child(div().flex_none().child(title))
             .children(connection_name.map(|name| {
                 div()
                     .min_w(px(0.))
@@ -149,7 +154,7 @@ impl MainWindow {
     /// What shows beside the sidebar: the tab showing, or a hint.
     fn render_tab_area(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(tab) = self.tabs.get(self.active) {
-            return tab.query.clone().into_any_element();
+            return tab.element();
         }
         let theme = cx.theme();
         div()
@@ -169,7 +174,7 @@ impl Render for MainWindow {
         let tab_strip = self.render_tab_strip(cx);
         let content: AnyElement = if let Some((form, _)) = &self.postgres_form {
             form.clone().into_any_element()
-        } else if self.connections.is_empty() {
+        } else if self.connections.read(cx).is_empty() {
             self.welcome.clone().into_any_element()
         } else {
             let tab_area = self.render_tab_area(cx);

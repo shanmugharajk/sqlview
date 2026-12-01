@@ -11,28 +11,33 @@ use gpui_kit::*;
 use sqlview_driver::{Column, TypeKind};
 use sqlview_sql::row_edits::{self, Value};
 
-use super::{QueryTab, RunState, TableView};
+use super::{PaneEvent, ResultsPane, RunState};
 use crate::results::grid_edits::{EditTarget, GridEdits, typed_value, value_of};
 use crate::results::results_table::CellEditing;
+use crate::results::table_query::ShownTable;
 use crate::shell::actions::{
     AddRow, CancelCellEdit, CommitEdits, DeleteRow, DiscardEdits, SetNull,
 };
 
-/// Staged edits for a table shown whole, if every key column came back.
-pub(super) fn edits_for(view: TableView, columns: &[Column]) -> Option<GridEdits> {
-    let key = view
+/// Staged edits for a table's grid, if the table has a key and every key
+/// column came back.
+pub(super) fn edits_for(table: &ShownTable, columns: &[Column]) -> Option<GridEdits> {
+    if !table.is_editable() {
+        return None;
+    }
+    let key = table
         .key
         .iter()
         .map(|name| columns.iter().position(|column| &column.name == name))
         .collect::<Option<Vec<usize>>>()?;
     Some(GridEdits::new(EditTarget {
-        namespace: view.namespace,
-        table: view.table,
+        namespace: table.namespace.clone(),
+        table: table.name.clone(),
         key,
     }))
 }
 
-impl QueryTab {
+impl ResultsPane {
     /// Double-click: types into the cell, in place. Only once the table has
     /// loaded, and never while a commit is under way: the rows mustn't shift
     /// under an edit.
@@ -48,7 +53,7 @@ impl QueryTab {
             return;
         }
         let text = {
-            let table = self.results.read(cx).delegate();
+            let table = self.grid.read(cx).delegate();
             if table.edits().is_none() {
                 return;
             }
@@ -79,8 +84,7 @@ impl QueryTab {
                         // ↩ keeps the value and goes back to the grid, where ⌘S commits.
                         InputEvent::PressEnter { .. } => {
                             this.finish_cell_edit(true, cx);
-                            let grid = this.results.focus_handle(cx);
-                            window.focus(&grid, cx);
+                            this.focus_grid(window, cx);
                         }
                         InputEvent::Blur => this.finish_cell_edit(true, cx),
                         _ => {}
@@ -88,7 +92,7 @@ impl QueryTab {
                 }),
             );
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.results.update(cx, |table, cx| {
+        self.grid.update(cx, |table, cx| {
             table.delegate_mut().set_editing(Some(CellEditing {
                 row,
                 column,
@@ -106,7 +110,7 @@ impl QueryTab {
     /// nothing (a NULL stays NULL, a DEFAULT stays DEFAULT).
     pub(super) fn finish_cell_edit(&mut self, keep: bool, cx: &mut Context<Self>) {
         self.cell_input = None;
-        self.results.update(cx, |table, cx| {
+        self.grid.update(cx, |table, cx| {
             let Some(editing) = table.delegate().editing() else {
                 return;
             };
@@ -144,7 +148,7 @@ impl QueryTab {
     fn menu_target(&mut self, cx: &mut Context<Self>) -> Option<(usize, Option<usize>)> {
         // The cell right-clicked, not whatever happens to be selected.
         let clicked = self.menu_cell.take();
-        self.results.update(cx, |table, _| {
+        self.grid.update(cx, |table, _| {
             let selection = table.selection();
             let row = table.delegate_mut().take_menu_row(selection)?;
             Some((
@@ -208,7 +212,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut GridEdits, &crate::results::result_set::ResultSet),
     ) {
-        self.results.update(cx, |table, cx| {
+        self.grid.update(cx, |table, cx| {
             if let Some((edits, result)) = table.delegate_mut().edits_mut() {
                 change(edits, result);
             }
@@ -220,7 +224,7 @@ impl QueryTab {
 
     /// The SQL the staged edits commit with, one statement per change.
     fn edit_statements(&self, cx: &App) -> Vec<String> {
-        let table = self.results.read(cx).delegate();
+        let table = self.grid.read(cx).delegate();
         let Some(edits) = table.edits() else {
             return Vec::new();
         };
@@ -237,16 +241,16 @@ impl QueryTab {
 
     /// Whether edits are staged and not yet committed.
     pub fn has_staged_edits(&self, cx: &App) -> bool {
-        self.results
+        self.grid
             .read(cx)
             .delegate()
             .edits()
             .is_some_and(|edits| !edits.is_empty())
     }
 
-    /// ⌘S in the grid: commits every staged edit, or none. Then the table is
-    /// shown again, as the database now has it.
-    pub(super) fn commit_edits(&mut self, _: &CommitEdits, _: &mut Window, cx: &mut Context<Self>) {
+    /// ⌘S in the grid: commits every staged edit, or none. The tab then
+    /// reads the table again, to show it as the database now has it.
+    pub fn commit_edits(&mut self, _: &CommitEdits, _: &mut Window, cx: &mut Context<Self>) {
         self.finish_cell_edit(true, cx);
         let statements = self.edit_statements(cx);
         if statements.is_empty() || self.committing {
@@ -274,14 +278,11 @@ impl QueryTab {
                     Ok(()) => {
                         this.reviewing = false;
                         // They're in the database now; the reload shows them.
-                        this.results
+                        this.grid
                             .update(cx, |table, _| table.delegate_mut().set_edits(None));
-                        if let Some(view) = this.shown_table.clone() {
-                            this.show_table(view.sql.clone(), Some(view), cx);
-                        }
-                        let count = statements.len();
-                        let plural = if count == 1 { "" } else { "s" };
-                        this.note = Some(format!("Committed {count} change{plural}."));
+                        cx.emit(PaneEvent::Committed {
+                            changes: statements.len(),
+                        });
                     }
                     Err(message) => this.note = Some(message),
                 }
@@ -294,7 +295,7 @@ impl QueryTab {
     /// Above an editable grid: how many changes are staged, and what to do
     /// with them.
     pub(super) fn render_edits_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let count = self.results.read(cx).delegate().edits()?.count();
+        let count = self.grid.read(cx).delegate().edits()?.count();
         let theme = cx.theme();
         let summary = match count {
             0 => "Double-click a cell to edit it.".to_string(),
@@ -372,7 +373,7 @@ impl QueryTab {
                             .tooltip_with_action(
                                 "Commit",
                                 &CommitEdits,
-                                Some("QueryTab > DataTable"),
+                                Some("ResultsPane > DataTable"),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.commit_edits(&CommitEdits, window, cx)

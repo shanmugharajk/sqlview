@@ -2,257 +2,156 @@
 //!
 //! The tab never connects on its own. Its session opens on its first run:
 //! straight away for SQLite or a connection already open, after asking for a
-//! closed Postgres connection.
-//!
-//! - `run`: running SQL, from ⌘↩ to the finished run in the history.
-//! - `editing`: editing a table's rows in the grid and committing them.
-//! - `render`: drawing the tab.
-//!
-//! This file holds the tab's state, how it's built, and its smaller commands:
-//! formatting, copying, exporting and the history panel.
+//! closed Postgres connection. The session, the run and the grid belong to
+//! its [`ResultsPane`]; this file holds the editor and what ⌘↩ runs, and
+//! `render` draws the toolbar around them.
 
-mod editing;
 mod render;
-mod run;
 
+use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::base::input::{EditorState, InputEvent, InputHighlighter};
-use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
 use sqlview_driver::Dialect;
+use sqlview_sql::statement_at;
 
-use crate::database::connection::{Connection, State};
-use crate::database::session_worker::{RequestId, SessionHandle};
+use crate::database::connection::{Connection, ConnectionList, State};
 use crate::editor::sql_completion::SqlCompletionProvider;
 use crate::editor::sql_highlighter::SqlHighlighter;
-use crate::results::export;
-use crate::results::results_table::ResultsTable;
-use crate::screens::format::count_of;
+use crate::screens::format::line_and_column;
 use crate::screens::history_panel::{HistoryPanel, Picked};
-use crate::shell::actions::{CopyRow, CopySelection, FormatSql, ShowHistory};
+use crate::screens::results_pane::{Origin, Request, ResultsPane};
+use crate::shell::actions::{CancelQuery, FormatSql, RunAll, RunQuery, ShowHistory};
 
-/// A run stops loading rows once its results hold this much; the status line says so.
-const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
 const TOOLBAR_HEIGHT: Pixels = px(40.);
-/// Dense enough for data, roomy enough to read.
-const GRID_ROW_HEIGHT: f32 = 24.;
-const GRID_HEADER_HEIGHT: f32 = 28.;
 
-/// The editor's text changed: the tab has something to save.
-pub struct Edited;
+/// What the window wants to know about a tab.
+pub enum QueryTabEvent {
+    /// The editor's text changed: the tab has something to save.
+    Edited,
+    /// The tab moved to another connection.
+    ConnectionChanged,
+}
 
-impl EventEmitter<Edited> for QueryTab {}
+impl EventEmitter<QueryTabEvent> for QueryTab {}
 
 pub struct QueryTab {
     /// The saved connection the tab runs on.
     connection: Entity<Connection>,
+    /// Every saved connection, for the menu that moves the tab to another.
+    connections: Entity<ConnectionList>,
     dialect: Dialect,
-    /// The tab's own session, opened on its first run.
-    session: Option<SessionHandle>,
     editor: Entity<EditorState>,
     /// Suggests from the connection's schema; shared with the editor.
     completion: Rc<SqlCompletionProvider>,
-    results: Entity<TableState<ResultsTable>>,
-    run: RunState,
-    /// Whether the session has a transaction open, as of the last run.
-    in_transaction: bool,
-    /// A run held back until it's confirmed, because it would destroy data.
-    unconfirmed: Option<UnconfirmedRun>,
-    /// A run held back until the user agrees to connect.
-    awaiting_connection: Option<PendingRun>,
-    /// A word for the status line: how the last export went, or why a save
-    /// didn't happen.
-    note: Option<String>,
-    /// The history panel, while it's open in place of the results.
-    history: Option<(Entity<HistoryPanel>, Subscription)>,
-    /// The field a grid cell is being typed in, while one is.
-    cell_input: Option<Subscription>,
-    /// Whether the SQL of the staged edits shows in place of the rows.
-    reviewing: bool,
-    /// Whether a commit of grid edits is under way.
-    committing: bool,
-    /// The table the grid shows whole, to show again after a commit.
-    shown_table: Option<TableView>,
-    /// The grid cell last right-clicked, which its menu acts on.
-    menu_cell: Option<(usize, usize)>,
+    /// The tab's session, its run and the grid under the editor.
+    pane: Entity<ResultsPane>,
     /// The connection's state as the toolbar last drew it.
     shown_state: State,
-    /// Whether this tab's own session failed to connect, last time it tried.
-    session_failed: bool,
-}
-
-/// SQL waiting to run, and where it starts in the editor.
-struct PendingRun {
-    sql: String,
-    editor_start: Option<(usize, usize)>,
-}
-
-/// SQL held back until it's confirmed, and what it would destroy.
-struct UnconfirmedRun {
-    sql: String,
-    /// Where `sql` starts in the editor, as `start_run` takes it.
-    start: (usize, usize),
-    dangers: Vec<String>,
-    shown_at: Instant,
-}
-
-/// How long the warning shows before ⌘↩ again confirms it.
-const READ_BEFORE_CONFIRMING: Duration = Duration::from_millis(600);
-
-enum RunState {
-    Idle,
-    Running(Run),
-    Finished(Run, RunOutcome),
-}
-
-/// One run of some SQL, and what we've learned about it so far.
-struct Run {
-    id: RequestId,
-    started: Instant,
-    /// The SQL as submitted, to place errors even if the editor changed since.
-    sql: String,
-    /// The 1-based line and column where `sql` starts in the editor; `None`
-    /// for SQL we generated, like opening a table.
-    editor_start: Option<(usize, usize)>,
-    first_rows_after: Option<Duration>,
-    rows_affected: u64,
-    statements_done: usize,
-    cut_off: bool,
-    /// Whether a statement may have changed tables or views, so the sidebar should reload.
-    schema_may_have_changed: bool,
-    /// Whether the SQL ends a transaction or rolls one back: only then can a
-    /// transaction statement change the schema (by undoing DDL). A `BEGIN`
-    /// or `SAVEPOINT` never does, and reloading a big schema isn't free.
-    ends_a_transaction: bool,
-    /// For a table opened from the sidebar, the table and its key, so its
-    /// grid can be edited once the rows arrive.
-    table_view: Option<TableView>,
-}
-
-/// A table shown whole in the grid, and the columns that find its rows.
-#[derive(Clone)]
-pub(crate) struct TableView {
-    namespace: String,
-    table: String,
-    key: Vec<String>,
-    /// The query that shows it, to show it again after a commit.
-    sql: String,
-}
-
-enum RunOutcome {
-    Succeeded {
-        elapsed: Duration,
-    },
-    Failed {
-        message: String,
-        location: Option<String>,
-    },
-    Cancelled,
+    _following_connection: Subscription,
 }
 
 impl QueryTab {
     /// A tab on `connection`, which it doesn't open.
     pub fn new(
         connection: Entity<Connection>,
+        connections: Entity<ConnectionList>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let dialect = connection.read(cx).config().dialect();
-        // Completion follows the connection's schema as it loads and reloads.
-        // Nothing on screen changes with it, so the tab doesn't redraw: the
-        // frame that shows a connection's tables stays cheap.
-        cx.observe(&connection, |this, connection, cx| {
-            let connection = connection.read(cx);
-            if let Some(schema) = connection.completion_schema() {
-                this.completion.set_schema(schema.clone());
-            }
-            // The toolbar's dot shows the connection's state: redraw when that
-            // changes, not when a schema arrives.
-            if *connection.state() != this.shown_state {
-                this.shown_state = connection.state().clone();
-                cx.notify();
-            }
-        })
-        .detach();
-
         let completion = SqlCompletionProvider::new(dialect);
         let editor_completion = completion.clone();
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
                 .placeholder("Write SQL here. ⌘↩ runs the statement under the cursor.");
-            editor.set_highlighter_factory(
-                Rc::new(move |_| {
-                    Some(Box::new(SqlHighlighter::new(dialect)) as Box<dyn InputHighlighter>)
-                }),
-                cx,
-            );
             editor.lsp_mut().completion_provider = Some(editor_completion);
             editor
                 .lsp_mut()
                 .set_completion_highlighter(Rc::new(crate::editor::sql_completion::matched_ranges));
             editor
         });
+        highlight_as(&editor, dialect, cx);
         cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.emit(Edited);
+                cx.emit(QueryTabEvent::Edited);
             }
         })
         .detach();
         // The cursor waits in the editor, ready to type.
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        let results = cx.new(|cx| {
-            TableState::new(ResultsTable::default(), window, cx)
-                .cell_selectable(true)
-                .row_selectable(true)
-                // An empty strip of click targets reads as a layout bug.
-                .row_header(false)
-        });
+
+        let pane = cx.new(|cx| ResultsPane::new(connection.clone(), window, cx));
+        // The toolbar shows the run's state: Run or Stop, an open transaction.
+        cx.observe(&pane, |_, _, cx| cx.notify()).detach();
 
         if let Some(schema) = connection.read(cx).completion_schema() {
             completion.set_schema(schema.clone());
         }
-        // Double-click a cell of an editable grid to type in it.
-        cx.subscribe_in(
-            &results,
-            window,
-            |this, _, event: &TableEvent, window, cx| match event {
-                TableEvent::DoubleClickedCell(row, column) => {
-                    this.begin_cell_edit(*row, *column, window, cx)
-                }
-                TableEvent::RightClickedCell(row, column) => this.menu_cell = Some((*row, *column)),
-                _ => {}
-            },
-        )
-        .detach();
         let shown_state = connection.read(cx).state().clone();
+        let following = cx.observe(&connection, Self::follow_connection);
         Self {
             connection,
+            connections,
             dialect,
-            session: None,
             editor,
             completion,
-            results,
-            run: RunState::Idle,
-            in_transaction: false,
-            unconfirmed: None,
-            awaiting_connection: None,
-            note: None,
-            history: None,
-            cell_input: None,
-            reviewing: false,
-            committing: false,
-            shown_table: None,
-            menu_cell: None,
+            pane,
             shown_state,
-            session_failed: false,
+            _following_connection: following,
+        }
+    }
+
+    /// Completion follows the connection's schema as it loads and reloads.
+    /// Nothing on screen changes with it, so the tab doesn't redraw: the
+    /// frame that shows a connection's tables stays cheap.
+    fn follow_connection(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
+        let connection = connection.read(cx);
+        if let Some(schema) = connection.completion_schema() {
+            self.completion.set_schema(schema.clone());
+        }
+        // The toolbar's dot shows the connection's state: redraw when that
+        // changes, not when a schema arrives.
+        if *connection.state() != self.shown_state {
+            self.shown_state = connection.state().clone();
+            cx.notify();
         }
     }
 
     pub fn connection(&self) -> &Entity<Connection> {
         &self.connection
+    }
+
+    /// Moves the tab to another connection: its SQL stays, its session
+    /// closes, and it completes and highlights for the new database.
+    pub fn set_connection(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
+        if connection == self.connection {
+            return;
+        }
+        self.dialect = connection.read(cx).config().dialect();
+        self.completion.set_dialect(self.dialect);
+        self.completion.set_schema(
+            connection
+                .read(cx)
+                .completion_schema()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        highlight_as(&self.editor, self.dialect, cx);
+        self.shown_state = connection.read(cx).state().clone();
+        self._following_connection = cx.observe(&connection, Self::follow_connection);
+        self.pane
+            .update(cx, |pane, cx| pane.set_connection(connection.clone(), cx));
+        self.connection = connection;
+        cx.emit(QueryTabEvent::ConnectionChanged);
+        cx.notify();
+    }
+
+    /// Closes the tab's session, as when its connection is disconnected.
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.pane.update(cx, |pane, cx| pane.disconnect(cx));
     }
 
     /// The editor's text.
@@ -282,8 +181,7 @@ impl QueryTab {
 
     /// Shows `note` in the status line until the next run.
     pub fn show_note(&mut self, note: String, cx: &mut Context<Self>) {
-        self.note = Some(note);
-        cx.notify();
+        self.pane.update(cx, |pane, cx| pane.show_note(note, cx));
     }
 
     pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
@@ -291,38 +189,55 @@ impl QueryTab {
             .update(cx, |editor, cx| editor.focus(window, cx));
     }
 
-    /// Asks where to save the shown result, then writes it there in the
-    /// background, so even a million rows never hold up the window.
-    fn export_result(&mut self, format: export::Format, cx: &mut Context<Self>) {
-        let snapshot = self.results.read(cx).delegate().result().snapshot();
-        let folder = std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Downloads"))
-            .unwrap_or_default();
-        let name = format!("result.{}", format.extension());
-        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else {
-                return;
-            };
-            let written = cx
-                .background_spawn(async move {
-                    export::export(&snapshot, format, &path).map(|rows| (rows, path))
-                })
-                .await;
-            let note = match written {
-                Ok((rows, path)) => format!(
-                    "Exported {} to {}",
-                    count_of(rows, "row"),
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(error) => format!("Couldn't export: {error}"),
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.note = Some(note);
-                cx.notify();
-            });
-        })
-        .detach();
+    /// ⌘↩: runs the selection, or the statement under the cursor.
+    fn run_query(&mut self, _: &RunQuery, _: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let text = editor.value();
+        let selection = editor.selected_range();
+        let range = if selection.is_empty() {
+            statement_at(&text, editor.cursor(), self.dialect)
+        } else {
+            Some(selection)
+        };
+        if let Some(range) = range {
+            self.run_range(range, cx);
+        }
+    }
+
+    /// ⌘⇧↩: runs the whole script.
+    fn run_all(&mut self, _: &RunAll, _: &mut Window, cx: &mut Context<Self>) {
+        let end = self.editor.read(cx).value().len();
+        self.run_range(0..end, cx);
+    }
+
+    /// Runs the editor's text in `range`, if there's any SQL in it.
+    fn run_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        let Some(sql) = text.get(range.clone()) else {
+            return;
+        };
+        if sql.trim().is_empty() {
+            return;
+        }
+        let (line, column) = line_and_column(&text, range.start);
+        let request = Request {
+            sql: sql.to_string(),
+            origin: Origin::Editor { line, column },
+        };
+        self.pane.update(cx, |pane, cx| pane.request(request, cx));
+    }
+
+    /// Runs `sql` a toolbar button stands for: `COMMIT`, `ROLLBACK`.
+    fn run_command(&mut self, sql: &str, cx: &mut Context<Self>) {
+        let request = Request {
+            sql: sql.to_string(),
+            origin: Origin::Command,
+        };
+        self.pane.update(cx, |pane, cx| pane.request(request, cx));
+    }
+
+    fn cancel_query(&mut self, _: &CancelQuery, _: &mut Window, cx: &mut Context<Self>) {
+        self.pane.read(cx).cancel();
     }
 
     /// ⇧⌥F: formats the selection, or the whole script. Undo brings it back.
@@ -340,37 +255,21 @@ impl QueryTab {
         });
     }
 
-    fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
-        let table = self.results.read(cx);
-        if let Some(text) = table.delegate().copy_selection(table.selection()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-    }
-
-    fn copy_row(&mut self, _: &CopyRow, _: &mut Window, cx: &mut Context<Self>) {
-        let copied = self.results.update(cx, |table, _| {
-            let selection = table.selection();
-            table.delegate_mut().take_row_to_copy(selection)
-        });
-        if let Some(text) = copied {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-    }
-
     /// ⌘Y: opens the history in place of the results, or closes it.
     fn toggle_history(&mut self, _: &ShowHistory, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.take().is_some() {
+        if self.pane.read(cx).has_cover() {
+            self.pane.update(cx, |pane, cx| pane.remove_cover(cx));
             self.focus_editor(window, cx);
-        } else {
-            let connection = self.connection.read(cx).saved().key();
-            let panel = cx.new(|cx| HistoryPanel::new(connection, window, cx));
-            let subscription =
-                cx.subscribe_in(&panel, window, |this, _, Picked(sql), window, cx| {
-                    this.put_in_editor(sql, window, cx);
-                });
-            self.history = Some((panel, subscription));
+            return;
         }
-        cx.notify();
+        let connection = self.connection.read(cx).saved().key();
+        let panel = cx.new(|cx| HistoryPanel::new(connection, window, cx));
+        let subscription = cx.subscribe_in(&panel, window, |this, _, Picked(sql), window, cx| {
+            this.put_in_editor(sql, window, cx);
+        });
+        self.pane.update(cx, |pane, cx| {
+            pane.set_cover(panel.into(), subscription, cx)
+        });
     }
 
     /// Adds `sql` at the end of the editor, as its own paragraph, with the
@@ -389,19 +288,19 @@ impl QueryTab {
             editor.insert(format!("{separator}{sql}"), window, cx);
             editor.focus(window, cx);
         });
-        cx.emit(Edited);
-        self.history = None;
-        cx.notify();
+        cx.emit(QueryTabEvent::Edited);
+        self.pane.update(cx, |pane, cx| pane.remove_cover(cx));
     }
+}
 
-    /// Changes which results the grid holds or shows, then refreshes it.
-    /// The selection is cleared, since it pointed into the old rows.
-    fn update_results(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ResultsTable)) {
-        self.results.update(cx, |table, cx| {
-            change(table.delegate_mut());
-            table.clear_selection(cx);
-            table.refresh(cx);
-            cx.notify();
-        });
-    }
+/// Highlights `editor`'s text as `dialect` reads it.
+fn highlight_as(editor: &Entity<EditorState>, dialect: Dialect, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        editor.set_highlighter_factory(
+            Rc::new(move |_| {
+                Some(Box::new(SqlHighlighter::new(dialect)) as Box<dyn InputHighlighter>)
+            }),
+            cx,
+        );
+    });
 }

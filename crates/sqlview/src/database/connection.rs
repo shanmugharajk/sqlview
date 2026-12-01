@@ -52,6 +52,41 @@ pub struct Connection {
     session: Option<SessionHandle>,
 }
 
+/// The saved connections, in the order they were added. The window owns
+/// the list; the sidebar and each tab's connection menu read it.
+#[derive(Default)]
+pub struct ConnectionList {
+    connections: Vec<Entity<Connection>>,
+}
+
+impl ConnectionList {
+    pub fn all(&self) -> &[Entity<Connection>] {
+        &self.connections
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.connections.is_empty()
+    }
+
+    /// The connection saved under `key`, if one is.
+    pub fn find(&self, key: &str, cx: &App) -> Option<Entity<Connection>> {
+        self.connections
+            .iter()
+            .find(|connection| connection.read(cx).saved().key() == key)
+            .cloned()
+    }
+
+    pub fn add(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
+        self.connections.push(connection);
+        cx.notify();
+    }
+
+    pub fn remove(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
+        self.connections.retain(|known| known != connection);
+        cx.notify();
+    }
+}
+
 impl Connection {
     pub fn new(saved: SavedConnection, password: Password) -> Self {
         Self {
@@ -209,6 +244,17 @@ impl Connection {
         self.session = Some(session);
         // Queued now, so the worker loads the schema the moment it has connected.
         self.reload_schema(cx);
+        cx.notify();
+    }
+
+    /// Disconnects. The schema it had stays for completion, as the cached
+    /// one does after a restart.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.session = None;
+        self.state = State::Closed;
+        if let Some(schema) = self.schema.take() {
+            self.cached_schema = Some(schema);
+        }
         cx.notify();
     }
 

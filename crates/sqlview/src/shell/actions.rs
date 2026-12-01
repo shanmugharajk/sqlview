@@ -11,6 +11,10 @@ actions!(
         ConnectToPostgres,
         /// Run the selection, or the statement under the cursor.
         RunQuery,
+        /// Run the whole script.
+        RunAll,
+        /// Read the table showing again.
+        Refresh,
         /// Stop the running query.
         CancelQuery,
         /// Format the selection, or the whole script.
@@ -74,12 +78,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-enter", RunQuery, Some("QueryTab")),
         // The editor binds ⌘↩ itself; ours is registered later, so it wins in the editor too.
         KeyBinding::new("cmd-enter", RunQuery, Some("QueryTab > Input")),
+        KeyBinding::new("cmd-shift-enter", RunAll, Some("QueryTab")),
+        KeyBinding::new("cmd-shift-enter", RunAll, Some("QueryTab > Input")),
+        KeyBinding::new("cmd-r", Refresh, Some("TableTab")),
         KeyBinding::new("cmd-.", CancelQuery, Some("QueryTab")),
         KeyBinding::new("shift-alt-f", FormatSql, Some("QueryTab")),
         KeyBinding::new("cmd-y", ShowHistory, Some("QueryTab")),
-        KeyBinding::new("cmd-c", CopySelection, Some("QueryTab > DataTable")),
-        // In the grid, ⌘S commits its edits (in the editor it saves the file).
-        KeyBinding::new("cmd-s", CommitEdits, Some("QueryTab > DataTable")),
+        KeyBinding::new("cmd-c", CopySelection, Some("ResultsPane > DataTable")),
+        // In a table's grid, ⌘S commits its edits (in the editor it saves the file).
+        KeyBinding::new("cmd-s", CommitEdits, Some("TableTab")),
         KeyBinding::new("cmd-s", CommitEdits, Some("CellEditor")),
         KeyBinding::new("escape", CancelCellEdit, Some("CellEditor")),
         KeyBinding::new("escape", Cancel, Some("PostgresConnect")),
