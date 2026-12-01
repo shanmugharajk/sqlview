@@ -30,8 +30,11 @@
 //!    `[JoinClauses, LinkedTables]`.
 //! 5. `Completer::candidates` hands each `wanted::Want` to `gather`,
 //!    which calls its generator (`join_clauses`, `tables_linked_first`).
-//! 6. `matching::rank` drops what doesn't match the word typed and orders
-//!    the rest, asking `Completer::preferences` what the context prefers.
+//! 6. `Completer::tag_with_context` tags what the context prefers
+//!    (`preferences.rs`); the generators tagged the rest as they gathered
+//!    (a join along a key the query already uses is a `SecondaryJoin`).
+//! 7. `matching::rank` drops what doesn't match the word typed and sorts
+//!    the rest by one key per suggestion, built from those tags.
 //!
 //! # Gathering, reading, ordering
 //!
@@ -47,15 +50,17 @@
 //!   statement through its tokens (`crate::tokens::Tokens`), never its raw
 //!   text, so a keyword inside a string, a comment or a quoted name is never
 //!   taken for the statement's own;
-//! - *decide order*: the `*_first` and `order_*` functions reorder one
-//!   generator's list; `preferences.rs` and `matching.rs` order the whole
-//!   menu. `matching.rs` explains how these layers combine.
+//! - *tag* what decides order: the `tag_*` functions give a generator's
+//!   suggestions their `matching::Reason`s, `preferences.rs` tags what the
+//!   context prefers, and `matching.rs` sorts by them alone, explaining how.
 //!
 //! # Changing a ranking rule
 //!
 //! Find the rule from a corpus case that shows it (`tests/completion/`),
-//! run the case you have in mind through the probe (`tests/corpus.rs` says
-//! how), change the rule, and run the corpus: the pass count must not drop.
+//! run the case you have in mind through the probe with `PROBE_WHY=1`
+//! (`tests/corpus.rs` says how) to see each suggestion's reasons, change
+//! the rule or its `matching::Reason`, and run the corpus: the pass count
+//! must not drop.
 //! A rule that is a judgement call gets a line in
 //! `docs/discussions/completion-rulings.md`, and its comment says why in
 //! the terms of the person typing.
@@ -93,7 +98,8 @@
 //! - `identifiers.rs`: writing a name bare or quoted; schema and window names.
 //! - `catalog.rs`: tables beyond the schema: created by the script, or built in.
 //! - `trigger.rs`: `NEW` and `OLD` inside a trigger.
-//! - `matching.rs`: matching what's typed, and the final order of the menu.
+//! - `matching.rs`: matching what's typed, the reasons a suggestion ranks
+//!   where it does, and the one sort key the menu is ordered by.
 //! - `preferences.rs`: what the context prefers among equal matches, and
 //!   whether aggregates are allowed here.
 //! - `routine.rs`: the SQL inside a function's dollar-quoted body.
@@ -124,7 +130,7 @@ use crate::schema::{Relation, Schema};
 use crate::scope::Scope;
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind};
-use matching::rank;
+use matching::{Reason, Score, rank};
 use statement::Statement;
 
 /// One suggestion in the menu.
@@ -139,6 +145,8 @@ pub struct Suggestion {
     pub detail: String,
     /// What it names, for ordering suggestions without reading their labels.
     names: Names,
+    /// Why it ranks where it does, tagged where it's gathered.
+    score: Score,
 }
 
 /// What a suggestion names, when ordering it needs to know. Where in the
@@ -159,6 +167,18 @@ enum Names {
 }
 
 impl Suggestion {
+    /// Why it ranks where it does, in words: `match 1 · Column ·
+    /// AlreadySelected`. For the probe.
+    #[doc(hidden)]
+    pub fn why(&self) -> String {
+        matching::explain(self)
+    }
+
+    /// Adds a reason to rank it by.
+    fn tag(&mut self, reason: Reason) {
+        self.score.add(reason);
+    }
+
     /// The column it names, if it names one.
     fn column(&self) -> Option<&str> {
         match self.names {
@@ -177,8 +197,8 @@ impl Suggestion {
     }
 }
 
-/// What a suggestion is. Declared in menu order: among equally good
-/// matches, an earlier kind comes first (`matching::rank`).
+/// What a suggestion is. Which kind leads among equal matches is
+/// `matching::kind_order`'s to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SuggestionKind {
     /// One of the values a column allows (an enum's, or a `CHECK`'s): only
@@ -357,10 +377,7 @@ fn complete_in(
         });
     }
 
-    let preferences = completer.preferences();
-    rank(&mut suggestions, &scope.prefix, |suggestion| {
-        preferences.prefer(suggestion)
-    });
+    rank(&mut suggestions, &scope.prefix);
     suggestions.truncate(MAX_SUGGESTIONS);
 
     // Accepting mid-word replaces the whole word, not just the part before the cursor.
@@ -435,10 +452,33 @@ impl<'a> Completer<'a> {
 impl Completer<'_> {
     /// Everything that may go at the cursor, unranked: what [`Completer::wanted`] asks for.
     fn candidates(&self) -> Vec<Suggestion> {
-        self.wanted()
+        let mut suggestions: Vec<Suggestion> = self
+            .wanted()
             .iter()
             .flat_map(|want| self.gather(want))
-            .collect()
+            .collect();
+        self.tag_with_context(&mut suggestions);
+        suggestions
+    }
+
+    /// Tags what the context prefers, and while a table's name is typed,
+    /// how many words each table's has: `issues` before `issue_events`.
+    fn tag_with_context(&self, suggestions: &mut [Suggestion]) {
+        let preferences = self.preferences();
+        let typing = !self.scope.prefix.is_empty();
+        for suggestion in suggestions {
+            if let Some(reason) = preferences.reason_for(suggestion) {
+                suggestion.tag(reason);
+            }
+            let is_table = matches!(
+                suggestion.kind,
+                SuggestionKind::Table | SuggestionKind::View
+            );
+            if typing && is_table {
+                let words = suggestion.label.split('_').count();
+                suggestion.score.set_words(words);
+            }
+        }
     }
 }
 

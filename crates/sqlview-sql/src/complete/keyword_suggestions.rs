@@ -2,7 +2,7 @@
 //! lists of keywords offered at the start of a statement, after a table, and
 //! where an expression begins.
 
-use super::{Completer, Names, Suggestion, SuggestionKind};
+use super::{Completer, Names, Score, Suggestion, SuggestionKind};
 use crate::Dialect;
 
 impl Completer<'_> {
@@ -39,6 +39,7 @@ impl Completer<'_> {
             kind,
             detail: String::new(),
             names: Names::Nothing,
+            score: Score::default(),
         }
     }
 
@@ -52,6 +53,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Expected,
                 detail: String::new(),
                 names: Names::Nothing,
+                score: Score::default(),
             })
             .collect()
     }

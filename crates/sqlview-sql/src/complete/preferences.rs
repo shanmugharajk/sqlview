@@ -1,7 +1,7 @@
 //! What the context prefers when several suggestions match equally well.
 //!
 //! The matcher ([`super::matching`]) ranks by how well a suggestion fits
-//! what's typed. This adds
+//! what's typed. This tags, as reasons that outrank a suggestion's kind,
 //! what an expert would reach for at this spot:
 //!
 //! - a value of the type expected: after `expires_at < `, other timestamps
@@ -11,6 +11,7 @@
 //!   at all, since they aren't allowed there;
 //! - after `timestamp - `, `INTERVAL`.
 
+use super::matching::Reason;
 use super::{Completer, Suggestion, SuggestionKind};
 use crate::clause::Clause;
 
@@ -125,34 +126,40 @@ pub(super) struct Preferences {
 }
 
 impl Preferences {
-    /// Whether `suggestion` is what the context wants first.
-    ///
-    /// Ranking asks this many times per suggestion, so it reads names in
-    /// place, in any case, without making lowercase copies.
-    pub(super) fn prefer(&self, suggestion: &Suggestion) -> bool {
+    /// The reason the context prefers `suggestion`, if it does.
+    pub(super) fn reason_for(&self, suggestion: &Suggestion) -> Option<Reason> {
         let name = suggestion.label.trim_end_matches("()");
         let is = |words: &[&str]| words.iter().any(|word| word.eq_ignore_ascii_case(name));
         match suggestion.kind {
-            // A CTE defined right here is likelier than a table of a similar name.
             SuggestionKind::Table | SuggestionKind::View => {
-                (self.ctes_first && suggestion.is_cte())
-                    || self
+                if self.ctes_first && suggestion.is_cte() {
+                    Some(Reason::CteHere)
+                } else {
+                    let has_written_columns = self
                         .tables
                         .iter()
-                        .any(|table| table.eq_ignore_ascii_case(&suggestion.label))
+                        .any(|table| table.eq_ignore_ascii_case(&suggestion.label));
+                    has_written_columns.then_some(Reason::HasWrittenColumns)
+                }
             }
-            SuggestionKind::Function if self.aggregates => is(AGGREGATES),
+            SuggestionKind::Function if self.aggregates => {
+                is(AGGREGATES).then_some(Reason::Aggregate)
+            }
             SuggestionKind::Function => {
-                self.family == Some(Family::Temporal)
-                    && is(&["now", "current_timestamp", "current_date"])
+                let fits = self.family == Some(Family::Temporal)
+                    && is(&["now", "current_timestamp", "current_date"]);
+                fits.then_some(Reason::FitsType)
             }
             SuggestionKind::Keyword | SuggestionKind::Expected => {
-                (self.family == Some(Family::Boolean) && is(&["true", "false"]))
-                    || (self.interval && is(&["interval"]))
+                if self.family == Some(Family::Boolean) && is(&["true", "false"]) {
+                    Some(Reason::FitsType)
+                } else {
+                    (self.interval && is(&["interval"])).then_some(Reason::Interval)
+                }
             }
             SuggestionKind::Column => {
                 let column = suggestion.column().unwrap_or_default();
-                self.family.is_some()
+                let fits = self.family.is_some()
                     && !self.assigning
                     && Family::of(&suggestion.detail) == self.family
                     && !self
@@ -160,9 +167,10 @@ impl Preferences {
                         .as_deref()
                         .is_some_and(|compared| compared.eq_ignore_ascii_case(column))
                     // A key is a number, not a quantity: `sum(id)` means nothing.
-                    && !(self.family == Some(Family::Number) && is_key_name(column))
+                    && !(self.family == Some(Family::Number) && is_key_name(column));
+                fits.then_some(Reason::FitsType)
             }
-            _ => false,
+            _ => None,
         }
     }
 }

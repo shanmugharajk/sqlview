@@ -2,7 +2,7 @@
 //! suggestions that are plain names, neither tables nor columns: schemas or
 //! attached databases, and the windows a statement names.
 
-use super::{Completer, Names, Suggestion, SuggestionKind};
+use super::{Completer, Names, Score, Suggestion, SuggestionKind};
 use crate::Dialect;
 
 impl Completer<'_> {
@@ -46,6 +46,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Schema,
                 detail: String::new(),
                 names: Names::Nothing,
+                score: Score::default(),
             })
             .collect()
     }
@@ -63,6 +64,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Schema,
                 detail: String::new(),
                 names: Names::Nothing,
+                score: Score::default(),
             })
             .collect()
     }
@@ -87,6 +89,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Alias,
                 detail: "window".into(),
                 names: Names::Nothing,
+                score: Score::default(),
             })
             .collect()
     }

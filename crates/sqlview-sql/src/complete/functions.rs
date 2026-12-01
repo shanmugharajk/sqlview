@@ -1,7 +1,7 @@
 //! Functions and type names: the dialect's built-in ones, and the database's
 //! own functions from the schema.
 
-use super::{Completer, Names, Suggestion, SuggestionKind};
+use super::{Completer, Names, Score, Suggestion, SuggestionKind};
 use crate::Dialect;
 use crate::schema::Function;
 
@@ -24,6 +24,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Function,
                 detail: String::new(),
                 names: Names::Nothing,
+                score: Score::default(),
             }
         });
         let default = self.dialect.default_namespace();
@@ -82,6 +83,7 @@ impl Completer<'_> {
             kind: SuggestionKind::Function,
             detail: format!("({}) → {}", function.arguments, function.result),
             names: Names::Nothing,
+            score: Score::default(),
         }
     }
 
@@ -99,6 +101,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Keyword,
                 detail: "type".into(),
                 names: Names::Nothing,
+                score: Score::default(),
             })
             .collect()
     }

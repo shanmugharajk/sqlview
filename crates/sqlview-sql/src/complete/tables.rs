@@ -1,6 +1,6 @@
 //! Tables, views, CTEs and schemas, after `FROM`, `JOIN`, `UPDATE` and the like.
 
-use super::{Completer, Names, Suggestion, SuggestionKind};
+use super::{Completer, Names, Reason, Score, Suggestion, SuggestionKind};
 use crate::TokenKind;
 use crate::schema::{Relation, RelationKind};
 
@@ -23,13 +23,13 @@ impl Completer<'_> {
             first_link.entry(*table).or_insert(index);
         }
         let mut tables = self.tables();
-        tables.sort_by_cached_key(|suggestion| {
-            suggestion
+        for table in &mut tables {
+            let link = table
                 .namespace()
-                .and_then(|namespace| first_link.get(&(namespace, suggestion.label.as_str())))
-                .copied()
-                .unwrap_or(usize::MAX)
-        });
+                .and_then(|namespace| first_link.get(&(namespace, table.label.as_str())))
+                .copied();
+            table.score.set_order(link.unwrap_or(usize::MAX));
+        }
         tables
     }
 
@@ -129,14 +129,17 @@ impl Completer<'_> {
                     kind: SuggestionKind::Schema,
                     detail: "schema".into(),
                     names: Names::Nothing,
+                    score: Score::default(),
                 }),
         );
-        // Tables on the search path before the same names elsewhere.
-        suggestions.sort_by_key(|suggestion| {
-            suggestion
+        for suggestion in &mut suggestions {
+            let off_path = suggestion
                 .namespace()
-                .is_some_and(|namespace| namespace != default)
-        });
+                .is_some_and(|namespace| namespace != default);
+            if off_path {
+                suggestion.tag(Reason::OffSearchPath);
+            }
+        }
         suggestions
     }
 
@@ -149,6 +152,7 @@ impl Completer<'_> {
                 kind: SuggestionKind::Table,
                 detail: "CTE".into(),
                 names: Names::Cte,
+                score: Score::default(),
             })
             .collect()
     }
@@ -172,6 +176,7 @@ impl Completer<'_> {
                 kind: relation_kind(relation),
                 detail: namespace.to_string(),
                 names: Names::Table,
+                score: Score::default(),
             }
         })
     }
@@ -194,6 +199,7 @@ impl Completer<'_> {
                     kind: SuggestionKind::Function,
                     detail: namespace.clone(),
                     names: Names::Nothing,
+                    score: Score::default(),
                 });
             }
             Some(Suggestion {
@@ -202,6 +208,7 @@ impl Completer<'_> {
                 kind: relation_kind(relation),
                 detail: namespace.clone(),
                 names: Names::Table,
+                score: Score::default(),
             })
         })
     }

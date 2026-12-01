@@ -10,7 +10,8 @@
 
 use super::matching::rank;
 use super::{
-    ColumnOf, Completer, Completions, Names, Statement, Suggestion, SuggestionKind, extra_relations,
+    ColumnOf, Completer, Completions, Names, Score, Statement, Suggestion, SuggestionKind,
+    extra_relations,
 };
 use crate::quoting::is_closed;
 use crate::schema::Schema;
@@ -99,9 +100,10 @@ pub(super) fn inside_string(
             kind: SuggestionKind::Value,
             detail: type_name.to_lowercase(),
             names: Names::Nothing,
+            score: Score::default(),
         })
         .collect();
-    rank(&mut suggestions, &text[content_start..cursor], |_| false);
+    rank(&mut suggestions, &text[content_start..cursor]);
     Some(Completions {
         replace: content_start..replace_end,
         suggestions,
@@ -126,6 +128,7 @@ impl<'a> Completer<'a> {
                 kind: SuggestionKind::Value,
                 detail: type_name.to_lowercase(),
                 names: Names::Nothing,
+                score: Score::default(),
             })
             .collect()
     }

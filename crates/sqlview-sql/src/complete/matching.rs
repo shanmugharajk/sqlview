@@ -1,65 +1,323 @@
 //! Matching what's typed, and the final order of the menu.
 //!
-//! Why one suggestion comes before another is decided in three layers, each
-//! only breaking the ties the one before it leaves:
+//! Every suggestion carries a [`Score`]: the [`Reason`]s it was tagged with
+//! where it was gathered (a key's partner, a column already selected), and
+//! for some, a number of words or an order of their own. [`rank`] drops what
+//! doesn't match what's typed and sorts the rest by one key, [`SortKey`],
+//! compared field by field:
 //!
-//! 1. **How well it matches what's typed** ([`rank`], here): a prefix beats
-//!    a word's prefix, which beats initials, then letters in order, then a
-//!    typo. Suggestions that don't match at all are dropped.
-//! 2. **What the context prefers** ([`super::preferences`]): among equal
-//!    matches, a value of the expected type, aggregates in `HAVING`, and so on;
-//!    then the kind of suggestion, and for tables the shorter name ([`rank`]).
-//! 3. **The order each generator made them in**: the sort here is stable, so
-//!    when matching and preferences tie, the generator's own order stands.
-//!    Generators put what fits the clause first: the column being compared
-//!    with (`compared_column_first` in `columns.rs`), the selected columns
-//!    in `GROUP BY` (`order_for_clause`), a table's columns in their
-//!    declared order, the join to the awaited alias first (`joins.rs`).
-//!    A generator that reorders in several passes (the `*_first` and
-//!    `order_*` functions) sorts stably each time, so its last pass decides
-//!    and the earlier ones only break that pass's ties.
+//! 1. how well it matches what's typed ([`match_quality`]);
+//! 2. what the context prefers ([`Tier::Context`] reasons): a value of the
+//!    expected type, an aggregate in `HAVING`;
+//! 3. its kind ([`kind_order`]): an allowed value, then an expected keyword,
+//!    a join, a column, …;
+//! 4. for a table being typed, fewer words (`issues` before `issue_events`);
+//! 5. the order its generator declares, where it has one: a linked table's
+//!    place among the joins;
+//! 6. what its generator knows of it ([`Tier::Fit`] reasons): already
+//!    selected, a sort key, a key's sibling;
+//! 7. the order it was gathered in.
 //!
-//! The judgement calls behind these orders, and why each was made, are in
-//! `docs/discussions/completion-rulings.md`.
+//! So "why does A beat B" is answered by comparing their sort keys; the
+//! probe prints them (`PROBE_WHY=1`, see `tests/corpus.rs`). The judgement
+//! calls behind the reasons are in `docs/discussions/completion-rulings.md`.
+
+use std::cmp::Reverse;
+use std::fmt;
 
 use super::{Suggestion, SuggestionKind};
 
-/// Orders suggestions best first, dropping those that don't match what's typed.
+/// Why a suggestion ranks where it does, beyond how well it matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reason {
+    // What the context prefers: these outrank a suggestion's kind, and weigh the same.
+    /// Of the type the value wants: a timestamp after `expires_at <`, `true`
+    /// after `is_active =`, text inside `lower(`, `now()` for a timestamp.
+    FitsType,
+    /// An aggregate, in `HAVING`, which filters on them.
+    Aggregate,
+    /// `INTERVAL`, after `timestamp -` or `+`.
+    Interval,
+    /// A table having the most of the columns the query already names.
+    HasWrittenColumns,
+    /// A CTE defined right here, likelier than a table of a similar name.
+    CteHere,
+
+    // What the generator knows: these break ties among one kind, most telling first.
+    /// A join to an alias the query uses but hasn't defined: you've said which table.
+    AwaitedAlias,
+    /// A join condition along the key the join's alias names (`assignee`, `inviter`).
+    AliasNamesKey,
+    /// A recursive CTE joining itself, inside its own body: the point of it.
+    JoinsItself,
+    /// Another key to a table one key already joins (`reporter_id` once
+    /// `assignee_id` is used): likelier than the used one again.
+    OtherKeyToSameTable,
+    /// Along a key the query already uses, or to a CTE: less likely than a fresh join.
+    SecondaryJoin,
+    /// A select list's own name (`headcount`) as a query's first sort key.
+    OutputName,
+    /// `x.reporter_id = x.|`: another key of the row to the same table.
+    SiblingKey,
+    /// `x.reporter_id = x.|`: the column compared, never wanted against itself.
+    ComparedItself,
+    /// Already in this `GROUP BY`: not wanted twice.
+    AlreadyGrouped,
+    /// Selected, in `GROUP BY`: what it needs.
+    SelectedForGrouping,
+    /// Already selected, in a select list: rarely wanted twice.
+    AlreadySelected,
+    /// Already in this `ORDER BY`.
+    AlreadySorted,
+    /// A query's first sort key: an explicit sort key (`position`, `order_index`).
+    SortKeyName,
+    /// A query's first sort key: a timestamp, next likeliest.
+    Timestamp,
+    /// The primary key: what `REFERENCES t (` and `WHERE x.` usually want.
+    PrimaryKey,
+    /// `WHERE x.`: a column with allowed values (a status), often filtered on.
+    HasAllowedValues,
+    /// `coalesce(t.assignee_id, |`: another key to the same table, a usual fallback.
+    FallbackKey,
+    /// `x IN (SELECT |`: the inner key pointing back at the outer one.
+    BackReference,
+    /// Named like the column compared or assigned: `TrackId = NEW.|`.
+    LikeNamed,
+    /// `DO UPDATE SET |`: in the conflict key, which rarely changes.
+    ConflictKey,
+    /// `ON CONFLICT (|`, `DO UPDATE SET |`: one of the columns just inserted.
+    Inserted,
+    /// `INSERT INTO t (|`: a generated integer key, almost never written.
+    GeneratedKey,
+    /// `UPDATE t SET |`: a key, which rarely changes.
+    KeyColumn,
+    /// A table outside the search path, behind those of the same name on it.
+    OffSearchPath,
+}
+
+/// Which part of the sort key a reason counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tier {
+    /// Ahead of the suggestion's kind.
+    Context,
+    /// Among suggestions of one kind.
+    Fit,
+}
+
+impl Reason {
+    /// The part of the sort key it counts in, how much it weighs there (a
+    /// higher weight outranks all lower ones together), and whether it
+    /// raises the suggestion or lowers it. Reasons sharing a weight never
+    /// meet on one suggestion.
+    const fn rule(self) -> (Tier, u32, bool) {
+        use Reason::*;
+        let (raises, lowers) = (true, false);
+        match self {
+            FitsType | Aggregate | Interval | HasWrittenColumns | CteHere => {
+                (Tier::Context, 0, raises)
+            }
+            AwaitedAlias => (Tier::Fit, 22, raises),
+            AliasNamesKey => (Tier::Fit, 21, raises),
+            JoinsItself => (Tier::Fit, 20, raises),
+            OtherKeyToSameTable => (Tier::Fit, 19, raises),
+            SecondaryJoin => (Tier::Fit, 18, lowers),
+            OutputName => (Tier::Fit, 17, raises),
+            SiblingKey => (Tier::Fit, 16, raises),
+            ComparedItself => (Tier::Fit, 15, lowers),
+            AlreadyGrouped => (Tier::Fit, 14, lowers),
+            SelectedForGrouping => (Tier::Fit, 13, raises),
+            AlreadySelected => (Tier::Fit, 12, lowers),
+            AlreadySorted => (Tier::Fit, 11, lowers),
+            SortKeyName => (Tier::Fit, 10, raises),
+            Timestamp => (Tier::Fit, 9, raises),
+            PrimaryKey => (Tier::Fit, 8, raises),
+            HasAllowedValues => (Tier::Fit, 7, raises),
+            FallbackKey => (Tier::Fit, 6, raises),
+            BackReference => (Tier::Fit, 5, raises),
+            LikeNamed => (Tier::Fit, 4, raises),
+            ConflictKey => (Tier::Fit, 3, lowers),
+            Inserted => (Tier::Fit, 2, raises),
+            GeneratedKey | KeyColumn => (Tier::Fit, 1, lowers),
+            OffSearchPath => (Tier::Fit, 0, lowers),
+        }
+    }
+
+    const ALL: [Reason; 29] = {
+        use Reason::*;
+        [
+            FitsType,
+            Aggregate,
+            Interval,
+            HasWrittenColumns,
+            CteHere,
+            AwaitedAlias,
+            AliasNamesKey,
+            JoinsItself,
+            OtherKeyToSameTable,
+            SecondaryJoin,
+            OutputName,
+            SiblingKey,
+            ComparedItself,
+            AlreadyGrouped,
+            SelectedForGrouping,
+            AlreadySelected,
+            AlreadySorted,
+            SortKeyName,
+            Timestamp,
+            PrimaryKey,
+            HasAllowedValues,
+            FallbackKey,
+            BackReference,
+            LikeNamed,
+            ConflictKey,
+            Inserted,
+            GeneratedKey,
+            KeyColumn,
+            OffSearchPath,
+        ]
+    };
+}
+
+/// What ranks a suggestion beyond how well it matches, tagged where it's gathered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Score {
+    /// One bit per [`Reason`] it has.
+    reasons: u32,
+    /// For a table while its name is typed: how many words the name has.
+    words: u8,
+    /// The order its generator declares, where gather order isn't it: a
+    /// linked table's place among the joins. Lower first.
+    order: u16,
+    /// How well it matched what's typed, recorded by [`rank`] for the probe.
+    matched: u8,
+}
+
+impl Score {
+    pub(super) fn add(&mut self, reason: Reason) {
+        self.reasons |= 1 << reason as u32;
+    }
+
+    fn has(&self, reason: Reason) -> bool {
+        self.reasons & (1 << reason as u32) != 0
+    }
+
+    pub(super) fn set_words(&mut self, words: usize) {
+        self.words = u8::try_from(words).unwrap_or(u8::MAX);
+    }
+
+    pub(super) fn set_order(&mut self, order: usize) {
+        self.order = u16::try_from(order).unwrap_or(u16::MAX);
+    }
+
+    fn reasons(&self) -> impl Iterator<Item = Reason> + '_ {
+        Reason::ALL.into_iter().filter(|reason| self.has(*reason))
+    }
+
+    /// How much its reasons in `tier` weigh together: higher is better.
+    fn weight(&self, tier: Tier) -> i64 {
+        let (mut raised, mut lowered) = (0i64, 0i64);
+        for (reason_tier, weight, raises) in self.reasons().map(Reason::rule) {
+            if reason_tier == tier && raises {
+                raised |= 1 << weight;
+            } else if reason_tier == tier {
+                lowered |= 1 << weight;
+            }
+        }
+        raised - lowered
+    }
+}
+
+/// The key a suggestion is sorted by, field by field: the module's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SortKey {
+    quality: u8,
+    context: Reverse<i64>,
+    kind: u8,
+    words: u8,
+    order: u16,
+    fit: Reverse<i64>,
+}
+
+impl SortKey {
+    fn of(suggestion: &Suggestion) -> SortKey {
+        let score = &suggestion.score;
+        SortKey {
+            quality: score.matched,
+            context: Reverse(score.weight(Tier::Context)),
+            kind: kind_order(suggestion.kind),
+            words: score.words,
+            order: score.order,
+            fit: Reverse(score.weight(Tier::Fit)),
+        }
+    }
+}
+
+/// Among equally preferred suggestions, which kind leads: an allowed value
+/// (only those can go there), a keyword the grammar expects, a join from a
+/// key, then names, functions and other keywords.
+pub(super) fn kind_order(kind: SuggestionKind) -> u8 {
+    match kind {
+        SuggestionKind::Value => 0,
+        SuggestionKind::Expected => 1,
+        SuggestionKind::Join => 2,
+        SuggestionKind::Column => 3,
+        SuggestionKind::Alias => 4,
+        SuggestionKind::Table => 5,
+        SuggestionKind::View => 6,
+        SuggestionKind::Schema => 7,
+        SuggestionKind::Function => 8,
+        SuggestionKind::Keyword => 9,
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+/// A suggestion's sort key in words, for the probe: `match 1 · Column ·
+/// AlreadySelected`.
+pub(super) fn explain(suggestion: &Suggestion) -> String {
+    let score = &suggestion.score;
+    let mut parts = vec![format!("match {}", score.matched)];
+    let named = |tier: Tier| {
+        score
+            .reasons()
+            .filter(move |reason| reason.rule().0 == tier)
+            .map(|reason| reason.to_string())
+    };
+    parts.extend(named(Tier::Context));
+    parts.push(format!("{:?}", suggestion.kind));
+    if score.words > 0 {
+        parts.push(format!("{} words", score.words));
+    }
+    if score.order > 0 {
+        parts.push(format!("order {}", score.order));
+    }
+    parts.extend(named(Tier::Fit));
+    parts.join(" · ")
+}
+
+/// Orders suggestions best first by their [`SortKey`], dropping those that
+/// don't match what's typed. Ties keep the order they were gathered in.
 ///
 /// A suggestion matches when what's typed is a prefix of it (best), a prefix
 /// of one of its words, its initials (`pm` → `project_members`), its letters
 /// in order (`ordln` → `order_lines`), or it with one slip of the fingers
 /// (`emploeyes` → `employees`). Quotes don't count.
-/// Among equal matches, what the context `prefers` comes first, then the kind
-/// that fits better, then, for tables, the shorter name (`iss` → `issues`
-/// before `issue_events`); otherwise the natural order stays: a table's
-/// columns in the table's order.
-pub(super) fn rank(
-    suggestions: &mut Vec<Suggestion>,
-    typed: &str,
-    prefers: impl Fn(&Suggestion) -> bool,
-) {
-    let mut scored: Vec<(u8, Suggestion)> = suggestions
+pub(super) fn rank(suggestions: &mut Vec<Suggestion>, typed: &str) {
+    let mut keyed: Vec<(SortKey, Suggestion)> = suggestions
         .drain(..)
-        .filter_map(|suggestion| Some((match_quality(&suggestion, typed)?, suggestion)))
+        .filter_map(|suggestion| {
+            let mut suggestion = suggestion;
+            suggestion.score.matched = match_quality(&suggestion, typed)?;
+            Some((SortKey::of(&suggestion), suggestion))
+        })
         .collect();
-    let is_table = |suggestion: &Suggestion| {
-        matches!(
-            suggestion.kind,
-            SuggestionKind::Table | SuggestionKind::View
-        )
-    };
-    scored.sort_by_key(|(score, suggestion)| {
-        // `issues` before `issue_events`: fewer words is the likelier table.
-        let shortness = if is_table(suggestion) && !typed.is_empty() {
-            suggestion.label.split('_').count()
-        } else {
-            0
-        };
-        (*score, !prefers(suggestion), suggestion.kind, shortness)
-    });
-    scored.dedup_by(|(_, a), (_, b)| a.insert == b.insert);
-    suggestions.extend(scored.into_iter().map(|(_, suggestion)| suggestion));
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.dedup_by(|(_, a), (_, b)| a.insert == b.insert);
+    suggestions.extend(keyed.into_iter().map(|(_, suggestion)| suggestion));
 }
 
 /// Lower is better; `None` means no match.
