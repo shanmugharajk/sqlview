@@ -333,7 +333,6 @@ has: PlaylistTrack pt ON pt.TrackId = td.TrackId
 SELECT * FROM archive.Play ap JOIN |
 has: Track t ON t.TrackId = ap.TrackId
 has: Listener l ON l.ListenerId = ap.ListenerId
-gap: declined: no key is declared, and joins guessed from column names alone are out of scope
 SELECT * FROM Track t NAT|
 first: NATURAL JOIN
 # A natural join takes no condition.

@@ -3,7 +3,8 @@
 //! The suggestions that make this worth having:
 //! - after `alias.`, exactly that table's columns;
 //! - in a select list, every visible column, qualified where a name is ambiguous;
-//! - after `JOIN`, whole `table alias ON …` clauses built from foreign keys;
+//! - after `JOIN`, whole `table alias ON …` clauses built from foreign keys,
+//!   declared or, where none are, guessed from column names;
 //! - after `ON`, the foreign-key conditions between the newest table and the others.
 //!
 //! # How a keystroke flows
@@ -93,6 +94,8 @@
 //!   provides; subqueries, CTEs and views seen as tables, with their keys.
 //! - `joins.rs`: join clauses, `ON` conditions, and the other end of a
 //!   foreign key while typing a column (`key_partners`).
+//! - `keys.rs`: the foreign keys joins follow: declared, or guessed from a
+//!   column's name where none is declared.
 //! - `values.rs`: the values an enum or `CHECK` allows, and which column a
 //!   value is compared with.
 //! - `functions.rs`: functions and type names.
@@ -111,6 +114,7 @@ mod columns;
 mod functions;
 mod identifiers;
 mod joins;
+mod keys;
 mod keyword_suggestions;
 mod matching;
 mod next;

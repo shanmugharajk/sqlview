@@ -1,0 +1,36 @@
+# A SQLite database that declares no foreign keys, as many do. Keys are
+# guessed from column names (`CustomerId` → `Customer`), only where exactly
+# one table fits and its primary key is one column.
+dialect sqlite
+table main.Customer: CustomerId integer pk, Name text, Email text
+table main.Invoice: InvoiceId integer pk, CustomerId integer, Total real, IssuedAt text
+table main.InvoiceLine: InvoiceLineId integer pk, InvoiceId integer, TrackId integer, Quantity integer
+table main.Track: TrackId integer pk, Title text, GenreID integer
+table main.Genre: GenreId integer pk, Name text
+# No primary key: nothing can be guessed to point at it.
+table main.Tag: TagId integer, Name text
+table main.Note: NoteId integer pk, TagId integer, Body text, invoice_id integer
+
+== Joins guessed from names
+SELECT * FROM Invoice i JOIN |
+first: Customer c ON c.CustomerId = i.CustomerId
+has: InvoiceLine il ON il.InvoiceId = i.InvoiceId
+SELECT * FROM Customer c JOIN |
+first: Invoice i ON i.CustomerId = c.CustomerId
+# `GenreID`, whatever the case of its `ID`.
+SELECT * FROM Track t JOIN |
+first: Genre g ON g.GenreId = t.GenreID
+# A snake_case column in a PascalCase database.
+SELECT * FROM Note n JOIN |
+first: Invoice i ON i.InvoiceId = n.invoice_id
+not: Tag t ON t.TagId = n.TagId
+
+== Conditions and partners
+SELECT * FROM Invoice i JOIN Customer c ON |
+first: c.CustomerId = i.CustomerId
+SELECT * FROM InvoiceLine il JOIN Track t ON |
+first: t.TrackId = il.TrackId
+SELECT * FROM Invoice i JOIN Customer c ON i.CustomerId = |
+first: c.CustomerId
+SELECT * FROM Invoice i JOIN Customer c ON c.CustomerId = |
+first: i.CustomerId

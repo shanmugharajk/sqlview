@@ -46,6 +46,9 @@ pub(super) enum Reason {
     CteHere,
 
     // What the generator knows: these break ties among one kind, most telling first.
+    /// Along a key guessed from a column's name: behind every declared key,
+    /// since a confident wrong join costs more than a missing one.
+    GuessedKey,
     /// A join to an alias the query uses but hasn't defined: you've said which table.
     AwaitedAlias,
     /// A join condition along the key the join's alias names (`assignee`, `inviter`).
@@ -118,6 +121,7 @@ impl Reason {
             FitsType | Aggregate | Interval | HasWrittenColumns | CteHere => {
                 (Tier::Context, 0, raises)
             }
+            GuessedKey => (Tier::Fit, 23, lowers),
             AwaitedAlias => (Tier::Fit, 22, raises),
             AliasNamesKey => (Tier::Fit, 21, raises),
             JoinsItself => (Tier::Fit, 20, raises),
@@ -144,7 +148,7 @@ impl Reason {
         }
     }
 
-    const ALL: [Reason; 29] = {
+    const ALL: [Reason; 30] = {
         use Reason::*;
         [
             FitsType,
@@ -152,6 +156,7 @@ impl Reason {
             Interval,
             HasWrittenColumns,
             CteHere,
+            GuessedKey,
             AwaitedAlias,
             AliasNamesKey,
             JoinsItself,

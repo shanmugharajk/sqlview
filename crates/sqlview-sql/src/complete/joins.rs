@@ -1,5 +1,7 @@
 //! Joins from foreign keys: whole `JOIN` clauses, `ON` conditions and `USING` lists.
+//! The keys are declared, or guessed from column names (`keys.rs`).
 
+use super::keys::Key;
 use super::sources::innermost_group;
 use super::{Completer, Names, Reason, Score, Suggestion, SuggestionKind};
 use crate::schema::{ForeignKey, Relation};
@@ -59,7 +61,7 @@ impl<'a> Completer<'a> {
             let (cte_namespace, cte_relation) = self.cte_relation(cte);
             let inside_it = cte.body.start <= self.scope.prefix_start
                 && self.scope.prefix_start <= cte.body.end;
-            let links = links_between(
+            let links = self.links_between(
                 table.namespace,
                 table.relation,
                 &cte_namespace,
@@ -148,7 +150,7 @@ impl<'a> Completer<'a> {
         let alias = unique_alias(name, &aliases.taken, self.dialect);
         let condition = link.condition(&alias, table.reference, |name| self.identifier(name));
         let clause = format!("{written} {alias} {} {condition}", self.keyword_case("ON"));
-        let mut suggestion = join_suggestion(clause);
+        let mut suggestion = join_suggestion(clause, link);
         let awaited = aliases
             .awaited
             .iter()
@@ -193,46 +195,46 @@ impl<'a> Completer<'a> {
     /// The tables `relation` joins to along a foreign key, as (namespace,
     /// table, link from that table to `relation`): first those its own keys
     /// point at, in declaration order, then those whose keys point at it.
+    /// Links along declared keys come before guessed ones.
     pub(super) fn links_from(
         &self,
         namespace: &str,
         relation: &'a Relation,
     ) -> Vec<(&'a str, &'a Relation, Link)> {
         let mut links = Vec::new();
-        for key in &relation.foreign_keys {
+        for key in self.keys_of(relation) {
+            let foreign = &key.foreign;
             let Some((target_namespace, target)) =
                 self.schema
                     .relations()
                     .find(|(candidate_namespace, candidate)| {
-                        candidate_namespace.eq_ignore_ascii_case(&key.referenced_namespace)
+                        candidate_namespace.eq_ignore_ascii_case(&foreign.referenced_namespace)
                             && candidate
                                 .name
-                                .eq_ignore_ascii_case(&key.referenced_relation)
+                                .eq_ignore_ascii_case(&foreign.referenced_relation)
                     })
             else {
                 continue;
             };
-            let pairs = referenced_columns(key, target)
+            let pairs = referenced_columns(foreign, target)
                 .into_iter()
-                .zip(key.columns.iter().cloned())
+                .zip(foreign.columns.iter().cloned())
                 .collect();
-            links.push((target_namespace, target, Link { pairs }));
+            links.push((target_namespace, target, Link::along(&key, pairs)));
         }
         for (candidate_namespace, candidate) in self.schema.relations() {
-            for key in candidate
-                .foreign_keys
-                .iter()
-                .filter(|key| points_at(key, namespace, relation))
-            {
+            for key in self.keys_to(candidate, namespace, relation) {
                 let pairs = key
+                    .foreign
                     .columns
                     .iter()
                     .cloned()
-                    .zip(referenced_columns(key, relation))
+                    .zip(referenced_columns(&key.foreign, relation))
                     .collect();
-                links.push((candidate_namespace, candidate, Link { pairs }));
+                links.push((candidate_namespace, candidate, Link::along(&key, pairs)));
             }
         }
+        links.sort_by_key(|(_, _, link)| link.guessed);
         links
     }
 
@@ -269,16 +271,14 @@ impl<'a> Completer<'a> {
         other: &JoinedTable,
         conditions: &mut Vec<Suggestion>,
     ) {
-        let keys_to_newest: Vec<&ForeignKey> = other
-            .relation
-            .foreign_keys
-            .iter()
-            .filter(|key| points_at(key, newest.namespace, newest.relation))
-            .collect();
-        let a_key_is_used = keys_to_newest
-            .iter()
-            .any(|key| self.mentions_all(other.reference, key.columns.iter().map(String::as_str)));
-        let links = links_between(
+        let keys_to_newest = self.keys_to(other.relation, newest.namespace, newest.relation);
+        let a_key_is_used = keys_to_newest.iter().any(|key| {
+            self.mentions_all(
+                other.reference,
+                key.foreign.columns.iter().map(String::as_str),
+            )
+        });
+        let links = self.links_between(
             other.namespace,
             other.relation,
             newest.namespace,
@@ -294,7 +294,8 @@ impl<'a> Completer<'a> {
             let sibling_key = a_key_is_used
                 && keys_to_newest.len() > 1
                 && keys_to_newest.iter().any(|key| {
-                    key.columns
+                    key.foreign
+                        .columns
                         .iter()
                         .map(String::as_str)
                         .eq(link.second_columns())
@@ -302,7 +303,7 @@ impl<'a> Completer<'a> {
             let condition = remaining.condition(newest.reference, other.reference, |name| {
                 self.identifier(name)
             });
-            let mut suggestion = join_suggestion(condition);
+            let mut suggestion = join_suggestion(condition, &link);
             if other_side_used {
                 suggestion.tag(Reason::SecondaryJoin);
             } else if sibling_key {
@@ -324,12 +325,15 @@ impl<'a> Completer<'a> {
             .filter(|(left, right)| !self.tokens.equates((first, left), (second, right)))
             .cloned()
             .collect();
-        (!pairs.is_empty()).then_some(Link { pairs })
+        (!pairs.is_empty()).then_some(Link {
+            pairs,
+            guessed: link.guessed,
+        })
     }
 
     /// Right after `t.fk_column =`: the column the key points at, in the
     /// tables of the query (`e.id`), or the columns pointing at it. Found from
-    /// the declared key, whatever the column is called.
+    /// the key, whatever a declared one's column is called.
     pub(super) fn key_partners(&self) -> Vec<Suggestion> {
         let Some(compared) = &self.compared else {
             return Vec::new();
@@ -362,22 +366,13 @@ impl<'a> Completer<'a> {
             else {
                 continue;
             };
-            for link in links_between(owner_namespace, owner_relation, namespace, relation) {
+            for link in self.links_between(owner_namespace, owner_relation, namespace, relation) {
                 for (mine, theirs) in &link.pairs {
                     if mine.eq_ignore_ascii_case(&compared.name) {
                         let label = format!("{reference}.{theirs}");
-                        partners.push(Suggestion {
-                            insert: format!(
-                                "{}.{}",
-                                self.identifier(reference),
-                                self.identifier(theirs)
-                            ),
-                            label,
-                            kind: SuggestionKind::Join,
-                            detail: "FK".into(),
-                            names: Names::Nothing,
-                            score: Score::default(),
-                        });
+                        let insert =
+                            format!("{}.{}", self.identifier(reference), self.identifier(theirs));
+                        partners.push(link_suggestion(label, insert, &link));
                     }
                 }
             }
@@ -410,7 +405,9 @@ impl<'a> Completer<'a> {
                 else {
                     continue;
                 };
-                for link in links_between(member_namespace, member_relation, namespace, relation) {
+                for link in
+                    self.links_between(member_namespace, member_relation, namespace, relation)
+                {
                     for (mine, theirs) in link.pairs {
                         if theirs.eq_ignore_ascii_case(&compared.name) {
                             linking.push(mine);
@@ -425,7 +422,9 @@ impl<'a> Completer<'a> {
         }
         for other in others {
             if let Some((namespace, relation)) = self.joinable_table(other) {
-                for link in links_between(member_namespace, member_relation, namespace, relation) {
+                for link in
+                    self.links_between(member_namespace, member_relation, namespace, relation)
+                {
                     linking.extend(link.pairs.into_iter().map(|(mine, _)| mine));
                 }
             }
@@ -550,22 +549,26 @@ struct Aliases {
     awaited: Vec<String>,
 }
 
-/// A whole join clause or condition, from a foreign key.
-fn join_suggestion(text: String) -> Suggestion {
-    Suggestion {
-        label: text.clone(),
-        insert: text,
-        kind: SuggestionKind::Join,
-        detail: "FK".into(),
-        names: Names::Nothing,
-        score: Score::default(),
-    }
+/// A whole join clause or condition along `link`.
+fn join_suggestion(text: String, link: &Link) -> Suggestion {
+    link_suggestion(text.clone(), text, link)
 }
 
-/// Whether foreign `key` points at `relation` in `namespace`.
-fn points_at(key: &ForeignKey, namespace: &str, relation: &Relation) -> bool {
-    key.referenced_namespace.eq_ignore_ascii_case(namespace)
-        && key.referenced_relation.eq_ignore_ascii_case(&relation.name)
+/// Something joining along `link`: a clause, a condition, a key's partner.
+/// Its detail says whether the key is declared or guessed by name.
+fn link_suggestion(label: String, insert: String, link: &Link) -> Suggestion {
+    let mut suggestion = Suggestion {
+        label,
+        insert,
+        kind: SuggestionKind::Join,
+        detail: if link.guessed { "by name" } else { "FK" }.into(),
+        names: Names::Nothing,
+        score: Score::default(),
+    };
+    if link.guessed {
+        suggestion.tag(Reason::GuessedKey);
+    }
+    suggestion
 }
 
 /// Whether an alias points at a key column: the column starts with the whole
@@ -584,9 +587,19 @@ fn names_a_key(alias: &str, column: &str) -> bool {
 /// table, column in the second).
 pub(super) struct Link {
     pairs: Vec<(String, String)>,
+    /// Along a key guessed from a column's name, not a declared one.
+    guessed: bool,
 }
 
 impl Link {
+    /// The link `pairs` make along `key`.
+    fn along(key: &Key, pairs: Vec<(String, String)>) -> Link {
+        Link {
+            pairs,
+            guessed: key.guessed,
+        }
+    }
+
     /// The same link, from the second table's side.
     fn reversed(self) -> Link {
         Link {
@@ -595,6 +608,7 @@ impl Link {
                 .into_iter()
                 .map(|(first, second)| (second, first))
                 .collect(),
+            guessed: self.guessed,
         }
     }
 
@@ -639,41 +653,34 @@ impl Link {
     }
 }
 
-/// Every foreign key between `first` and `second`, in either direction, as
-/// column pairs (first's column, second's column).
-pub(super) fn links_between(
-    first_namespace: &str,
-    first: &Relation,
-    second_namespace: &str,
-    second: &Relation,
-) -> Vec<Link> {
-    let mut links = Vec::new();
-    // `first` references `second`.
-    for key in first
-        .foreign_keys
-        .iter()
-        .filter(|key| points_at(key, second_namespace, second))
-    {
-        let targets = referenced_columns(key, second);
-        links.push(Link {
-            pairs: key.columns.iter().cloned().zip(targets).collect(),
-        });
-    }
-    // `second` references `first`.
-    for key in second
-        .foreign_keys
-        .iter()
-        .filter(|key| points_at(key, first_namespace, first))
-    {
-        let targets = referenced_columns(key, first);
-        links.push(Link {
-            pairs: targets
+impl Completer<'_> {
+    /// Every foreign key between `first` and `second`, in either direction,
+    /// as column pairs (first's column, second's column).
+    pub(super) fn links_between(
+        &self,
+        first_namespace: &str,
+        first: &Relation,
+        second_namespace: &str,
+        second: &Relation,
+    ) -> Vec<Link> {
+        let mut links = Vec::new();
+        // `first` references `second`.
+        for key in self.keys_to(first, second_namespace, second) {
+            let targets = referenced_columns(&key.foreign, second);
+            let pairs = key.foreign.columns.iter().cloned().zip(targets).collect();
+            links.push(Link::along(&key, pairs));
+        }
+        // `second` references `first`.
+        for key in self.keys_to(second, first_namespace, first) {
+            let targets = referenced_columns(&key.foreign, first);
+            let pairs = targets
                 .into_iter()
-                .zip(key.columns.iter().cloned())
-                .collect(),
-        });
+                .zip(key.foreign.columns.iter().cloned())
+                .collect();
+            links.push(Link::along(&key, pairs));
+        }
+        links
     }
-    links
 }
 
 /// The columns a foreign key points at: as declared, or else the target's primary key.

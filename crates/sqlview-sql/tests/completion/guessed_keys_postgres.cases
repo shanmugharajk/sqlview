@@ -1,0 +1,55 @@
+# A Postgres database that declares no foreign keys. Keys are guessed from
+# column names (`customer_id` → `customers.id`), only where exactly one table
+# fits and its primary key is one column; a guess ranks behind every
+# declared key.
+dialect postgres
+table public.customers: id bigint pk, name text, created_at timestamptz, tenant_id bigint
+table public.tenants: id bigint pk, name text
+# Two tables fit `user_id`: no guess.
+table public.users: id bigint pk, email text
+table public.user: id bigint pk, email text
+table sales.orders: id bigint pk, customer_id bigint, user_id bigint, tenant_id bigint, status text, created_at timestamptz
+table sales.order_items: order_id bigint pk, line_no int pk, product_id bigint, quantity int
+table sales.products: id bigint pk, name text, category_id bigint
+table sales.categories: id bigint pk, name text
+# `order_item_id` names a table with a two-column key: no guess.
+table sales.shipments: id bigint pk, order_id bigint, order_item_id bigint
+# A view joins through its definition, never by a guess.
+view sales.big_orders: id bigint, customer_id bigint, total numeric
+# One declared key, beside names that could be guessed.
+table sales.refunds: id bigint pk, customer_id bigint, order_id bigint -> sales.orders(id)
+
+== Joins guessed from names
+# The refunds' declared key leads; then the guesses, in the order of the columns.
+SELECT * FROM sales.orders o JOIN |
+first: sales.refunds r ON r.order_id = o.id
+top: customers c ON c.id = o.customer_id
+has: tenants t ON t.id = o.tenant_id
+has: sales.order_items oi ON oi.order_id = o.id
+not: users u ON u.id = o.user_id
+not: "user" u ON u.id = o.user_id
+SELECT * FROM customers c JOIN |
+first: tenants t ON t.id = c.tenant_id
+has: sales.orders o ON o.customer_id = c.id
+SELECT * FROM sales.order_items oi JOIN |
+first: sales.orders o ON o.id = oi.order_id
+has: sales.products p ON p.id = oi.product_id
+SELECT * FROM sales.shipments s JOIN |
+first: sales.orders o ON o.id = s.order_id
+not: sales.order_items oi ON oi.order_id = s.order_item_id
+SELECT * FROM sales.big_orders b JOIN |
+not: customers c ON c.id = b.customer_id
+
+== Conditions
+SELECT * FROM sales.orders o JOIN customers c ON |
+first: c.id = o.customer_id
+# Two tenant-scoped tables share `tenant_id`, but that's no join.
+not: c.tenant_id = o.tenant_id
+SELECT * FROM sales.orders o JOIN sales.shipments s ON |
+first: s.order_id = o.id
+
+== Declared keys first
+# The refund's declared key leads; the guessed one follows.
+SELECT * FROM sales.refunds r JOIN |
+first: sales.orders o ON o.id = r.order_id
+has: customers c ON c.id = r.customer_id
