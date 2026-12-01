@@ -183,11 +183,14 @@ impl Tab {
         }
     }
 
-    /// Whether closing the tab would lose edits staged in its grid.
-    fn has_staged_edits(&self, cx: &App) -> bool {
+    /// Whether closing the tab would lose edits staged in its grid; if so,
+    /// its status line says what to do about them.
+    fn staged_edits_come_first(&self, cx: &mut App) -> bool {
         match &self.view {
             TabView::Query(_) => false,
-            TabView::Table(table) => table.read(cx).has_staged_edits(cx),
+            TabView::Table(table) => {
+                table.update(cx, |table, cx| table.staged_edits_come_first(cx))
+            }
         }
     }
 
@@ -198,16 +201,6 @@ impl Tab {
                 .query
                 .update(cx, |query, cx| query.focus_editor(window, cx)),
             TabView::Table(table) => table.update(cx, |table, cx| table.focus(window, cx)),
-        }
-    }
-
-    /// Shows `note` in the tab's status line.
-    fn show_note(&self, note: String, cx: &mut App) {
-        match &self.view {
-            TabView::Query(document) => document
-                .query
-                .update(cx, |query, cx| query.show_note(note, cx)),
-            TabView::Table(table) => table.update(cx, |table, cx| table.show_note(note, cx)),
         }
     }
 

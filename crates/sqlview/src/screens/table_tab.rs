@@ -163,8 +163,11 @@ impl TableTab {
         self.table.namespace == namespace && self.table.name == name
     }
 
-    pub fn has_staged_edits(&self, cx: &App) -> bool {
-        self.pane.read(cx).has_staged_edits(cx)
+    /// Whether staged edits stand in the way of losing them; if so, the
+    /// status line says what to do, and the caller goes no further.
+    pub fn staged_edits_come_first(&mut self, cx: &mut Context<Self>) -> bool {
+        self.pane
+            .update(cx, |pane, cx| pane.staged_edits_come_first(cx))
     }
 
     /// Shows `note` in the status line until the next run.
@@ -202,11 +205,7 @@ impl TableTab {
     /// Changes what's shown (the page, the order, the filter as typed) and
     /// reads it, unless staged edits would be lost: those come first.
     fn show(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
-        if self.has_staged_edits(cx) {
-            self.show_note(
-                "Commit (⌘S) or discard the staged changes first.".into(),
-                cx,
-            );
+        if self.staged_edits_come_first(cx) {
             return;
         }
         change(self);

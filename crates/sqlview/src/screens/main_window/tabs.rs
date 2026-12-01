@@ -238,12 +238,8 @@ impl MainWindow {
             return;
         }
         // Closing would lose the grid's staged edits: they come first.
-        if self.tabs[index].has_staged_edits(cx) {
+        if self.tabs[index].staged_edits_come_first(cx) {
             self.activate(index, window, cx);
-            self.tabs[index].show_note(
-                "Commit (⌘S) or discard the staged changes before closing.".into(),
-                cx,
-            );
             return;
         }
         let tab = self.tabs.remove(index);

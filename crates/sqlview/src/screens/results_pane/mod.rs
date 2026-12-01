@@ -259,7 +259,10 @@ impl ResultsPane {
         self.run = RunState::Idle;
         self.held = None;
         self.note = None;
+        // The history showing is the other database's.
+        self.cover = None;
         self.reviewing = false;
+        self.committing = false;
         self.row_panel = None;
         self.update_results(cx, |table| table.clear());
         cx.notify();

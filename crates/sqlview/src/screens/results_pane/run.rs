@@ -121,13 +121,8 @@ impl ResultsPane {
     /// Runs `request` once nothing would be lost to it and its session may
     /// be opened.
     fn start(&mut self, request: Request, cx: &mut Context<Self>) {
-        // Staged edits would be lost to a new run: they're committed or
-        // discarded first.
-        if self.has_staged_edits(cx) {
-            self.show_note(
-                "Commit (⌘S) or discard the staged changes first.".into(),
-                cx,
-            );
+        // A new run would lose them.
+        if self.staged_edits_come_first(cx) {
             return;
         }
         if self.session.handle.is_none() {

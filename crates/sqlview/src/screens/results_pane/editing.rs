@@ -253,6 +253,20 @@ impl ResultsPane {
             .is_some_and(|edits| !edits.is_empty())
     }
 
+    /// Whether staged edits stand in the way of something that would lose
+    /// them (another run, another page, closing the tab). If so the status
+    /// line says what to do about them, and the caller goes no further.
+    pub fn staged_edits_come_first(&mut self, cx: &mut Context<Self>) -> bool {
+        let staged = self.has_staged_edits(cx);
+        if staged {
+            self.show_note(
+                "Commit (⌘S) or discard the staged changes first.".into(),
+                cx,
+            );
+        }
+        staged
+    }
+
     /// ⌘S in the grid: commits every staged edit, or none. The tab then
     /// reads the table again, to show it as the database now has it.
     pub fn commit_edits(&mut self, _: &CommitEdits, _: &mut Window, cx: &mut Context<Self>) {
