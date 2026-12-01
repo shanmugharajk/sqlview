@@ -1,5 +1,6 @@
 //! Joins from foreign keys: whole `JOIN` clauses, `ON` conditions and `USING` lists.
 
+use super::sources::innermost_group;
 use super::{Completer, Names, Suggestion, SuggestionKind, plain};
 use crate::schema::{ForeignKey, Relation};
 use crate::scope::{Scope, Source};
@@ -304,7 +305,8 @@ impl<'a> Completer<'a> {
     }
 
     /// Right after `t.fk_column =`: the column the key points at, in the
-    /// tables of the query (`e.id`), or the columns pointing at it.
+    /// tables of the query (`e.id`), or the columns pointing at it. Found from
+    /// the declared key, whatever the column is called.
     pub(super) fn key_partners(&self) -> Vec<Suggestion> {
         let Some(compared) = &self.compared else {
             return Vec::new();
@@ -444,11 +446,7 @@ impl<'a> Completer<'a> {
     /// before the cursor, in the order they're named.
     pub(super) fn joined_sources(&self) -> Vec<&'a Source> {
         let settled: Vec<&'a Source> = self.settled_sources().collect();
-        let Some(own_group) = settled
-            .iter()
-            .map(|source| source.group.clone())
-            .max_by_key(|group| group.start)
-        else {
+        let Some(own_group) = innermost_group(settled.iter().copied()) else {
             return Vec::new();
         };
         settled
@@ -553,7 +551,7 @@ fn join_suggestion(text: String) -> Suggestion {
 
 /// The alias can name the key: `JOIN users assignee ON |` → `assignee_id`,
 /// `JOIN users a ON |` → `assignee_id` too, `inviter` → `invited_by`. Those
-/// conditions come first.
+/// conditions come first: the alias names the role the joined table plays.
 fn alias_named_keys_first(conditions: &mut [Suggestion], alias: &str) {
     let alias = alias.to_ascii_lowercase();
     conditions.sort_by_key(|condition| {

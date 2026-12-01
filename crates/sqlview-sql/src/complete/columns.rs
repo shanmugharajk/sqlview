@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::next::Clause;
 use super::preferences::Family;
+use super::sources::innermost_group;
 use super::tables::relation_kind;
 use super::values::ColumnRef;
 use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
@@ -22,12 +23,7 @@ impl<'a> Completer<'a> {
         if self.scope.sources.is_empty() && !self.scope.prefix.is_empty() {
             return self.columns_anywhere();
         }
-        let own_group = self
-            .scope
-            .sources
-            .iter()
-            .map(|source| source.group.clone())
-            .max_by_key(|group| group.start);
+        let own_group = innermost_group(&self.scope.sources);
         let (own, outer) = self.own_and_outer_sources(own_group.as_ref());
         let correlated = own_group
             .as_ref()
@@ -49,10 +45,11 @@ impl<'a> Completer<'a> {
                 }
             }
         }
+
+        // Stable sorts: the clause's order decides, the passes before it break its ties.
         if let Some(group) = &own_group {
             self.compared_column_first(&mut suggestions, group, &own, &outer);
         }
-        // `coalesce(assignee_id, |`: another key to the same table.
         self.sibling_argument_first(&mut suggestions, &own);
         self.order_for_clause(suggestions)
     }
@@ -111,7 +108,8 @@ impl<'a> Completer<'a> {
         suggestions
     }
 
-    /// SQLite tables have a `rowid` too: offered once its name is being typed.
+    /// SQLite tables have a `rowid` too: offered once its name is being
+    /// typed, since it's rarely wanted and would crowd every list.
     fn rowids(&self, own: &[&Source]) -> Vec<Suggestion> {
         if self.dialect != crate::Dialect::Sqlite || self.scope.prefix.is_empty() {
             return Vec::new();
@@ -132,7 +130,8 @@ impl<'a> Completer<'a> {
     }
 
     /// `x IN (SELECT |`, the query in `group`: the column matching `x` comes
-    /// first, or when `x` is the outer table's key, the inner key pointing back at it.
+    /// first, or when `x` is the outer table's key, the inner key pointing back
+    /// at it. It's almost always the one being matched.
     fn compared_column_first(
         &self,
         suggestions: &mut [Suggestion],
@@ -186,7 +185,8 @@ impl<'a> Completer<'a> {
             .collect()
     }
 
-    /// In `coalesce(a, |` and its kin, columns that are keys to the same table as `a` first.
+    /// In `coalesce(assignee_id, |` and its kin, the other keys to the same
+    /// table first: a fallback for a key is usually another key to that table.
     fn sibling_argument_first(&self, suggestions: &mut [Suggestion], own: &[&Source]) {
         let Some(function) = self.enclosing_function() else {
             return;
@@ -232,8 +232,9 @@ impl<'a> Completer<'a> {
     /// `ORDER BY` can also use the select list's own names (`headcount`).
     fn order_for_clause(&self, mut suggestions: Vec<Suggestion>) -> Vec<Suggestion> {
         match self.clause {
+            // A column is rarely selected twice.
             Clause::Select => suggestions.sort_by_key(|suggestion| self.is_selected(suggestion)),
-            // The selected columns first, but those already grouped by last.
+            // `GROUP BY` needs the selected columns; one grouped by already isn't wanted again.
             Clause::GroupBy => {
                 let grouped = self.listed_in_clause("BY");
                 suggestions.sort_by_key(|suggestion| {
@@ -382,7 +383,8 @@ impl<'a> Completer<'a> {
     }
 
     /// The columns of the table a `REFERENCES table (|` names, the last
-    /// table named before the cursor: its key first.
+    /// table named before the cursor: its key first, which a foreign key
+    /// almost always references.
     pub(super) fn referenced_table_columns(&self) -> Vec<Suggestion> {
         let referenced = self
             .scope
@@ -474,6 +476,7 @@ impl<'a> Completer<'a> {
         let compared = self.compared_with_member();
         let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
         self.order_members_for_clause(suggestions, relation, qualifier, compared.as_ref());
+
         // Comparing a key of this same row: its siblings, never itself.
         let same_row = compared.as_ref().filter(|compared| {
             compared
@@ -523,7 +526,7 @@ impl<'a> Completer<'a> {
                             .collect()
                     })
                     .unwrap_or_default();
-                // The key stays first; a status-like column follows it.
+                // The key stays first; a status-like column follows it, since filters are often on one.
                 let key: Vec<&str> = relation
                     .map(|relation| relation.primary_key.iter().map(String::as_str).collect())
                     .unwrap_or_default();
@@ -542,7 +545,8 @@ impl<'a> Completer<'a> {
         }
     }
 
-    /// After `TrackId = NEW.|`: the column named like the one compared comes first.
+    /// After `TrackId = NEW.|`: the column named like the one compared comes
+    /// first, since a comparison usually matches like names.
     fn compared_name_first(&self, suggestions: &mut [Suggestion], qualifier: &str) {
         let before_member = &self.statement[..self.qualifier_start()];
         // In `SET a = NEW.|` it's an assignment, not a comparison: no reordering.
@@ -748,6 +752,7 @@ impl<'a> Completer<'a> {
         {
             suggestions.push(self.column_suggestion(None, &ColumnOf::ROWID));
         }
+
         // In a join condition, the columns a foreign key links come first.
         let linking = self.linking_columns(source);
         suggestions.sort_by_key(|suggestion| {
@@ -757,6 +762,7 @@ impl<'a> Completer<'a> {
                 .position(|name| name.eq_ignore_ascii_case(column))
                 .unwrap_or(usize::MAX)
         });
+        // Stable sorts: `order_members` decides, `compared_name_first` breaks its ties.
         if linking.is_empty() {
             self.compared_name_first(&mut suggestions, qualifier);
             self.order_members(&mut suggestions, source, qualifier);

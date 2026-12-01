@@ -13,8 +13,14 @@
 //!    when matching and preferences tie, the generator's own order stands.
 //!    Generators put what fits the clause first: the column being compared
 //!    with (`compared_column_first` in `columns.rs`), the selected columns
-//!    in `ORDER BY` (`order_for_clause`), a table's columns in their
+//!    in `GROUP BY` (`order_for_clause`), a table's columns in their
 //!    declared order, the join to the awaited alias first (`joins.rs`).
+//!    A generator that reorders in several passes (the `*_first` and
+//!    `order_*` functions) sorts stably each time, so its last pass decides
+//!    and the earlier ones only break that pass's ties.
+//!
+//! The judgement calls behind these orders, and why each was made, are in
+//! `docs/discussions/completion-rulings.md`.
 
 use super::{Suggestion, SuggestionKind};
 

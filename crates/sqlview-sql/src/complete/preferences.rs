@@ -159,6 +159,7 @@ impl Preferences {
                         .compared
                         .as_deref()
                         .is_some_and(|compared| compared.eq_ignore_ascii_case(column))
+                    // A key is a number, not a quantity: `sum(id)` means nothing.
                     && !(self.family == Some(Family::Number) && is_key_name(column))
             }
             _ => false,

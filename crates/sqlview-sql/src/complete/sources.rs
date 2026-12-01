@@ -324,6 +324,18 @@ impl<'a> Completer<'a> {
     }
 }
 
+/// The group of the innermost query among `sources`: the cursor's own,
+/// when they're the sources visible there. Those groups all enclose the
+/// cursor, so the innermost is the one that starts last.
+pub(super) fn innermost_group<'s>(
+    sources: impl IntoIterator<Item = &'s Source>,
+) -> Option<Range<usize>> {
+    sources
+        .into_iter()
+        .map(|source| source.group.clone())
+        .max_by_key(|group| group.start)
+}
+
 /// A subquery, CTE or view the query reads, seen as a table for joining.
 pub(super) struct DerivedTable {
     /// The `Source::position` of the source it is.

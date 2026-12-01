@@ -129,9 +129,12 @@ impl Suggestion {
     }
 }
 
+/// What a suggestion is. Declared in menu order: among equally good
+/// matches, an earlier kind comes first ([`matching::rank`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SuggestionKind {
-    /// One of the values a column allows (an enum's, or a `CHECK`'s). Listed first.
+    /// One of the values a column allows (an enum's, or a `CHECK`'s): only
+    /// those can go there, so they lead.
     Value,
     /// A keyword the grammar expects right here: `BY` after `GROUP`.
     Expected,
