@@ -56,9 +56,9 @@ pub struct Scope {
     pub context: Context,
     /// The parenthesis group the cursor is in (the whole statement at the top level).
     pub cursor_group: Range<usize>,
-    /// The word being typed, which suggestions replace.
+    /// The part of the word being typed before the cursor, which suggestions are matched against.
     pub prefix: String,
-    /// Where the word being typed starts, in bytes from the statement's start.
+    /// Where the word being typed starts.
     pub prefix_start: usize,
     /// Where the word being typed ends, after the cursor: the rest of the
     /// word, and a quoted name's closing quote.
@@ -71,9 +71,9 @@ pub struct Source {
     /// The alias, if it has one.
     pub alias: Option<String>,
     pub relation: SourceRelation,
-    /// Where it's named in the statement, in bytes.
+    /// Where it's named. Unique per source, so it also identifies one.
     pub position: usize,
-    /// The parenthesis group whose `FROM` names it.
+    /// The parenthesis group whose `FROM` names it: the query it belongs to.
     pub group: Range<usize>,
 }
 
@@ -967,8 +967,7 @@ impl<'a> ScopeReader<'a> {
 
     /// What the cursor at byte `offset` (the start of the word being typed) is about to type.
     fn context_at(&self, offset: usize) -> Context {
-        let before = self.tokens.ending_by(offset);
-        let Some(previous) = before.checked_sub(1) else {
+        let Some(previous) = self.tokens.last_before(offset) else {
             return Context::Statement;
         };
 

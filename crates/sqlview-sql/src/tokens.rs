@@ -5,6 +5,11 @@
 //! read the same tokens, so the statement is lexed once, its parentheses
 //! paired once, and every reader looks things up here instead of walking
 //! the tokens again.
+//!
+//! Two kinds of `usize` meet here. A token *index* (`index`, `last`, `open`)
+//! counts meaningful tokens; a byte *offset* (`offset`, `at`) is a position
+//! in the text the tokens are of. [`Tokens::ending_by`], [`Tokens::last_before`]
+//! and [`Tokens::starting_before`] turn an offset into an index.
 
 use std::ops::Range;
 
@@ -215,6 +220,12 @@ impl<'t> Tokens<'t> {
     pub(crate) fn ending_by(&self, offset: usize) -> usize {
         self.tokens
             .partition_point(|token| token.range.end <= offset)
+    }
+
+    /// The index of the last token that ends by byte `offset`: the one just
+    /// before a word that starts there.
+    pub(crate) fn last_before(&self, offset: usize) -> Option<usize> {
+        self.ending_by(offset).checked_sub(1)
     }
 
     /// How many tokens start before byte `offset`.

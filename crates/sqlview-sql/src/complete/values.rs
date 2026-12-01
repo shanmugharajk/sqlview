@@ -77,7 +77,7 @@ pub(super) fn inside_string(
         &extra,
         statement.trigger.clone(),
     );
-    let target = target_at(tokens, string.range.start - statement.range.start)?;
+    let target = target_at(tokens, statement.offset_of(string.range.start))?;
     let (values, type_name) = completer.values_for(&target)?;
 
     let content_start = string.range.start + 1;
@@ -188,7 +188,7 @@ impl<'a> Completer<'a> {
     }
 }
 
-/// Where a value starting at byte `at` goes.
+/// Where a value starting at byte `at` of the statement goes.
 fn target_at(statement: Tokens, at: usize) -> Option<Target> {
     compared_column(statement, at)
         .map(Target::Compared)

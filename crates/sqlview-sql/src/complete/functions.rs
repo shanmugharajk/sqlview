@@ -70,7 +70,7 @@ impl Completer<'_> {
     pub(super) fn typing_a_table(&self) -> bool {
         self.word_before_qualifier_is(&["FROM", "JOIN", "INTO", "UPDATE", "TABLE", "USING"])
             || self
-                .before_qualifier()
+                .token_before_qualifier()
                 .is_some_and(|index| self.tokens.kind(index) == Some(crate::TokenKind::Comma))
     }
 

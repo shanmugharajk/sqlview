@@ -83,8 +83,7 @@ impl Completer<'_> {
     pub(super) fn joins_without_condition(&self) -> bool {
         // The `JOIN` is the last token before the table being typed.
         self.tokens
-            .ending_by(self.scope.prefix_start)
-            .checked_sub(1)
+            .last_before(self.scope.prefix_start)
             .is_some_and(|join| {
                 self.tokens.preceded_by(join, "CROSS") || self.tokens.preceded_by(join, "NATURAL")
             })

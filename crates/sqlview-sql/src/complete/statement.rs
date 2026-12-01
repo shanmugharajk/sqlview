@@ -27,11 +27,10 @@ impl<'a> Statement<'a> {
     /// The statement around `cursor` in `text`, which `lexed` holds the tokens of.
     pub(super) fn around(text: &'a str, lexed: &[Token], cursor: usize, dialect: Dialect) -> Self {
         let statement = Self::lex(text, statement_around(text, lexed, cursor), dialect);
-        let start = statement.range.start;
-        match trigger::read(statement.tokens.all(), cursor - start) {
+        match trigger::read(statement.tokens.all(), statement.offset_of(cursor)) {
             Some((trigger, Some(body))) => Statement {
                 trigger: Some(trigger),
-                ..Self::lex(text, start + body.start..start + body.end, dialect)
+                ..Self::lex(text, statement.in_text(body), dialect)
             },
             Some((trigger, None)) => Statement {
                 trigger: Some(trigger),
@@ -56,8 +55,23 @@ impl<'a> Statement<'a> {
     /// The scope at byte `cursor` of the whole text.
     pub(super) fn analyze(&self, cursor: usize, dialect: Dialect) -> Scope {
         let tokens = self.tokens.all();
-        let at = cursor - self.range.start;
-        analyze_lexed(tokens.text(), &self.lexed, tokens, at, dialect)
+        analyze_lexed(
+            tokens.text(),
+            &self.lexed,
+            tokens,
+            self.offset_of(cursor),
+            dialect,
+        )
+    }
+
+    /// Byte `offset` of the whole text, as an offset in the statement.
+    pub(super) fn offset_of(&self, offset: usize) -> usize {
+        offset - self.range.start
+    }
+
+    /// A byte range of the statement, as a range of the whole text.
+    pub(super) fn in_text(&self, range: Range<usize>) -> Range<usize> {
+        self.range.start + range.start..self.range.start + range.end
     }
 }
 

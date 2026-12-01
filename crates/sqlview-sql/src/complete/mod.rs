@@ -14,6 +14,16 @@
 //! can come next; where the grammar has no opinion, `by_context` asks the
 //! scope what kind of thing goes here (a table, a column, …) and gathers it.
 //!
+//! # Positions
+//!
+//! Only [`complete`] and `complete_in` hold byte offsets in the whole text
+//! (`cursor`, [`Completions::replace`]). Everything past them works in one
+//! statement: a byte offset there (`scope.prefix_start`, `Source::position`,
+//! a group's range) counts from the statement's start, and
+//! `Statement::offset_of` and `Statement::in_text` cross between the two.
+//! A token index (`index`, `last`, `open`) counts the statement's meaningful
+//! tokens; `Tokens::last_before` finds the token before an offset.
+//!
 //! # Where things live
 //!
 //! `Completer` is one type, with its methods grouped by what they suggest:
@@ -146,6 +156,14 @@ pub struct Completions {
     pub suggestions: Vec<Suggestion>,
 }
 
+impl Completions {
+    /// The same completions, for a text that starts `offset` bytes into a larger one.
+    fn moved_by(mut self, offset: usize) -> Completions {
+        self.replace = self.replace.start + offset..self.replace.end + offset;
+        self
+    }
+}
+
 const MAX_SUGGESTIONS: usize = 200;
 
 /// Suggestions for the cursor at byte `cursor` of `text`.
@@ -158,10 +176,8 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     }
     // A function's body written in SQL is a script of its own.
     if let Some(body) = routine::sql_body_around(text, &lexed, cursor) {
-        let mut completions = complete(&text[body.clone()], cursor - body.start, schema, dialect);
-        completions.replace.start += body.start;
-        completions.replace.end += body.start;
-        return completions;
+        let completions = complete(&text[body.clone()], cursor - body.start, schema, dialect);
+        return completions.moved_by(body.start);
     }
     if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {
         return Completions {
@@ -241,9 +257,9 @@ fn complete_in(
         &extra,
         statement.trigger.clone(),
     );
+
     let mut suggestions = completer.candidates();
-    // Typing a quoted name (`"or|`): a name, never a keyword or function.
-    if text[statement.range.start + scope.prefix_start..].starts_with('"') {
+    if completer.typing_quoted_name() {
         suggestions.retain(|suggestion| {
             !matches!(
                 suggestion.kind,
@@ -251,15 +267,17 @@ fn complete_in(
             )
         });
     }
+
     let preferences = completer.preferences();
     rank(&mut suggestions, &scope.prefix, |suggestion| {
         preferences.prefer(suggestion)
     });
     suggestions.truncate(MAX_SUGGESTIONS);
-    let start = statement.range.start;
+
+    // Accepting mid-word replaces the whole word, not just the part before the cursor.
+    let word = scope.prefix_start..scope.word_end.max(statement.offset_of(cursor));
     Completions {
-        // Accepting mid-word replaces the whole word, not just the part before the cursor.
-        replace: start + scope.prefix_start..start + scope.word_end.max(cursor - start),
+        replace: statement.in_text(word),
         suggestions,
     }
 }
@@ -344,35 +362,39 @@ fn plain(text: &str) -> String {
 
 /// Reading what's written before the cursor.
 impl Completer<'_> {
-    /// In `qualifier.|`, the qualifier's token.
-    fn qualifier(&self) -> Option<usize> {
-        let dot = self
-            .tokens
-            .ending_by(self.scope.prefix_start)
-            .checked_sub(1)?;
+    /// Whether the word being typed is a quoted name (`"or|`): a name, never
+    /// a keyword or a function.
+    fn typing_quoted_name(&self) -> bool {
+        self.statement[self.scope.prefix_start..].starts_with('"')
+    }
+
+    /// In `qualifier.|`, the qualifier's token index.
+    fn qualifier_token(&self) -> Option<usize> {
+        let dot = self.tokens.last_before(self.scope.prefix_start)?;
         (self.tokens.kind(dot) == Some(TokenKind::Dot))
             .then(|| dot.checked_sub(1))
             .flatten()
     }
 
-    /// Where `qualifier.` starts, in bytes, so what's before it can be read:
-    /// `WHERE x.id = y.|` compares with `x.id`.
+    /// Where `qualifier.` starts, in bytes from the statement's start, so
+    /// what's before it can be read: `WHERE x.id = y.|` compares with `x.id`.
+    /// Where the word starts when there's no qualifier.
     fn qualifier_start(&self) -> usize {
-        self.qualifier()
+        self.qualifier_token()
             .map_or(self.scope.prefix_start, |qualifier| {
                 self.tokens[qualifier].range.start
             })
     }
 
-    /// The token just before `qualifier.`.
-    fn before_qualifier(&self) -> Option<usize> {
-        self.qualifier()?.checked_sub(1)
+    /// The index of the token just before `qualifier.`.
+    fn token_before_qualifier(&self) -> Option<usize> {
+        self.qualifier_token()?.checked_sub(1)
     }
 
     /// Whether the word just before `qualifier.` is one of `keywords`: the
     /// `JOIN` of `JOIN billing.|`.
     fn word_before_qualifier_is(&self, keywords: &[&str]) -> bool {
-        self.before_qualifier()
+        self.token_before_qualifier()
             .is_some_and(|index| self.tokens.is_any(index, keywords))
     }
 
