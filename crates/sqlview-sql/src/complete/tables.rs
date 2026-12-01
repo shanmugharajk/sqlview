@@ -1,6 +1,7 @@
 //! Tables, views, CTEs and schemas, after `FROM`, `JOIN`, `UPDATE` and the like.
 
 use super::{Completer, Names, Suggestion, SuggestionKind};
+use crate::TokenKind;
 use crate::schema::{Relation, RelationKind};
 
 impl Completer<'_> {
@@ -92,17 +93,21 @@ impl Completer<'_> {
     /// Whether the word being typed after `JOIN` is already followed by an
     /// alias or `ON`: `JOIN pro|jects p ON …`.
     pub(super) fn join_already_written(&self) -> bool {
-        let rest = &self.statement[self.scope.word_end..];
-        let next_word: String = rest
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '"')
-            .collect();
-        !next_word.is_empty()
-            && rest.starts_with(char::is_whitespace)
-            && (next_word.eq_ignore_ascii_case("ON")
-                || next_word.eq_ignore_ascii_case("AS")
-                || !crate::is_keyword(&next_word, self.dialect))
+        let tokens = self.tokens;
+        let end = self.scope.word_end;
+        let next = tokens.starting_before(end);
+        let apart = tokens
+            .get(next)
+            .is_some_and(|token| token.range.start > end);
+        let alias_or_on = match tokens.kind(next) {
+            Some(TokenKind::QuotedIdentifier) => true,
+            Some(TokenKind::Word) => {
+                tokens.is_any(next, &["ON", "AS"])
+                    || !crate::is_keyword(tokens.text_of(next), self.dialect)
+            }
+            _ => false,
+        };
+        apart && alias_or_on
     }
 
     /// Everything that can go where a table does: the statement's CTEs, the

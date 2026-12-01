@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use crate::schema::{ColumnInfo, Relation, RelationKind};
 use crate::statements::split_lexed;
-use crate::tokens::TokenList;
+use crate::tokens::{TokenList, Tokens};
 use crate::{Dialect, Token, TokenKind};
 
 /// The built-in tables and table-valued functions of `dialect`, by namespace.
@@ -115,7 +115,8 @@ pub(super) fn created_by(
     lexed: &[Token],
     dialect: Dialect,
 ) -> Vec<(String, Relation)> {
-    // Cheap check first: most scripts create nothing.
+    // Cheap check first, faster than walking the tokens: most scripts create
+    // nothing, and a `create` in a string only costs the token check below.
     if !script.to_ascii_uppercase().contains("CREATE") {
         return Vec::new();
     }
@@ -172,19 +173,18 @@ fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
     let columns = if defines {
         crate::scope::defined_columns(tokens, after)
     } else {
-        query_columns(statement, dialect)
+        query_columns(tokens, dialect)
     };
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
     Some((namespace, relation(&table, kind, &names)))
 }
 
-/// The output columns of the query in `CREATE … AS SELECT …`.
-fn query_columns(statement: &str, dialect: Dialect) -> Vec<String> {
-    let upper = statement.to_ascii_uppercase();
-    let Some(select) = upper.find("SELECT") else {
+/// The output columns of the query in `CREATE … AS SELECT …`, the statement's `tokens`.
+fn query_columns(tokens: Tokens, dialect: Dialect) -> Vec<String> {
+    let Some(select) = (0..tokens.len()).find(|&index| tokens.is(index, "SELECT")) else {
         return Vec::new();
     };
-    let query = &statement[select..];
+    let query = &tokens.text()[tokens[select].range.start..];
     crate::scope::analyze(query, query.len(), dialect).output_names
 }
 

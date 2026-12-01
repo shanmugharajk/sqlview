@@ -160,6 +160,75 @@ impl<'t> Tokens<'t> {
         indexes.filter_map(|index| self.name(index)).collect()
     }
 
+    /// Whether the token is the name `name`, bare or quoted, in any case.
+    pub(crate) fn is_named(&self, index: usize, name: &str) -> bool {
+        match self.kind(index) {
+            Some(TokenKind::Word) => self.text_of(index).eq_ignore_ascii_case(name),
+            Some(TokenKind::QuotedIdentifier) => {
+                crate::quoting::unquote(self.text_of(index)).eq_ignore_ascii_case(name)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether any token is the word `keyword`.
+    pub(crate) fn mentions(&self, keyword: &str) -> bool {
+        (0..self.len()).any(|index| self.is(index, keyword))
+    }
+
+    /// Whether `qualifier.column` is written at token `index`.
+    pub(crate) fn is_column_of(&self, index: usize, qualifier: &str, column: &str) -> bool {
+        self.is_named(index, qualifier)
+            && self.kind(index + 1) == Some(TokenKind::Dot)
+            && self.is_named(index + 2, column)
+    }
+
+    /// Whether `qualifier.column` is written anywhere.
+    pub(crate) fn names_column(&self, qualifier: &str, column: &str) -> bool {
+        (0..self.len()).any(|index| self.is_column_of(index, qualifier, column))
+    }
+
+    /// Whether `a = b` is written, either way round, each a `(qualifier, column)`.
+    pub(crate) fn equates(&self, a: (&str, &str), b: (&str, &str)) -> bool {
+        let sides_at = |equals: usize, left: (&str, &str), right: (&str, &str)| {
+            equals >= 3
+                && self.is_column_of(equals - 3, left.0, left.1)
+                && self.is_column_of(equals + 1, right.0, right.1)
+        };
+        (0..self.len())
+            .filter(|&index| self.text_of(index) == "=")
+            .any(|equals| sides_at(equals, a, b) || sides_at(equals, b, a))
+    }
+
+    /// The column a `[qualifier.]name` written at token `start` names, unless
+    /// it's a call: `o.status DESC` → `status`.
+    pub(crate) fn column_named_at(&self, start: usize) -> Option<String> {
+        let name = if self.kind(start + 1) == Some(TokenKind::Dot) {
+            start + 2
+        } else {
+            start
+        };
+        let is_call = self.kind(name + 1) == Some(TokenKind::OpenParen);
+        if is_call || !self.is_name(start) {
+            return None;
+        }
+        self.name(name)
+    }
+
+    /// The items of the list that starts after token `keyword`, up to the
+    /// end: the token index each item starts at, split by the commas at the
+    /// keyword's own depth.
+    pub(crate) fn list_items_after(&self, keyword: usize) -> Vec<usize> {
+        let depth = self.depth(keyword);
+        let commas = (keyword + 1..self.len()).filter(|&index| {
+            self.kind(index) == Some(TokenKind::Comma) && self.depth(index) == depth
+        });
+        std::iter::once(keyword + 1)
+            .chain(commas.map(|comma| comma + 1))
+            .filter(|&start| start < self.len())
+            .collect()
+    }
+
     /// How many parentheses are open just before the token (0 past the end).
     pub(crate) fn depth(&self, index: usize) -> usize {
         self.depth.get(index).copied().unwrap_or(0)
@@ -232,6 +301,19 @@ impl<'t> Tokens<'t> {
     pub(crate) fn starting_before(&self, offset: usize) -> usize {
         self.tokens
             .partition_point(|token| token.range.start < offset)
+    }
+
+    /// The index of the token that starts at byte `offset`, if one does.
+    pub(crate) fn starting_at(&self, offset: usize) -> Option<usize> {
+        let index = self.starting_before(offset);
+        self.get(index)
+            .is_some_and(|token| token.range.start == offset)
+            .then_some(index)
+    }
+
+    /// The indexes of the tokens inside the byte range `range`.
+    pub(crate) fn within(&self, range: Range<usize>) -> Range<usize> {
+        self.starting_before(range.start)..self.ending_by(range.end)
     }
 
     /// The tokens that end at or before byte `offset`.

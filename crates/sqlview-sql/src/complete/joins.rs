@@ -1,10 +1,10 @@
 //! Joins from foreign keys: whole `JOIN` clauses, `ON` conditions and `USING` lists.
 
 use super::sources::innermost_group;
-use super::{Completer, Names, Suggestion, SuggestionKind, plain};
+use super::{Completer, Names, Suggestion, SuggestionKind};
 use crate::schema::{ForeignKey, Relation};
 use crate::scope::{Scope, Source};
-use crate::{Dialect, is_keyword};
+use crate::{Dialect, TokenKind, is_keyword};
 
 impl<'a> Completer<'a> {
     /// After `JOIN`: `table alias ON alias.x = other.y` for every table with a
@@ -120,8 +120,10 @@ impl<'a> Completer<'a> {
             return false;
         }
 
-        let condition = link.condition(other_name, table.reference, |name| self.identifier(name));
-        already_written(&self.written, &condition)
+        link.pairs.iter().all(|(left, right)| {
+            self.tokens
+                .equates((other_name, left), (table.reference, right))
+        })
     }
 
     /// `written alias ON alias.x = table.y`, with an alias made from `name`
@@ -160,31 +162,24 @@ impl<'a> Completer<'a> {
             .iter()
             .filter_map(|source| source.reference_name())
             .collect();
+        let tokens = self.tokens;
         let mut awaited: Vec<String> = Vec::new();
-        let text = self.statement;
-        for (at, _) in text.match_indices('.') {
-            let qualifier: String = text[..at]
-                .chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
+        let qualifiers = (1..tokens.len())
+            .filter(|&dot| tokens.kind(dot) == Some(TokenKind::Dot))
+            .filter_map(|dot| tokens.word(dot - 1));
+        for qualifier in qualifiers {
             let is_schema = self
                 .schema
                 .namespaces
                 .iter()
-                .any(|namespace| namespace.name.eq_ignore_ascii_case(&qualifier));
-            if !qualifier.is_empty()
-                && !qualifier.chars().next().is_some_and(|c| c.is_ascii_digit())
-                && !is_schema
+                .any(|namespace| namespace.name.eq_ignore_ascii_case(qualifier));
+            if !is_schema
                 && !defined
                     .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&qualifier))
-                && !awaited.contains(&qualifier)
+                    .any(|name| name.eq_ignore_ascii_case(qualifier))
+                && !awaited.iter().any(|seen| seen == qualifier)
             {
-                awaited.push(qualifier);
+                awaited.push(qualifier.to_string());
             }
         }
         awaited
@@ -310,12 +305,15 @@ impl<'a> Completer<'a> {
     /// `link`'s condition between `first` and `second`, but for the pairs of
     /// a composite key already written. `None` when all of them are.
     fn unwritten_part(&self, link: &Link, first: &str, second: &str) -> Option<String> {
-        let condition = link.condition(first, second, |name| self.identifier(name));
-        let remaining: Vec<&str> = condition
-            .split(" AND ")
-            .filter(|pair| !already_written(&self.written, pair))
+        let pairs: Vec<(String, String)> = link
+            .pairs
+            .iter()
+            .filter(|(left, right)| !self.tokens.equates((first, left), (second, right)))
+            .cloned()
             .collect();
-        (!remaining.is_empty()).then(|| remaining.join(" AND "))
+        let remaining = Link { pairs };
+        (!remaining.pairs.is_empty())
+            .then(|| remaining.condition(first, second, |name| self.identifier(name)))
     }
 
     /// Right after `t.fk_column =`: the column the key points at, in the
@@ -471,8 +469,7 @@ impl<'a> Completer<'a> {
 
     /// Whether the statement already uses every `name.column` of `columns`.
     fn mentions_all<'c>(&self, name: &str, mut columns: impl Iterator<Item = &'c str>) -> bool {
-        let written = &self.written;
-        columns.all(|column| written.contains(&plain(&format!("{name}.{column}"))))
+        columns.all(|column| self.tokens.names_column(name, column))
     }
 
     /// A table as written in a query: qualified unless it's in the default namespace.
@@ -498,19 +495,19 @@ impl<'a> Completer<'a> {
             .map(|column| column.name.to_lowercase())
             .collect();
         // Those already in the list aren't offered again.
-        let list = self.statement[..self.scope.prefix_start]
-            .rsplit('(')
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        let listed: Vec<&str> = list
-            .split(',')
-            .map(|name| name.trim().trim_matches('"'))
-            .collect();
+        let before = self.before();
+        let listed = before
+            .open_at_end()
+            .map(|open| before.names_in(open + 1..before.len()))
+            .unwrap_or_default();
         self.columns_of(newest)
             .into_iter()
             .filter(|column| earlier_names.contains(&column.name.to_lowercase()))
-            .filter(|column| !listed.contains(&column.name.to_lowercase().as_str()))
+            .filter(|column| {
+                !listed
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(column.name))
+            })
             .map(|column| self.column_suggestion(None, &column))
             .collect()
     }
@@ -682,18 +679,6 @@ pub(super) fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<Str
     } else {
         key.referenced_columns.clone()
     }
-}
-
-/// Whether every `a = b` of `condition` is already in `written` (the
-/// statement in [`plain`] form), either way round, ignoring spacing, case and quotes.
-pub(super) fn already_written(written: &str, condition: &str) -> bool {
-    condition.split(" AND ").all(|pair| {
-        let Some((left, right)) = pair.split_once(" = ") else {
-            return false;
-        };
-        written.contains(&plain(&format!("{left}={right}")))
-            || written.contains(&plain(&format!("{right}={left}")))
-    })
 }
 
 /// A short alias for a table: the first letters of its words

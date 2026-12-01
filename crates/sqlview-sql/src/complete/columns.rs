@@ -11,8 +11,10 @@ use super::sources::innermost_group;
 use super::tables::relation_kind;
 use super::values::ColumnRef;
 use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
+use crate::TokenKind;
 use crate::schema::Relation;
 use crate::scope::{Source, SourceRelation};
+use crate::tokens::Tokens;
 
 impl<'a> Completer<'a> {
     /// Every visible column. The cursor's own query comes first: its
@@ -191,18 +193,13 @@ impl<'a> Completer<'a> {
         let Some(function) = self.enclosing_function() else {
             return;
         };
-        if !["coalesce", "greatest", "least", "nullif", "ifnull"].contains(&function.as_str()) {
+        let takes_alternatives = ["coalesce", "greatest", "least", "nullif", "ifnull"]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(function));
+        if !takes_alternatives {
             return;
         }
-        let before = &self.statement[..self.scope.prefix_start];
-        let Some(previous) = before.rsplit(['(', ',']).nth(1).map(|argument| {
-            argument
-                .trim()
-                .rsplit('.')
-                .next()
-                .unwrap_or_default()
-                .to_string()
-        }) else {
+        let Some(previous) = self.previous_argument() else {
             return;
         };
         let keys: Vec<&crate::schema::ForeignKey> = own
@@ -227,6 +224,18 @@ impl<'a> Completer<'a> {
         });
     }
 
+    /// The column the argument before the cursor's ends with: the
+    /// `assignee_id` of `coalesce(t.assignee_id, |`.
+    fn previous_argument(&self) -> Option<String> {
+        let before = self.before();
+        let open = before.open_at_end()?;
+        let separator = (open + 1..before.len()).rev().find(|&index| {
+            before.kind(index) == Some(TokenKind::Comma)
+                && before.depth(index) == before.depth(open) + 1
+        })?;
+        before.name(separator - 1)
+    }
+
     /// Orders columns for the clause being written: in a select list, those
     /// already selected go last; in `GROUP BY`, the selected ones come first;
     /// `ORDER BY` can also use the select list's own names (`headcount`).
@@ -236,24 +245,22 @@ impl<'a> Completer<'a> {
             Clause::Select => suggestions.sort_by_key(|suggestion| self.is_selected(suggestion)),
             // `GROUP BY` needs the selected columns; one grouped by already isn't wanted again.
             Clause::GroupBy => {
-                let grouped = self.listed_in_clause("BY");
+                let grouped = self.listed_since_by();
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
                     let is_grouped = grouped.iter().any(|done| done.eq_ignore_ascii_case(name));
                     (is_grouped, !self.is_selected(suggestion))
                 });
             }
-            Clause::OrderBy if self.first_sort_key() => self.order_first_sort_key(&mut suggestions),
+            Clause::OrderBy if self.starts_sort_keys(self.before()) => {
+                self.order_first_sort_key(&mut suggestions);
+            }
             // Those already sorted by last.
             Clause::OrderBy => {
-                let sorted = self.listed_in_clause("BY");
+                let sorted = self.listed_since_by();
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
-                    sorted.iter().any(|done| {
-                        done.split_whitespace()
-                            .next()
-                            .is_some_and(|done| done.eq_ignore_ascii_case(name))
-                    })
+                    sorted.iter().any(|done| done.eq_ignore_ascii_case(name))
                 });
             }
             Clause::Where | Clause::Having | Clause::Other => {}
@@ -296,34 +303,20 @@ impl<'a> Completer<'a> {
         suggestions.splice(0..0, output_only);
     }
 
-    /// Whether the cursor is the first item right after a query's `ORDER BY`,
-    /// not in a window or a call.
-    fn first_sort_key(&self) -> bool {
-        let before = self.statement[..self.scope.prefix_start]
-            .trim_end()
-            .to_ascii_uppercase();
-        before.ends_with("ORDER BY") && self.enclosing_function().is_none()
-    }
-
-    /// The names already listed since the last `keyword` before the cursor:
+    /// The columns already listed since the `BY` the cursor follows:
     /// `GROUP BY status, |` → `status`.
-    fn listed_in_clause(&self, keyword: &str) -> Vec<String> {
-        let before = &self.statement[..self.scope.prefix_start];
-        let upper = before.to_ascii_uppercase();
-        let Some(at) = rfind_word(&upper, keyword) else {
+    fn listed_since_by(&self) -> Vec<String> {
+        let before = self.before();
+        let Some(by) = before
+            .same_level_before(before.len())
+            .find(|&index| before.is(index, "BY"))
+        else {
             return Vec::new();
         };
-        before[at + keyword.len()..]
-            .split(',')
-            .map(|item| {
-                item.trim()
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_matches('"')
-                    .to_string()
-            })
-            .filter(|name| !name.is_empty())
+        before
+            .list_items_after(by)
+            .into_iter()
+            .filter_map(|item| before.column_named_at(item))
             .collect()
     }
 
@@ -352,17 +345,17 @@ impl<'a> Completer<'a> {
 
     /// How early each of the `target` table's columns is wanted.
     fn target_order(&self, target: &Source) -> TargetOrder {
-        let upper = self.statement.to_ascii_uppercase();
-        let inserted = parenthesized_after(self.statement, &upper, "INTO");
-        let before = &upper[..self.scope.prefix_start];
-        let in_conflict_target = before
-            .rfind("CONFLICT")
-            .is_some_and(|at| before[at..].contains('(') && !before[at..].contains(')'));
+        let tokens = self.tokens;
+        let inserted = inserted_columns(tokens);
+        let in_conflict_target = self
+            .before()
+            .open_at_end()
+            .is_some_and(|open| tokens.preceded_by(open, "CONFLICT"));
         if in_conflict_target {
             return TargetOrder::ConflictTarget { inserted };
         }
-        if upper.contains("CONFLICT") && upper.contains(" DO ") {
-            let conflict_key = parenthesized_after(self.statement, &upper, "CONFLICT");
+        if tokens.mentions("CONFLICT") && tokens.mentions("DO") {
+            let conflict_key = conflict_key(tokens);
             return TargetOrder::Upsert {
                 inserted,
                 conflict_key,
@@ -423,34 +416,35 @@ impl<'a> Completer<'a> {
             .min_by_key(|source| source.position)
     }
 
-    /// Whether the statement uses `word` as a word anywhere.
-    fn statement_mentions(&self, word: &str) -> bool {
-        self.statement
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .any(|candidate| candidate.eq_ignore_ascii_case(word))
-    }
-
     /// Whether the subquery in `group` refers to the enclosing query: it
     /// follows `EXISTS` or `LATERAL`, or names an outer table already.
     fn is_correlated(&self, group: &Range<usize>, outer: &[&Source]) -> bool {
         if outer.is_empty() {
             return false;
         }
-        let before = self.statement[..group.start].trim_end_matches(['(', ' ', '\n', '\t']);
-        let keyword_before = before
-            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
-            .next()
-            .unwrap_or_default();
-        if keyword_before.eq_ignore_ascii_case("EXISTS")
-            || keyword_before.eq_ignore_ascii_case("LATERAL")
-        {
+        let tokens = self.tokens;
+        let follows_exists = tokens.last_before(group.start).is_some_and(|open| {
+            tokens.kind(open) == Some(TokenKind::OpenParen)
+                && open > 0
+                && tokens.is_any(open - 1, &["EXISTS", "LATERAL"])
+        });
+        if follows_exists {
             return true;
         }
-        let inside = self.statement[group.clone()].to_lowercase();
+        // `o.` inside it, but not the `o` of `sales.o.`.
+        let qualifies = |index: usize, name: &str| {
+            tokens.is_named(index, name)
+                && tokens.kind(index + 1) == Some(TokenKind::Dot)
+                && !(index > 0 && tokens.kind(index - 1) == Some(TokenKind::Dot))
+        };
         outer
             .iter()
             .filter_map(|source| source.reference_name())
-            .any(|name| mentions_qualifier(&inside, &name.to_lowercase()))
+            .any(|name| {
+                tokens
+                    .within(group.clone())
+                    .any(|index| qualifies(index, name))
+            })
     }
 
     /// In a trigger, the columns of the row `NEW` or `OLD` (as `qualifier`)
@@ -496,7 +490,7 @@ impl<'a> Completer<'a> {
         qualifier: &str,
         compared: Option<&ColumnRef>,
     ) {
-        let before = &self.statement[..self.qualifier_start()];
+        let before = self.tokens.before(self.qualifier_start());
         match self.clause {
             Clause::Select => {
                 let selected = &self.scope.selected;
@@ -507,7 +501,7 @@ impl<'a> Completer<'a> {
                         .any(|selected| selected.is(Some(qualifier), name))
                 });
             }
-            Clause::OrderBy if before.trim_end().to_ascii_uppercase().ends_with("ORDER BY") => {
+            Clause::OrderBy if self.starts_sort_keys(before) => {
                 suggestions.sort_by_key(|suggestion| {
                     sort_key_rank(suggestion.column().unwrap_or_default(), &suggestion.detail)
                 });
@@ -545,15 +539,13 @@ impl<'a> Completer<'a> {
     /// After `TrackId = NEW.|`: the column named like the one compared comes
     /// first, since a comparison usually matches like names.
     fn compared_name_first(&self, suggestions: &mut [Suggestion], qualifier: &str) {
-        let before_member = &self.statement[..self.qualifier_start()];
         // In `SET a = NEW.|` it's an assignment, not a comparison: no reordering.
-        let nearest_clause = before_member
-            .to_ascii_uppercase()
-            .split(|c: char| !c.is_alphanumeric())
+        let before = self.tokens.before(self.qualifier_start());
+        let assigning = (0..before.len())
             .rev()
-            .find(|word| ["SET", "WHERE", "ON", "WHEN", "AND", "OR"].contains(word))
-            .map(str::to_string);
-        if nearest_clause.as_deref() == Some("SET") {
+            .find(|&index| before.is_any(index, &["SET", "WHERE", "ON", "WHEN", "AND", "OR"]))
+            .is_some_and(|nearest| before.is(nearest, "SET"));
+        if assigning {
             return;
         }
 
@@ -644,7 +636,7 @@ impl<'a> Completer<'a> {
                 rows.push("OLD");
             }
         }
-        if self.statement_mentions("CONFLICT") && self.statement_mentions("DO") {
+        if self.tokens.mentions("CONFLICT") && self.tokens.mentions("DO") {
             rows.push("excluded");
         }
         let rows = rows.into_iter().map(|row| Suggestion {
@@ -680,7 +672,7 @@ impl<'a> Completer<'a> {
             self.compared_name_first(&mut suggestions, qualifier);
             return suggestions;
         }
-        if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.statement_mentions("CONFLICT") {
+        if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.tokens.mentions("CONFLICT") {
             return self.excluded_members();
         }
         if let Some(members) = self.source_members(qualifier) {
@@ -900,47 +892,37 @@ fn sort_key_rank(column: &str, type_name: &str) -> u8 {
     }
 }
 
-/// The names in the first parentheses after `keyword` (searched in `upper`,
-/// the statement in capitals), in lowercase: `INTO t (a, b)` → `a`, `b`.
-fn parenthesized_after(statement: &str, upper: &str, keyword: &str) -> Vec<String> {
-    let Some(at) = upper.find(keyword) else {
+/// The columns an `INSERT INTO t (a, b)` lists, in lowercase.
+fn inserted_columns(tokens: Tokens) -> Vec<String> {
+    let Some(into) = (0..tokens.len()).find(|&index| tokens.is(index, "INTO")) else {
         return Vec::new();
     };
-    let rest = &statement[at..];
-    let Some(open) = rest.find('(') else {
-        return Vec::new();
-    };
-    // Only when the parentheses belong to this clause, not a later one.
-    if rest[..open].contains(';') || rest[..open].to_uppercase().contains("VALUES") {
+    // Past `[schema.]table` to its column list.
+    let mut open = into + 2;
+    while tokens.kind(open) == Some(TokenKind::Dot) {
+        open += 2;
+    }
+    names_inside(tokens, open)
+}
+
+/// The columns of an upsert's conflict target, `ON CONFLICT (a, b)`, in lowercase.
+fn conflict_key(tokens: Tokens) -> Vec<String> {
+    (0..tokens.len())
+        .find(|&index| tokens.is(index, "CONFLICT"))
+        .map(|conflict| names_inside(tokens, conflict + 1))
+        .unwrap_or_default()
+}
+
+/// The names inside the parentheses that open at token `open`, in
+/// lowercase; none when no `(` is there.
+fn names_inside(tokens: Tokens, open: usize) -> Vec<String> {
+    if tokens.kind(open) != Some(TokenKind::OpenParen) {
         return Vec::new();
     }
-    let inside = rest[open + 1..].split(')').next().unwrap_or_default();
-    inside
-        .split(',')
-        .map(|name| name.trim().trim_matches('"').to_lowercase())
-        .filter(|name| !name.is_empty())
+    let close = tokens.matching(open).unwrap_or(tokens.len());
+    tokens
+        .names_in(open + 1..close)
+        .into_iter()
+        .map(|name| name.to_lowercase())
         .collect()
-}
-
-/// Whether `text` uses `name` as a qualifier (`s.id`), as a whole word: not
-/// the `s.` at the end of `sales.`.
-fn mentions_qualifier(text: &str, name: &str) -> bool {
-    let qualified = format!("{name}.");
-    text.match_indices(&qualified).any(|(at, _)| {
-        text[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|before| !before.is_alphanumeric() && before != '_' && before != '.')
-    })
-}
-
-/// Where the last whole-word `word` starts in `text`: the `BY` of
-/// `GROUP BY`, not the one ending `created_by`.
-fn rfind_word(text: &str, word: &str) -> Option<usize> {
-    let is_name = |c: char| c.is_alphanumeric() || c == '_';
-    text.rmatch_indices(word).map(|(at, _)| at).find(|&at| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + word.len()..].chars().next();
-        !before.is_some_and(is_name) && !after.is_some_and(is_name)
-    })
 }

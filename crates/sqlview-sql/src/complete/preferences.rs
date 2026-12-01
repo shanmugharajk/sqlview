@@ -171,7 +171,7 @@ impl Completer<'_> {
     /// What the context prefers at the cursor.
     pub(super) fn preferences(&self) -> Preferences {
         let at = self.scope.prefix_start;
-        let before = self.statement[..at].trim_end();
+        let before = self.before();
         let clause = self.clause;
         let mut preferences = Preferences {
             aggregates: clause == Clause::Having,
@@ -179,7 +179,11 @@ impl Completer<'_> {
             ctes_first: self.scope.context == crate::scope::Context::Table,
             ..Preferences::default()
         };
-        if before.ends_with('-') || before.ends_with('+') {
+        let after_plus_or_minus = before
+            .len()
+            .checked_sub(1)
+            .is_some_and(|last| matches!(before.text_of(last), "-" | "+"));
+        if after_plus_or_minus {
             preferences.interval = true;
             return preferences;
         }
@@ -206,7 +210,7 @@ impl Completer<'_> {
             .enclosing_function()
             .filter(|_| clause != Clause::OrderBy)
         {
-            let takes = |list: &[&str]| list.contains(&function.as_str());
+            let takes = |list: &[&str]| list.iter().any(|name| name.eq_ignore_ascii_case(function));
             preferences.family = if takes(TAKES_TEMPORAL) {
                 Some(Family::Temporal)
             } else if takes(TAKES_TEXT) {
@@ -230,11 +234,10 @@ impl Completer<'_> {
         if !first_table {
             return Vec::new();
         }
-        let words: Vec<String> = self
-            .statement
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
+        let tokens = self.tokens;
+        let words: Vec<&str> = (0..tokens.len())
+            .filter_map(|index| tokens.word(index))
             .filter(|word| word.len() > 2 && !crate::is_keyword(word, self.dialect))
-            .map(str::to_ascii_lowercase)
             .collect();
         let mut best = 0;
         let mut tables = Vec::new();
@@ -243,7 +246,10 @@ impl Completer<'_> {
                 .columns
                 .iter()
                 .filter(|column| {
-                    column.name != "id" && words.contains(&column.name.to_ascii_lowercase())
+                    column.name != "id"
+                        && words
+                            .iter()
+                            .any(|word| word.eq_ignore_ascii_case(&column.name))
                 })
                 .count();
             if named > best {
@@ -296,37 +302,13 @@ impl Completer<'_> {
         Family::of(self.inserted_into(position, column)?.type_name)
     }
 
-    /// Whether the cursor is on the right of `column = ` in a `SET` list.
+    /// Whether the cursor is on the right of `column = ` in a `SET` list:
+    /// the nearest `SET` or `WHERE` before it is a `SET`.
     fn in_assignment(&self) -> bool {
-        let before = self.statement[..self.scope.prefix_start].to_ascii_uppercase();
-        let set = before.rfind("SET");
-        let where_ = before.rfind("WHERE");
-        set.is_some_and(|set| where_.is_none_or(|where_| where_ < set))
-    }
-
-    /// The function whose parentheses the cursor is directly in: `lower(|`.
-    pub(super) fn enclosing_function(&self) -> Option<String> {
-        let before = &self.statement[..self.scope.prefix_start];
-        let mut depth = 0usize;
-        for (at, c) in before.char_indices().rev() {
-            match c {
-                ')' => depth += 1,
-                '(' if depth == 0 => {
-                    let name: String = before[..at]
-                        .trim_end()
-                        .chars()
-                        .rev()
-                        .take_while(|c| c.is_alphanumeric() || *c == '_')
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    return (!name.is_empty()).then(|| name.to_ascii_lowercase());
-                }
-                '(' => depth -= 1,
-                _ => {}
-            }
-        }
-        None
+        let before = self.before();
+        (0..before.len())
+            .rev()
+            .find(|&index| before.is_any(index, &["SET", "WHERE"]))
+            .is_some_and(|clause| before.is(clause, "SET"))
     }
 }

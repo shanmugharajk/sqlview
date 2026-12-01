@@ -38,7 +38,10 @@
 //!   `quoted_values`, `functions`, `keywords`, … each returning a list;
 //! - *read what's written*: `qualifier_token`, `compared_with_member`,
 //!   `enclosing_function`, `joined_sources`, `target_source`, and in
-//!   `sources.rs` what a name in `FROM` stands for;
+//!   `sources.rs` what a name in `FROM` stands for. Everything reads the
+//!   statement through its tokens (`crate::tokens::Tokens`), never its raw
+//!   text, so a keyword inside a string, a comment or a quoted name is never
+//!   taken for the statement's own;
 //! - *decide order*: the `*_first` and `order_*` functions reorder one
 //!   generator's list; `preferences.rs` and `matching.rs` order the whole
 //!   menu. `matching.rs` explains how these layers combine.
@@ -341,9 +344,7 @@ struct Completer<'a> {
     schema: &'a Schema,
     dialect: Dialect,
     scope: &'a Scope,
-    /// The statement's text, to see what's already written.
-    statement: &'a str,
-    /// The statement's meaningful tokens.
+    /// The statement's meaningful tokens: everything reads what's written through them.
     tokens: Tokens<'a>,
     /// The clause the word being typed is in, which decides how columns rank.
     clause: Clause,
@@ -359,9 +360,6 @@ struct Completer<'a> {
     extra: &'a [(String, Relation)],
     /// The trigger being written, when the statement is a `CREATE TRIGGER`.
     trigger: Option<trigger::Trigger>,
-    /// The statement without spaces or double quotes, in lowercase, to check
-    /// what's already written; made once per keystroke.
-    written: String,
 }
 
 impl<'a> Completer<'a> {
@@ -374,19 +372,16 @@ impl<'a> Completer<'a> {
         extra: &'a [(String, Relation)],
         trigger: Option<trigger::Trigger>,
     ) -> Self {
-        let statement = tokens.text();
         let mut completer = Completer {
             schema,
             dialect,
             scope,
-            statement,
             tokens,
             clause: next::clause(tokens, scope.prefix_start, dialect),
             compared: values::compared_column(tokens, scope.prefix_start),
             derived: Vec::new(),
             extra,
             trigger,
-            written: plain(statement),
         };
         // Derived tables are read through the completer itself, so they come last.
         completer.derived = completer.derived_relations();
@@ -423,12 +418,7 @@ impl Completer<'_> {
 
     /// `PRAGMA schema.|`: a pragma's name, not one of the schema's tables.
     fn naming_a_pragma(&self) -> bool {
-        let in_pragma = self
-            .statement
-            .trim_start()
-            .get(..6)
-            .is_some_and(|word| word.eq_ignore_ascii_case("PRAGMA"));
-        in_pragma && matches!(self.scope.context, Context::Member { .. })
+        self.tokens.is(0, "PRAGMA") && matches!(self.scope.context, Context::Member { .. })
     }
 
     /// What the grammar's expectation offers.
@@ -516,21 +506,36 @@ impl Completer<'_> {
     }
 }
 
-/// `text` without spaces or double quotes, in lowercase, for comparing SQL
-/// loosely: how `Completer::written` holds the statement.
-fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_whitespace() && *c != '"')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 /// Reading what's written before the cursor.
-impl Completer<'_> {
+impl<'a> Completer<'a> {
+    /// The statement's tokens before the word being typed.
+    fn before(&self) -> Tokens<'a> {
+        self.tokens.before(self.scope.prefix_start)
+    }
+
     /// Whether the word being typed is a quoted name (`"or|`): a name, never
     /// a keyword or a function.
     fn typing_quoted_name(&self) -> bool {
-        self.statement[self.scope.prefix_start..].starts_with('"')
+        self.tokens
+            .starting_at(self.scope.prefix_start)
+            .is_some_and(|index| self.tokens.kind(index) == Some(TokenKind::QuotedIdentifier))
+    }
+
+    /// The function whose parentheses the cursor is directly in: `lower(|`.
+    fn enclosing_function(&self) -> Option<&'a str> {
+        let before = self.before();
+        let open = before.open_at_end()?;
+        before.word(open.checked_sub(1)?)
+    }
+
+    /// Whether the cursor starts a query's first sort key: right after its
+    /// `ORDER BY`, not in a window's or a call's.
+    fn starts_sort_keys(&self, before: Tokens) -> bool {
+        let follows_order_by = before
+            .len()
+            .checked_sub(1)
+            .is_some_and(|by| before.is(by, "BY") && before.preceded_by(by, "ORDER"));
+        follows_order_by && self.enclosing_function().is_none()
     }
 
     /// In `qualifier.|`, the qualifier's token index.
