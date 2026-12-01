@@ -35,7 +35,7 @@ use std::fs;
 use std::path::Path;
 
 use sqlview_sql::Dialect;
-use sqlview_sql::complete::complete;
+use sqlview_sql::complete::{Suggestion, complete};
 use sqlview_sql::schema::{
     ColumnInfo, ForeignKey, Function, Namespace, Relation, RelationKind, Schema,
 };
@@ -114,7 +114,8 @@ fn completion_corpus() {
 
 /// `PROBE=path/to/file.cases cargo test -p sqlview-sql --test corpus probe -- --nocapture`
 /// prints the first ten suggestions at each case's cursor, to see what a
-/// position gets today before writing a case for it.
+/// position gets today before writing a case for it. A suggestion that
+/// inserts something other than its label shows both: `label → insert`.
 #[test]
 fn probe() {
     let Some(path) = std::env::var_os("PROBE") else {
@@ -122,8 +123,19 @@ fn probe() {
     };
     let corpus = Corpus::parse(&fs::read_to_string(path).expect("readable"));
     for case in corpus.sections.iter().flat_map(|section| &section.cases) {
-        let labels: Vec<String> = case.labels(&corpus).into_iter().take(10).collect();
-        println!("{}\n    {}", case.display(), labels.join("  ·  "));
+        let shown: Vec<String> = case
+            .suggestions(&corpus)
+            .into_iter()
+            .take(10)
+            .map(|suggestion| {
+                if suggestion.insert == suggestion.label {
+                    suggestion.label
+                } else {
+                    format!("{} → {}", suggestion.label, suggestion.insert)
+                }
+            })
+            .collect();
+        println!("{}\n    {}", case.display(), shown.join("  ·  "));
     }
 }
 
@@ -400,11 +412,15 @@ impl Case {
     }
 
     /// The menu at the case's cursor, best first.
-    fn labels(&self, corpus: &Corpus) -> Vec<String> {
+    fn suggestions(&self, corpus: &Corpus) -> Vec<Suggestion> {
         let cursor = self.sql.find('|').expect("checked when parsing");
         let text = self.sql.replacen('|', "", 1);
-        complete(&text, cursor, &corpus.schema, corpus.dialect)
-            .suggestions
+        complete(&text, cursor, &corpus.schema, corpus.dialect).suggestions
+    }
+
+    /// The menu's labels.
+    fn labels(&self, corpus: &Corpus) -> Vec<String> {
+        self.suggestions(corpus)
             .into_iter()
             .map(|suggestion| suggestion.label)
             .collect()
