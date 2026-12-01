@@ -85,6 +85,13 @@ impl ConnectionList {
         cx.notify();
     }
 
+    /// Names `connection` (an empty name goes back to its database's).
+    pub fn rename(&mut self, connection: &Entity<Connection>, name: &str, cx: &mut Context<Self>) {
+        connection.update(cx, |connection, cx| connection.rename(name, cx));
+        self.tell_same_names_apart(cx);
+        cx.notify();
+    }
+
     pub fn remove(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
         self.connections.retain(|known| known != connection);
         self.tell_same_names_apart(cx);
@@ -97,7 +104,7 @@ impl ConnectionList {
         let names: Vec<String> = self
             .connections
             .iter()
-            .map(|connection| connection.read(cx).config.display_name())
+            .map(|connection| connection.read(cx).plain_name())
             .collect();
         for (connection, name) in self.connections.iter().zip(&names) {
             let shared = names.iter().filter(|other| *other == name).count() > 1;
@@ -160,10 +167,32 @@ impl Connection {
         self.schema.as_ref()
     }
 
-    /// "shop.db", "shop on localhost"; with the folder or the user and
-    /// port when another connection has the same name.
+    /// The name the user gave it, or else the one its database gives it:
+    /// "shop.db", "shop on localhost".
+    fn plain_name(&self) -> String {
+        match self.saved.name() {
+            Some(given) => given.to_string(),
+            None => self.config.display_name(),
+        }
+    }
+
+    /// The name the user gave it, if they did.
+    pub fn given_name(&self) -> Option<&str> {
+        self.saved.name()
+    }
+
+    /// Names the connection; an empty name goes back to its database's.
+    pub fn rename(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        self.saved
+            .set_name((!name.is_empty()).then(|| name.to_string()));
+        cx.notify();
+    }
+
+    /// Its name, with the folder or the user and port when another
+    /// connection has the same one.
     pub fn name(&self) -> String {
-        let name = self.config.display_name();
+        let name = self.plain_name();
         if !self.shares_its_name {
             return name;
         }
@@ -231,10 +260,12 @@ impl Connection {
     /// them.
     pub fn reconfigure(
         &mut self,
-        saved: SavedConnection,
+        mut saved: SavedConnection,
         password: Password,
         cx: &mut Context<Self>,
     ) {
+        // What was entered says how to connect, not what it's called.
+        saved.set_name(self.saved.name().map(str::to_string));
         let options_changed = saved != self.saved;
         if password.typed.is_some() || password.keychain != KeychainChoice::Untouched {
             self.password = password;

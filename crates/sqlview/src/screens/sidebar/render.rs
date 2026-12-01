@@ -316,6 +316,7 @@ impl Sidebar {
                 })
                 .item(refresh)
                 .separator()
+                .item(ask("Rename…", SidebarEvent::RenameConnection))
                 .when(can_edit, |menu| {
                     menu.item(ask("Edit Connection…", SidebarEvent::EditConnection))
                 })

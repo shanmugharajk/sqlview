@@ -368,6 +368,9 @@ impl MainWindow {
         match event {
             SidebarEvent::NewQuery(connection) => self.new_query_on(connection.clone(), window, cx),
             SidebarEvent::Disconnect(connection) => self.disconnect(connection, cx),
+            SidebarEvent::RenameConnection(connection) => {
+                self.rename_connection(connection.clone(), window, cx)
+            }
             SidebarEvent::EditConnection(connection) => {
                 self.edit_connection(connection.clone(), window, cx)
             }

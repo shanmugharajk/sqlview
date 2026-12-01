@@ -1,6 +1,11 @@
 //! The saved connections: finding or adding one, saving the list,
 //! removing one, opening a database, and the ⌘N form for Postgres.
 
+use std::cell::Cell;
+
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 use sqlview_driver::ConnectionConfig;
 use sqlview_store::SavedConnection;
@@ -128,6 +133,50 @@ impl MainWindow {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.expand(&connection, cx));
         self.show_query_tab_on(connection, window, cx);
+    }
+
+    /// Asks for a name for `connection` in a small dialog, and saves it. An
+    /// empty name goes back to the one its database gives it.
+    pub(super) fn rename_connection(
+        &mut self,
+        connection: Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (given, usual) = {
+            let connection = connection.read(cx);
+            let given = connection.given_name().unwrap_or_default().to_string();
+            (given, connection.config().display_name())
+        };
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(usual)
+                .default_value(given)
+        });
+        let main = cx.entity().downgrade();
+        // The field takes the cursor once, when the dialog first draws.
+        let focus_the_field = Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if focus_the_field.replace(false) {
+                name.update(cx, |name, cx| name.focus(window, cx));
+            }
+            let (main, connection, typed) = (main.clone(), connection.clone(), name.clone());
+            dialog
+                .title("Rename Connection")
+                .w(px(380.))
+                .child(Input::new(&name))
+                .button_props(DialogButtonProps::default().ok_text("Rename"))
+                .on_ok(move |_, _, cx| {
+                    let name = typed.read(cx).value().to_string();
+                    let _ = main.update(cx, |main, cx| {
+                        main.connections
+                            .update(cx, |list, cx| list.rename(&connection, &name, cx));
+                        main.save_connections(cx);
+                        cx.notify();
+                    });
+                    true
+                })
+        });
     }
 
     /// ⌘N: shows the form for a new Postgres connection.

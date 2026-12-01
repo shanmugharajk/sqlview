@@ -20,6 +20,9 @@ pub enum SavedConnection {
         path: PathBuf,
         #[serde(default)]
         read_only: bool,
+        /// The name the user gave it, if they did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Postgres {
         host: String,
@@ -34,6 +37,9 @@ pub enum SavedConnection {
         connect_timeout_seconds: u64,
         #[serde(default)]
         read_only: bool,
+        /// The name the user gave it, if they did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
 }
 
@@ -74,12 +80,34 @@ impl SavedConnection {
     }
 }
 
+impl SavedConnection {
+    /// The name the user gave the connection, if they did.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            SavedConnection::Sqlite { name, .. } | SavedConnection::Postgres { name, .. } => {
+                name.as_deref()
+            }
+        }
+    }
+
+    /// Names the connection, or with `None` goes back to the name it gets
+    /// from its database.
+    pub fn set_name(&mut self, new_name: Option<String>) {
+        match self {
+            SavedConnection::Sqlite { name, .. } | SavedConnection::Postgres { name, .. } => {
+                *name = new_name
+            }
+        }
+    }
+}
+
 impl From<&ConnectionConfig> for SavedConnection {
     fn from(config: &ConnectionConfig) -> Self {
         match config {
             ConnectionConfig::Sqlite(config) => SavedConnection::Sqlite {
                 path: config.path.clone(),
                 read_only: config.read_only,
+                name: None,
             },
             ConnectionConfig::Postgres(config) => SavedConnection::Postgres {
                 host: config.host.clone(),
@@ -90,6 +118,7 @@ impl From<&ConnectionConfig> for SavedConnection {
                 root_certificate: config.root_certificate.clone(),
                 connect_timeout_seconds: config.connect_timeout_seconds,
                 read_only: config.read_only,
+                name: None,
             },
         }
     }
@@ -98,9 +127,9 @@ impl From<&ConnectionConfig> for SavedConnection {
 impl From<&SavedConnection> for ConnectionConfig {
     fn from(saved: &SavedConnection) -> Self {
         match saved.clone() {
-            SavedConnection::Sqlite { path, read_only } => {
-                ConnectionConfig::Sqlite(SqliteConfig { path, read_only })
-            }
+            SavedConnection::Sqlite {
+                path, read_only, ..
+            } => ConnectionConfig::Sqlite(SqliteConfig { path, read_only }),
             SavedConnection::Postgres {
                 host,
                 port,
@@ -110,6 +139,7 @@ impl From<&SavedConnection> for ConnectionConfig {
                 root_certificate,
                 connect_timeout_seconds,
                 read_only,
+                ..
             } => ConnectionConfig::Postgres(PostgresConfig {
                 host,
                 port,
@@ -217,6 +247,7 @@ mod tests {
         let open = |read_only| SavedConnection::Sqlite {
             path: "shop.db".into(),
             read_only,
+            name: None,
         };
         assert_eq!(open(true).key(), open(false).key());
     }
@@ -225,7 +256,25 @@ mod tests {
         SavedConnection::Sqlite {
             path: path.into(),
             read_only: false,
+            name: None,
         }
+    }
+
+    #[test]
+    fn a_given_name_is_saved_and_an_unnamed_file_reads_as_before() {
+        let mut named = sqlite("/a.db");
+        named.set_name(Some("Staging".into()));
+        let json = serde_json::to_string(&named).unwrap();
+        let read: SavedConnection = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.name(), Some("Staging"));
+        assert_eq!(
+            read.key(),
+            sqlite("/a.db").key(),
+            "a name isn't part of the key"
+        );
+
+        let unnamed = serde_json::to_string(&sqlite("/a.db")).unwrap();
+        assert!(!unnamed.contains("name"), "nothing new in an unnamed entry");
     }
 
     #[test]

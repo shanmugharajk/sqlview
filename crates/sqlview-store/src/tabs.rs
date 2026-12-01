@@ -184,6 +184,7 @@ mod tests {
             connection: Some(SavedConnection::Sqlite {
                 path: "shop.db".into(),
                 read_only: false,
+                name: None,
             }),
             cursor: 3,
             file: None,
