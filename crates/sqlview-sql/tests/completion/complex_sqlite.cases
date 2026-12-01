@@ -84,3 +84,25 @@ CREATE INDEX i ON Track (Title) |
 exactly: WHERE
 DROP TABLE Track |
 none
+
+== LIMIT takes numbers
+SELECT * FROM Track WHERE TrackId > 1 LIMIT |
+none
+# `LIMIT offset, count`: a number after the comma, not a table.
+SELECT * FROM Track LIMIT 10, |
+none
+SELECT * FROM Track t ORDER BY t.Title LIMIT 10 OFFSET T|
+none
+SELECT * FROM Track LIMIT 10 |
+exactly: OFFSET
+
+== Statements that aren't queries
+INSERT INTO Album DEFAULT |
+exactly: VALUES
+ROLLBACK |
+exactly: TO SAVEPOINT
+ROLLBACK TO |
+none
+# SQLite has no MERGE or SET statement to complete.
+MERGE |
+not: INTO

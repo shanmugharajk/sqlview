@@ -148,32 +148,6 @@ const AFTER_FUNCTION_BODY: &[&str] = &[
 ];
 
 impl Before<'_> {
-    /// The word at token `index`, in uppercase, to match on.
-    fn upper(&self, index: usize) -> Option<String> {
-        self.tokens.word(index).map(str::to_ascii_uppercase)
-    }
-
-    fn is_postgres(&self) -> bool {
-        self.dialect == Dialect::Postgres
-    }
-
-    /// `keywords` in Postgres, nothing in SQLite, which has no such words here.
-    fn only_in_postgres(&self, keywords: &'static [&'static str]) -> Next {
-        if self.is_postgres() {
-            Next::Only(keywords)
-        } else {
-            Next::Nothing
-        }
-    }
-
-    /// A table to name: no views.
-    fn a_table() -> Next {
-        Next::Tables {
-            views: false,
-            namespace: None,
-        }
-    }
-
     // --- CREATE -----------------------------------------------------------
 
     pub(super) fn create(&self, last: usize, typed: &str) -> Option<Next> {

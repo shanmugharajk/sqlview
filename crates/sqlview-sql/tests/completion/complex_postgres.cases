@@ -478,3 +478,154 @@ none
 ALTER |
 first: TABLE
 has: SEQUENCE
+
+== MERGE
+MERGE |
+exactly: INTO
+me|
+first: merge into
+MERGE INTO sales.orders o |
+exactly: USING
+MERGE INTO sales.orders o USING |
+has: customers
+MERGE INTO sales.orders o USING customers |
+none
+MERGE INTO sales.orders o USING customers c |
+exactly: ON
+# Both tables are in scope, and their foreign key leads, as after JOIN … ON.
+MERGE INTO sales.orders o USING customers c ON |
+first: c.id = o.customer_id
+has: o.id
+has: c.id
+has: name
+MERGE INTO sales.orders o USING customers c ON o.customer_id = |
+first: c.id
+MERGE INTO sales.orders o USING customers c ON o.|
+first: customer_id
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id |
+exactly: AND, OR, WHEN MATCHED THEN, WHEN NOT MATCHED THEN
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN |
+exactly: MATCHED, NOT MATCHED
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED |
+exactly: THEN, AND
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED AND o.total > 1 |
+exactly: THEN, AND, OR
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED THEN |
+exactly: UPDATE SET, DELETE, DO NOTHING
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN NOT MATCHED THEN |
+exactly: INSERT, DO NOTHING
+# Assignments and inserted columns are the target's, as in UPDATE and INSERT.
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED THEN UPDATE SET |
+exactly: id, customer_id, status, total, created_at
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED THEN UPDATE SET status = |
+top: pending
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED THEN UPDATE SET total = c.|
+exactly: id, name, email, country, created_at
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED THEN UPDATE SET status = 'paid', |
+exactly: id, customer_id, total, created_at
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED THEN UPDATE SET status = 'paid' |
+exactly: WHEN MATCHED THEN, WHEN NOT MATCHED THEN
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN NOT MATCHED THEN INSERT (|
+exactly: id, customer_id, status, total, created_at
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN NOT MATCHED THEN INSERT (customer_id, |
+exactly: id, status, total, created_at
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN NOT MATCHED THEN INSERT (customer_id, total) |
+exactly: VALUES
+# The values come from the source, so its columns are offered.
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN NOT MATCHED THEN INSERT (customer_id, total) VALUES (c.|
+exactly: id, name, email, country, created_at
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN NOT MATCHED THEN INSERT (customer_id, total) VALUES (c.id, 0) |
+exactly: WHEN MATCHED THEN, WHEN NOT MATCHED THEN
+MERGE INTO sales.orders o USING (SELECT id, name FROM customers) s ON s.|
+exactly: id, name
+WITH src AS (SELECT id FROM customers) MERGE INTO sales.orders o USING src ON src.|
+exactly: id
+
+== COPY
+COPY sales.orders |
+exactly: FROM, TO
+# Just the table's columns, as in INSERT INTO t (.
+COPY sales.orders (|
+exactly: id, customer_id, status, total, created_at
+COPY sales.orders (id, |
+exactly: customer_id, status, total, created_at
+COPY sales.orders (id, total) |
+exactly: FROM, TO
+COPY sales.orders FROM |
+exactly: STDIN
+COPY sales.orders FROM STDIN WITH (|
+first: FORMAT
+COPY sales.orders FROM STDIN WITH (FORMAT |
+exactly: csv, text, binary
+COPY (SELECT | FROM customers) TO STDOUT
+first: id
+
+== LIMIT and OFFSET take a number
+SELECT * FROM customers c WHERE c.id > 1 LIMIT |
+none
+SELECT * FROM customers c WHERE c.id > 1 LIMIT na|
+none
+SELECT * FROM customers c WHERE c.id > 1 LIMIT 10 OFFSET |
+none
+SELECT * FROM customers c ORDER BY c.name LIMIT 10 OFFSET na|
+none
+SELECT * FROM customers c WHERE c.id IN (SELECT o.customer_id FROM sales.orders o WHERE o.total > 1 LIMIT |)
+none
+SELECT * FROM customers c WHERE c.id > 1 LIMIT 10 |
+exactly: OFFSET, FOR UPDATE
+
+== Settings, grants, comments and other statements
+SET |
+first: search_path
+SET search_path TO |
+exactly: public, sales
+SET search_path TO public, |
+exactly: public, sales
+SET statement_timeout |
+exactly: TO
+SHOW se|
+first: search_path
+TRUNCATE sales.orders |
+exactly: RESTART IDENTITY, CASCADE
+TRUNCATE sales.orders, |
+has: customers
+GRANT |
+first: SELECT
+has: ALL PRIVILEGES
+GRANT SELECT |
+exactly: ON
+GRANT SELECT ON |
+has: customers
+has: SCHEMA
+GRANT SELECT ON sales.orders |
+exactly: TO
+GRANT ALL ON SCHEMA |
+exactly: public, sales
+REVOKE ALL ON sales.orders |
+exactly: FROM
+COMMENT |
+exactly: ON
+COMMENT ON |
+first: TABLE
+has: COLUMN
+COMMENT ON COLUMN sales.orders.|
+exactly: id, customer_id, status, total, created_at
+COMMENT ON TABLE sales.orders |
+exactly: IS
+REFRESH |
+exactly: MATERIALIZED VIEW
+REFRESH MATERIALIZED VIEW |
+exactly: recent_orders
+ROLLBACK |
+exactly: TO SAVEPOINT
+EXPLAIN (|
+first: ANALYZE
+has: BUFFERS
+EXPLAIN (ANALYZE, |
+has: BUFFERS
+EXPLAIN (FORMAT |
+exactly: TEXT, JSON, YAML, XML
+EXPLAIN (ANALYZE, BUFFERS) |
+exactly: SELECT, INSERT, UPDATE, DELETE, WITH
+INSERT INTO sales.refunds DEFAULT |
+exactly: VALUES

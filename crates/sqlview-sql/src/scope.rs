@@ -707,8 +707,10 @@ impl<'a> ScopeReader<'a> {
             });
             !is_distinct_from && !in_a_call
         } else if self.tokens.is(index, "UPDATE") {
-            // Not `DO UPDATE`, `FOR UPDATE`, or a trigger's event (`AFTER UPDATE OF …`).
+            // Not `DO UPDATE`, `FOR UPDATE`, a `MERGE`'s `THEN UPDATE`, or a
+            // trigger's event (`AFTER UPDATE OF …`).
             !previous_is("DO")
+                && !previous_is("THEN")
                 && !previous_is("FOR")
                 && !previous_is("BEFORE")
                 && !previous_is("AFTER")
@@ -716,8 +718,10 @@ impl<'a> ScopeReader<'a> {
                 && !self.tokens.is(index + 1, "OF")
                 && !self.tokens.is(index + 1, "ON")
         } else if self.tokens.is(index, "USING") {
-            self.statement_is_any(&["DELETE", "MERGE"])
-                && self.tokens.kind(index + 1) != Some(TokenKind::OpenParen)
+            // Not a join's `USING (shared columns)`.
+            let lists_columns = self.tokens.kind(index + 1) == Some(TokenKind::OpenParen)
+                && !self.tokens.is_any(index + 2, &["SELECT", "WITH", "VALUES"]);
+            self.statement_is_any(&["DELETE", "MERGE"]) && !lists_columns
         } else if self.tokens.is(index, "ON") {
             self.names_indexed_table(index) || self.names_granted_table(index)
         } else if self.tokens.is(index, "TABLE") {

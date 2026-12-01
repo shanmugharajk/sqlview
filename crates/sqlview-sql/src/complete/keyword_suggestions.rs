@@ -138,6 +138,11 @@ const POSTGRES_STATEMENT_KEYWORDS: &[&str] = &[
     "COMMIT",
     "ROLLBACK",
     "SAVEPOINT",
+    "MERGE INTO",
+    "SET",
+    "SHOW",
+    "COMMENT ON",
+    "REFRESH MATERIALIZED VIEW",
 ];
 
 pub(super) const AFTER_TABLE_KEYWORDS: &[&str] = &[

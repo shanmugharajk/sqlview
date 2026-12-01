@@ -448,8 +448,9 @@ impl<'a> Before<'a> {
                 Next::Only(&["CONFLICT"])
             }
             "CONFLICT" => Next::Only(AFTER_CONFLICT),
-            "SET" if self.statement_is("UPDATE") || self.mentions("CONFLICT") => {
-                Next::TargetColumns { listed: Vec::new() }
+            "SET" if self.assigns_target_columns() => Next::TargetColumns { listed: Vec::new() },
+            "DEFAULT" if self.statement_is("INSERT") && !self.mentions("VALUES") => {
+                Next::Only(&["VALUES"])
             }
 
             "AS" if self.in_cast() => Next::Types,
@@ -514,7 +515,9 @@ impl<'a> Before<'a> {
         if opener_is("AS") && self.in_with_clause() {
             return Some(Next::Only(CTE_BODY_STATEMENTS));
         }
-        if opener_is("VALUES") || self.continues_values(open) {
+        // A `MERGE` inserts the columns of its source, which the context offers.
+        let lists_values = opener_is("VALUES") || self.continues_values(open);
+        if lists_values && !self.statement_is("MERGE") {
             return Some(Next::Values);
         }
         if opener_is("CONFLICT") || self.is_insert_column_list(open) {
@@ -572,11 +575,15 @@ impl<'a> Before<'a> {
         }
         if self.tokens.kind(last) == Some(TokenKind::Comma)
             && keyword == "SET"
-            && self.statement_is("UPDATE")
+            && (self.statement_is("UPDATE") || self.statement_is("MERGE"))
         {
             return Some(Next::TargetColumns {
                 listed: self.assigned_columns(clause),
             });
+        }
+        // A row count is a number: nothing to offer.
+        if matches!(keyword.as_str(), "LIMIT" | "OFFSET") && !self.ends_operand(last) {
+            return Some(Next::Nothing);
         }
         if !self.ends_operand(last) {
             return None;
@@ -630,16 +637,19 @@ impl<'a> Before<'a> {
             return None; // Right after a comma: a table comes next.
         }
         let has_alias = self.reference_has_alias(start, last)?;
+        let merging = self.statement_is("MERGE");
         let next = match keyword {
             "UPDATE" => AFTER_UPDATE_TABLE,
             "FROM" if self.statement_is("DELETE") => AFTER_DELETE_TABLE,
             "USING" if self.statement_is("DELETE") => &["WHERE", "RETURNING"],
+            "INTO" if merging => &["USING"],
             "INTO" => AFTER_INSERT_TABLE,
             // Right after a bare table, people type its alias: stay out of the
             // way until two letters show they mean a keyword.
-            "FROM" | "JOIN" if !has_alias && typed.chars().count() < 2 => {
+            "FROM" | "JOIN" | "USING" if !has_alias && typed.chars().count() < 2 => {
                 return Some(Next::Nothing);
             }
+            "USING" if merging => &["ON"],
             "JOIN" if !has_alias => AFTER_BARE_JOINED_TABLE,
             "JOIN" => AFTER_JOINED_TABLE,
             _ => AFTER_FROM,
@@ -694,6 +704,32 @@ impl<'a> Before<'a> {
     }
 
     // --- Reading the tokens ----------------------------------------------
+
+    /// The word at token `index`, in uppercase, to match on.
+    fn upper(&self, index: usize) -> Option<String> {
+        self.tokens.word(index).map(str::to_ascii_uppercase)
+    }
+
+    fn is_postgres(&self) -> bool {
+        self.dialect == Dialect::Postgres
+    }
+
+    /// `keywords` in Postgres, nothing in SQLite, which has no such words here.
+    fn only_in_postgres(&self, keywords: &'static [&'static str]) -> Next {
+        if self.is_postgres() {
+            Next::Only(keywords)
+        } else {
+            Next::Nothing
+        }
+    }
+
+    /// A table to name: no views.
+    fn a_table() -> Next {
+        Next::Tables {
+            views: false,
+            namespace: None,
+        }
+    }
 
     /// The clause keyword governing the end, at the end's depth: the nearest
     /// `SELECT`, `FROM`, `WHERE`, `BY`, … before it, not inside parentheses.
@@ -890,6 +926,12 @@ impl<'a> Before<'a> {
             }
         }
         None
+    }
+
+    /// Whether a `SET` here assigns to the statement's table: in an `UPDATE`,
+    /// an upsert's `DO UPDATE` or a `MERGE`.
+    fn assigns_target_columns(&self) -> bool {
+        self.statement_is("UPDATE") || self.statement_is("MERGE") || self.mentions("CONFLICT")
     }
 
     /// Whether the statement uses `keyword` anywhere before the cursor.
