@@ -188,7 +188,8 @@ impl Completer<'_> {
             // Against a key, the key's partner leads (offered as a join), not
             // any number of the same type.
             // A column with allowed values gets those first, not other columns.
-            if !is_key_name(&compared.name) && self.quoted_values().is_empty() {
+            let has_partner = is_key_name(&compared.name) || !self.key_partners().is_empty();
+            if !has_partner && self.quoted_values().is_empty() {
                 preferences.family = self.type_of(compared.qualifier.as_deref(), &compared.name);
             }
             preferences.compared = Some(compared.name.clone());

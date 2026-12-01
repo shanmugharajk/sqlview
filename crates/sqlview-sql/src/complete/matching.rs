@@ -16,6 +16,8 @@
 //!    in `ORDER BY` (`order_for_clause`), a table's columns in their
 //!    declared order, the join to the awaited alias first (`joins.rs`).
 
+use std::collections::HashSet;
+
 use super::{Suggestion, SuggestionKind};
 
 /// Orders suggestions best first, dropping those that don't match what's typed.
@@ -52,7 +54,9 @@ pub(super) fn rank(
         };
         (*score, !prefers(suggestion), suggestion.kind, shortness)
     });
-    scored.dedup_by(|(_, a), (_, b)| a.insert == b.insert);
+    // What inserts the same text is the same suggestion: the best one stays.
+    let mut inserts = HashSet::new();
+    scored.retain(|(_, suggestion)| inserts.insert(suggestion.insert.clone()));
     suggestions.extend(scored.into_iter().map(|(_, suggestion)| suggestion));
 }
 
@@ -62,9 +66,15 @@ pub(super) fn match_quality(suggestion: &Suggestion, typed: &str) -> Option<u8> 
     if typed.is_empty() {
         return Some(0);
     }
-    // A qualified column matches on its column part too: `sta` finds `o.status`.
+    // A qualified column matches on its column part too: `sta` finds
+    // `o.status`; and a join clause on its table, whatever its schema: `ref`
+    // finds `sales.refunds r ON …`.
     let label = suggestion.label.to_lowercase().replace('"', "");
-    let candidates = [label.as_str(), label.rsplit('.').next().unwrap_or_default()];
+    let candidates = [
+        label.as_str(),
+        label.rsplit('.').next().unwrap_or_default(),
+        after_first_qualifier(&label),
+    ];
     let first_word = suggestion.label.split(' ').next().unwrap_or_default();
     if typed.len() >= 2 && initials(first_word) == typed {
         return Some(2);
@@ -103,6 +113,16 @@ pub(super) fn match_quality(suggestion: &Suggestion, typed: &str) -> Option<u8> 
             }
         })
         .min()
+}
+
+/// `label` from the name its first word qualifies: `sales.refunds r ON …` →
+/// `refunds r ON …`. All of it when the first word has no qualifier.
+fn after_first_qualifier(label: &str) -> &str {
+    let first_word = label.split(' ').next().unwrap_or_default();
+    match first_word.rfind('.') {
+        Some(dot) => &label[dot + 1..],
+        None => label,
+    }
 }
 
 /// Whether the typed letters, found in order from the start of `candidate`,

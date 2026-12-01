@@ -375,3 +375,34 @@ fn a_cursor_above_the_first_statement_is_safe() {
 fn a_new_statement_starts_after_a_semicolon() {
     assert_eq!(labels("SELECT 1;\nsel|")[0], "select");
 }
+
+#[test]
+fn a_keys_partner_is_listed_once() {
+    let suggestions = labels("SELECT * FROM sales.orders o JOIN customers c ON o.customer_id = |");
+    assert_eq!(suggestions[0], "c.id", "the partner leads");
+    let times_listed = suggestions.iter().filter(|label| *label == "c.id").count();
+    assert_eq!(times_listed, 1, "not again among the columns");
+}
+
+#[test]
+fn a_function_body_is_completed_in_place() {
+    let sql = "CREATE FUNCTION f() RETURNS int AS $$ SELECT cu| FROM sales.orders $$ LANGUAGE sql";
+    let cursor = sql.find('|').expect("a | marks the cursor");
+    let text = sql.replacen('|', "", 1);
+    let completions = complete(&text, cursor, &shop(), Dialect::Postgres);
+    assert_eq!(completions.suggestions[0].label, "customer_id");
+    assert_eq!(
+        &text[completions.replace], "cu",
+        "the range is in the whole text, not the body"
+    );
+}
+
+#[test]
+fn a_quoted_name_before_other_quoted_names_replaces_only_itself() {
+    let sql = r#"SELECT o."cu| FROM sales."orders" o"#;
+    let cursor = sql.find('|').expect("a | marks the cursor");
+    let text = sql.replacen('|', "", 1);
+    let completions = complete(&text, cursor, &shop(), Dialect::Postgres);
+    assert_eq!(completions.suggestions[0].label, "customer_id");
+    assert_eq!(&text[completions.replace], "\"cu");
+}

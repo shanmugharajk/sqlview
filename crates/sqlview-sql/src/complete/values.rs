@@ -245,8 +245,12 @@ fn in_list_open(tokens: Tokens) -> Option<usize> {
     opens_list.then_some(open)
 }
 
-/// The column reference ending just before token `end`.
-fn column_ref(tokens: Tokens, end: usize) -> Option<ColumnRef> {
+/// The column reference ending just before token `end`, under any cast:
+/// the `status` of `o.status::text =`.
+fn column_ref(tokens: Tokens, mut end: usize) -> Option<ColumnRef> {
+    while end >= 2 && tokens.text_of(end - 2) == "::" {
+        end -= 2;
+    }
     let name = tokens.name(end.checked_sub(1)?)?;
     let qualifier = match end.checked_sub(3) {
         Some(index) if tokens.kind(index + 1) == Some(TokenKind::Dot) => tokens.name(index),

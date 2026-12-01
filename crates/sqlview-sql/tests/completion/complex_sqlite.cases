@@ -106,3 +106,10 @@ none
 # SQLite has no MERGE or SET statement to complete.
 MERGE |
 not: INTO
+
+== Ranking
+# A key's declared partner leads, whatever the key is called.
+SELECT * FROM Track t WHERE EXISTS (SELECT 1 FROM Play p WHERE p.TrackId = |)
+first: t.TrackId
+SELECT * FROM Listener l JOIN "Order" o ON o.ListenerId = |
+first: l.ListenerId

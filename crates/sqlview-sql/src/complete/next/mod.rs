@@ -806,6 +806,8 @@ impl<'a> Before<'a> {
                             Some(TokenKind::Comma | TokenKind::Dot)
                         ))
             }
+            // The end of an array or a subscript: `ARRAY['a']`, `tags[1]`.
+            Some(TokenKind::Unknown) => self.tokens.text_of(index) == "]",
             _ => false,
         }
     }
