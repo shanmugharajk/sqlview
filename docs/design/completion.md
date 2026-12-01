@@ -78,10 +78,13 @@ Every suggestion carries a score, and the whole menu is sorted by one key built 
 | 1 | Match | How well it matches the word typed: a prefix beats a word's start, which beats scattered letters. |
 | 2 | Context reasons | The place prefers it: its type fits the value wanted, it's an aggregate in `HAVING`. |
 | 3 | Kind | An allowed value, then a keyword the grammar expects, a join from a key, a column, an alias, a table, a function, other keywords. |
-| 4 | Words | For tables while a name is typed: fewer words first. |
-| 5 | Its own order | A generator's order where it has one: a linked table's place among the joins. |
-| 6 | Fit reasons | What its generator knows: already selected, the primary key, a key that rarely changes. |
-| 7 | Gather order | Otherwise, the order it was gathered in: columns in table order. |
+| 4 | Its own order | A generator's order where it has one: a linked table's place among the joins. |
+| 5 | Fit reasons | What its generator knows: already selected, the primary key, a key that rarely changes. |
+| 6 | Used | How many of the statements you ran used the name: more first. |
+| 7 | Words | For tables while a name is typed: fewer words first. |
+| 8 | Gather order | Otherwise, the order it was gathered in: columns in table order. |
+
+**Used** is the one field that doesn't come from the statement. `complete` is handed a `Knowledge`: the schema, and a `Usage` (`sqlview-sql/src/usage.rs`) that counts, for each name, how many of the statements run successfully on the connection held it. The app learns it from the latest 500 successful runs once a connection's tables have loaded, adds each run as it succeeds, and learns it again when the history is cleared or an entry forgotten. It counts for tables, views, columns and functions, never for keywords, values or join clauses. It says something about names in general, not about the cursor, so everything the position says outranks it: a value the column allows, a join from a key, a column already selected. The changed table's own column list (`INSERT INTO t (|`, `SET |`) keeps the table's order (`Want::ranks_by_use`). With nothing learned, the menu is what it would be without it.
 
 A **reason** is a named fact about a suggestion that raises or lowers it. There are 29, each with a line in `Reason` (`complete/matching.rs`) saying why it matters to the person typing, and one table, `Reason::rule`, giving each its weight. Some of them, and the ruling each carries out:
 
@@ -123,7 +126,7 @@ SELECT o.id, o.| FROM sales.orders o
     id                 match 0 · Column · AlreadySelected
 ```
 
-`id` is last, and the line says why.
+`id` is last, and the line says why. A name used before shows how often (`used 12`); a case's `ran:` lines say what was run before it.
 
 ## Changing a rule safely
 
@@ -138,4 +141,4 @@ SELECT o.id, o.| FROM sales.orders o
 
 - It reads tokens, not a syntax tree, so it knows a query's shape only as far as its rules do. Deeply unusual SQL can be read as something simpler.
 - It never asks the database anything: it works from the schema already loaded (or cached from last time), which is why it's fast and why a table created a moment ago in another tab isn't known until the schema reloads.
-- It doesn't learn from what you choose: the order is the same every time.
+- It learns which names you use from what you run, not from what you pick in the menu, and nothing else about you: the same statement, schema and history give the same menu.

@@ -5,10 +5,15 @@
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{App, AppContext, Global, Task};
+use sqlview_sql::Dialect;
+use sqlview_sql::usage::Usage;
 use sqlview_store::history::{Entry, History, Run};
 
 /// How many queries the history panel lists.
 const LISTED: usize = 200;
+
+/// How many of the latest successful runs completion learns names from.
+const LEARNED_FROM: usize = 500;
 
 #[derive(Clone)]
 struct QueryHistory(Arc<Mutex<History>>);
@@ -59,6 +64,28 @@ pub fn entries(connection: String, filter: String, cx: &App) -> Task<Vec<Entry>>
         history
             .entries(&connection, &filter, LISTED)
             .unwrap_or_default()
+    })
+}
+
+/// Which names the queries run successfully on `connection` use, learned
+/// off the UI thread. Empty while there's no history.
+pub fn usage(connection: String, dialect: Dialect, cx: &App) -> Task<Usage> {
+    let Some(QueryHistory(history)) = cx.try_global::<QueryHistory>().cloned() else {
+        return Task::ready(Usage::default());
+    };
+    cx.background_spawn(async move {
+        let statements = match history.lock() {
+            Ok(history) => history
+                .succeeded(&connection, LEARNED_FROM)
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+
+        let mut usage = Usage::default();
+        for sql in &statements {
+            usage.learn(sql, dialect);
+        }
+        usage
     })
 }
 

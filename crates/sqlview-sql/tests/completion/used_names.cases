@@ -1,0 +1,54 @@
+# Names the person typing has run queries with come first among otherwise
+# equal suggestions. `ran:` lines are what they ran before; a case without
+# any has run nothing.
+dialect postgres
+table public.customers: id int pk, name text, email text, created_at timestamp
+table public.orders: id int pk, customer_id int -> public.customers(id), status text in(pending|paid|shipped), total numeric, placed_at timestamp, note text
+table public.order_notes: id int pk, order_id int -> public.orders(id), body text
+table public.audit_log: id int pk, action text, at timestamp
+
+== Nothing run: today's order
+SELECT | FROM orders
+first: id
+SELECT * FROM |
+first: customers
+SELECT * FROM or|
+first: orders
+
+== Used names lead
+# The more statements used a name, the earlier it comes.
+SELECT | FROM orders
+ran: SELECT total FROM orders
+ran: SELECT note, total FROM orders
+first: total
+top: note
+SELECT * FROM |
+ran: SELECT * FROM audit_log
+first: audit_log
+# Usage outranks fewer words: you've been using the longer name.
+SELECT * FROM or|
+ran: SELECT * FROM order_notes
+first: order_notes
+SELECT co| FROM orders
+ran: SELECT coalesce(note, '') FROM orders
+first: coalesce()
+# Quoted or not, in any case: the same name.
+SELECT * FROM orders WHERE |
+ran: SELECT "NOTE" FROM Orders
+first: note
+
+== What the position says still wins
+SELECT * FROM orders o JOIN |
+ran: SELECT * FROM audit_log
+first: customers c ON c.id = o.customer_id
+SELECT * FROM orders o WHERE o.status = |
+ran: SELECT note FROM orders
+first: pending
+# Already selected, a column is rarely wanted twice, however often it's used.
+SELECT total, | FROM orders
+ran: SELECT total FROM orders
+first: id
+# An insert's column list keeps the table's order, as its values will be written.
+INSERT INTO orders (|
+ran: SELECT note FROM orders
+first: customer_id

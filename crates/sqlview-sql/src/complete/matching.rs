@@ -2,21 +2,23 @@
 //!
 //! Every suggestion carries a [`Score`]: the [`Reason`]s it was tagged with
 //! where it was gathered (a key's partner, a column already selected), and
-//! for some, a number of words or an order of their own. [`rank`] drops what
-//! doesn't match what's typed and sorts the rest by one key, [`SortKey`],
-//! compared field by field:
+//! for some, an order of their own, how often the name was used, or a number
+//! of words. [`rank`] drops what doesn't match what's typed and sorts the
+//! rest by one key, [`SortKey`], compared field by field:
 //!
 //! 1. how well it matches what's typed ([`match_quality`]);
 //! 2. what the context prefers ([`Tier::Context`] reasons): a value of the
 //!    expected type, an aggregate in `HAVING`;
 //! 3. its kind ([`kind_order`]): an allowed value, then an expected keyword,
 //!    a join, a column, …;
-//! 4. for a table being typed, fewer words (`issues` before `issue_events`);
-//! 5. the order its generator declares, where it has one: a linked table's
+//! 4. the order its generator declares, where it has one: a linked table's
 //!    place among the joins;
-//! 6. what its generator knows of it ([`Tier::Fit`] reasons): already
+//! 5. what its generator knows of it ([`Tier::Fit`] reasons): already
 //!    selected, a sort key, a key's sibling;
-//! 7. the order it was gathered in.
+//! 6. how many of the statements the person ran used the name: evidence
+//!    about names in general, so behind everything the position says;
+//! 7. for a table being typed, fewer words (`issues` before `issue_events`);
+//! 8. the order it was gathered in.
 //!
 //! So "why does A beat B" is answered by comparing their sort keys; the
 //! probe prints them (`PROBE_WHY=1`, see `tests/corpus.rs`). The judgement
@@ -188,6 +190,8 @@ pub(super) struct Score {
     /// The order its generator declares, where gather order isn't it: a
     /// linked table's place among the joins. Lower first.
     order: u16,
+    /// How many of the statements the person ran used its name. More first.
+    used: u32,
     /// How well it matched what's typed, recorded by [`rank`] for the probe.
     matched: u8,
 }
@@ -207,6 +211,10 @@ impl Score {
 
     pub(super) fn set_order(&mut self, order: usize) {
         self.order = u16::try_from(order).unwrap_or(u16::MAX);
+    }
+
+    pub(super) fn set_used(&mut self, used: u32) {
+        self.used = used;
     }
 
     fn reasons(&self) -> impl Iterator<Item = Reason> + '_ {
@@ -233,9 +241,10 @@ pub(super) struct SortKey {
     quality: u8,
     context: Reverse<i64>,
     kind: u8,
-    words: u8,
     order: u16,
     fit: Reverse<i64>,
+    used: Reverse<u32>,
+    words: u8,
 }
 
 impl SortKey {
@@ -245,9 +254,10 @@ impl SortKey {
             quality: score.matched,
             context: Reverse(score.weight(Tier::Context)),
             kind: kind_order(suggestion.kind),
-            words: score.words,
             order: score.order,
             fit: Reverse(score.weight(Tier::Fit)),
+            used: Reverse(score.used),
+            words: score.words,
         }
     }
 }
@@ -277,7 +287,7 @@ impl fmt::Display for Reason {
 }
 
 /// A suggestion's sort key in words, for the probe: `match 1 · Column ·
-/// AlreadySelected`.
+/// AlreadySelected · used 12`.
 pub(super) fn explain(suggestion: &Suggestion) -> String {
     let score = &suggestion.score;
     let mut parts = vec![format!("match {}", score.matched)];
@@ -289,13 +299,16 @@ pub(super) fn explain(suggestion: &Suggestion) -> String {
     };
     parts.extend(named(Tier::Context));
     parts.push(format!("{:?}", suggestion.kind));
-    if score.words > 0 {
-        parts.push(format!("{} words", score.words));
-    }
     if score.order > 0 {
         parts.push(format!("order {}", score.order));
     }
     parts.extend(named(Tier::Fit));
+    if score.used > 0 {
+        parts.push(format!("used {}", score.used));
+    }
+    if score.words > 0 {
+        parts.push(format!("{} words", score.words));
+    }
     parts.join(" · ")
 }
 

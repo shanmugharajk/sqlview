@@ -89,9 +89,7 @@ impl QueryTab {
         // The toolbar shows the run's state: Run or Stop, an open transaction.
         cx.observe(&pane, |_, _, cx| cx.notify()).detach();
 
-        if let Some(schema) = connection.read(cx).completion_schema() {
-            completion.set_schema(schema.clone());
-        }
+        completion.set_knowledge(connection.read(cx).completion_knowledge());
         let shown_state = connection.read(cx).state().clone();
         let following = cx.observe(&connection, Self::follow_connection);
         Self {
@@ -106,14 +104,14 @@ impl QueryTab {
         }
     }
 
-    /// Completion follows the connection's schema as it loads and reloads.
-    /// Nothing on screen changes with it, so the tab doesn't redraw: the
-    /// frame that shows a connection's tables stays cheap.
+    /// Completion follows the connection's schema as it loads and reloads,
+    /// and the names its queries use as they're learned. Nothing on screen
+    /// changes with them, so the tab doesn't redraw: the frame that shows a
+    /// connection's tables stays cheap.
     fn follow_connection(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
         let connection = connection.read(cx);
-        if let Some(schema) = connection.completion_schema() {
-            self.completion.set_schema(schema.clone());
-        }
+        self.completion
+            .set_knowledge(connection.completion_knowledge());
         // The toolbar's dot shows the connection's state: redraw when that
         // changes, not when a schema arrives.
         if *connection.state() != self.shown_state {
@@ -134,13 +132,8 @@ impl QueryTab {
         }
         self.dialect = connection.read(cx).config().dialect();
         self.completion.set_dialect(self.dialect);
-        self.completion.set_schema(
-            connection
-                .read(cx)
-                .completion_schema()
-                .cloned()
-                .unwrap_or_default(),
-        );
+        self.completion
+            .set_knowledge(connection.read(cx).completion_knowledge());
         highlight_as(&self.editor, self.dialect, cx);
         self.shown_state = connection.read(cx).state().clone();
         self._following_connection = cx.observe(&connection, Self::follow_connection);
@@ -264,7 +257,7 @@ impl QueryTab {
             self.focus_editor(window, cx);
             return;
         }
-        let connection = self.connection.read(cx).saved().key();
+        let connection = self.connection.clone();
         let panel = cx.new(|cx| HistoryPanel::new(connection, window, cx));
         let subscription = cx.subscribe_in(&panel, window, |this, _, Picked(sql), window, cx| {
             this.put_in_editor(sql, window, cx);

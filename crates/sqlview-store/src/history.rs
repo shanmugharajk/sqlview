@@ -122,6 +122,19 @@ impl History {
         rows.collect()
     }
 
+    /// The SQL of the latest `limit` runs on `connection` that succeeded,
+    /// the most recent first. A failed run may misspell a name.
+    pub fn succeeded(&self, connection: &str, limit: usize) -> rusqlite::Result<Vec<String>> {
+        let mut query = self.database.prepare(
+            "SELECT sql FROM runs
+             WHERE connection = ?1 AND error IS NULL
+             ORDER BY id DESC
+             LIMIT ?2",
+        )?;
+        let rows = query.query_map(params![connection, limit], |row| row.get(0))?;
+        rows.collect()
+    }
+
     /// Forgets every run of `sql` on `connection`.
     pub fn forget(&self, connection: &str, sql: &str) -> rusqlite::Result<()> {
         self.database.execute(
@@ -221,6 +234,26 @@ mod tests {
         history.clear("shop").unwrap();
         assert!(history.entries("shop", "", 10).unwrap().is_empty());
         assert_eq!(history.entries("other", "", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lists_what_succeeded_latest_first() {
+        let (_folder, history) = history();
+        history.record("shop", &run("SELECT 1", 1)).unwrap();
+        let failed = Run {
+            error: Some("no such table: ordrs".into()),
+            ..Run::now("SELECT * FROM ordrs", Duration::ZERO)
+        };
+        history.record("shop", &failed).unwrap();
+        history.record("shop", &run("SELECT 2", 1)).unwrap();
+        history.record("shop", &run("SELECT 1", 1)).unwrap();
+        history.record("other", &run("SELECT 3", 1)).unwrap();
+
+        assert_eq!(
+            history.succeeded("shop", 10).unwrap(),
+            ["SELECT 1", "SELECT 2", "SELECT 1"]
+        );
+        assert_eq!(history.succeeded("shop", 1).unwrap(), ["SELECT 1"]);
     }
 
     #[test]

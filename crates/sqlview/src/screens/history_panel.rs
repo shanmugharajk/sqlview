@@ -1,6 +1,6 @@
 //! The queries run on a database, latest first, to find and run again.
 //! Clicking one puts it back in the editor; the × on a row forgets that
-//! query, and Clear forgets them all.
+//! query, and Clear forgets them all. Completion forgets with them.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_store::history::Entry;
 
+use crate::database::connection::Connection;
 use crate::database::query_history;
 use crate::screens::format::{ago, count_of, format_duration};
 
@@ -19,8 +20,8 @@ use crate::screens::format::{ago, count_of, format_duration};
 pub struct Picked(pub String);
 
 pub struct HistoryPanel {
-    /// The connection's history key.
-    connection: String,
+    /// The connection whose history it lists.
+    connection: Entity<Connection>,
     filter: Entity<InputState>,
     entries: Vec<Entry>,
     /// The read under way; replacing it cancels it.
@@ -32,7 +33,11 @@ pub struct HistoryPanel {
 impl EventEmitter<Picked> for HistoryPanel {}
 
 impl HistoryPanel {
-    pub fn new(connection: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        connection: Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter history"));
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -56,7 +61,7 @@ impl HistoryPanel {
         // Typing in the filter is a change of mind about clearing.
         self.confirming_clear = false;
         let filter = self.filter.read(cx).value().to_string();
-        let read = query_history::entries(self.connection.clone(), filter, cx);
+        let read = query_history::entries(self.history_key(cx), filter, cx);
         self.loading = Some(cx.spawn(async move |this, cx| {
             let entries = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -68,7 +73,7 @@ impl HistoryPanel {
 
     /// Forgets one query, then lists what's left.
     fn forget(&mut self, sql: String, cx: &mut Context<Self>) {
-        let forgotten = query_history::forget(self.connection.clone(), sql, cx);
+        let forgotten = query_history::forget(self.history_key(cx), sql, cx);
         self.reload_after(forgotten, cx);
     }
 
@@ -81,15 +86,25 @@ impl HistoryPanel {
             return;
         }
         self.confirming_clear = false;
-        let cleared = query_history::clear(self.connection.clone(), cx);
+        let cleared = query_history::clear(self.history_key(cx), cx);
         self.reload_after(cleared, cx);
     }
 
+    /// Once `change` is made: completion relearns what's left, and the list shows it.
     fn reload_after(&mut self, change: Task<()>, cx: &mut Context<Self>) {
         self.loading = Some(cx.spawn(async move |this, cx| {
             change.await;
-            let _ = this.update(cx, |this, cx| this.reload(cx));
+            let _ = this.update(cx, |this, cx| {
+                this.connection
+                    .update(cx, |connection, cx| connection.learn_usage(cx));
+                this.reload(cx);
+            });
         }));
+    }
+
+    /// The key the connection's history is kept under.
+    fn history_key(&self, cx: &App) -> String {
+        self.connection.read(cx).saved().key()
     }
 
     fn render_entry(

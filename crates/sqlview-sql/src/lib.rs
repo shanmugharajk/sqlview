@@ -19,6 +19,7 @@ pub mod schema;
 pub mod scope;
 mod statements;
 mod tokens;
+pub mod usage;
 
 pub use classify::{StatementKind, ends_a_transaction};
 pub use danger::dangers;

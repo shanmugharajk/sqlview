@@ -92,7 +92,7 @@ fn shop() -> Schema {
 fn labels(sql: &str) -> Vec<String> {
     let cursor = sql.find('|').expect("a | marks the cursor");
     let text = sql.replacen('|', "", 1);
-    complete(&text, cursor, &shop(), Dialect::Postgres)
+    complete(&text, cursor, &shop().into(), Dialect::Postgres)
         .suggestions
         .into_iter()
         .map(|suggestion| suggestion.label)
@@ -186,11 +186,11 @@ fn aliases_are_never_keywords() {
 
 #[test]
 fn names_are_quoted_only_when_sql_needs_it() {
-    let schema = Schema::default();
+    let known = Knowledge::default();
     let scope = crate::scope::analyze("", 0, Dialect::Postgres);
     let tokens = TokenList::new("", Dialect::Postgres);
-    let postgres = Completer::new(&schema, Dialect::Postgres, &scope, tokens.all(), &[], None);
-    let sqlite = Completer::new(&schema, Dialect::Sqlite, &scope, tokens.all(), &[], None);
+    let postgres = Completer::new(&known, Dialect::Postgres, &scope, tokens.all(), &[], None);
+    let sqlite = Completer::new(&known, Dialect::Sqlite, &scope, tokens.all(), &[], None);
     assert_eq!(postgres.identifier("type"), "type", "not reserved");
     assert_eq!(postgres.identifier("order"), "\"order\"");
     assert_eq!(
@@ -205,7 +205,7 @@ fn names_are_quoted_only_when_sql_needs_it() {
 #[test]
 fn accepting_mid_word_replaces_the_whole_word() {
     let text = "SELECT cuomer_id FROM sales.orders";
-    let completions = complete(text, "SELECT cu".len(), &shop(), Dialect::Postgres);
+    let completions = complete(text, "SELECT cu".len(), &shop().into(), Dialect::Postgres);
     assert_eq!(
         completions.replace,
         "SELECT ".len().."SELECT cuomer_id".len()
@@ -272,7 +272,7 @@ fn offers_the_next_clause() {
 #[test]
 fn keywords_never_become_tables() {
     let sql = "SELECT * FROM customers c WHERE c.id IS DISTINCT FROM c.id AND ";
-    let aliases: Vec<String> = complete(sql, sql.len(), &shop(), Dialect::Postgres)
+    let aliases: Vec<String> = complete(sql, sql.len(), &shop().into(), Dialect::Postgres)
         .suggestions
         .into_iter()
         .filter(|suggestion| suggestion.kind == SuggestionKind::Alias)
@@ -310,7 +310,12 @@ fn join_aliases_never_clash() {
 #[test]
 fn tables_from_other_schemas_are_qualified() {
     let cursor = "SELECT * FROM ord".len();
-    let completions = complete("SELECT * FROM ord", cursor, &shop(), Dialect::Postgres);
+    let completions = complete(
+        "SELECT * FROM ord",
+        cursor,
+        &shop().into(),
+        Dialect::Postgres,
+    );
     let first = &completions.suggestions[0];
     assert_eq!(first.label, "orders");
     assert_eq!(first.insert, "sales.orders");
@@ -389,7 +394,7 @@ fn a_function_body_is_completed_in_place() {
     let sql = "CREATE FUNCTION f() RETURNS int AS $$ SELECT cu| FROM sales.orders $$ LANGUAGE sql";
     let cursor = sql.find('|').expect("a | marks the cursor");
     let text = sql.replacen('|', "", 1);
-    let completions = complete(&text, cursor, &shop(), Dialect::Postgres);
+    let completions = complete(&text, cursor, &shop().into(), Dialect::Postgres);
     assert_eq!(completions.suggestions[0].label, "customer_id");
     assert_eq!(
         &text[completions.replace], "cu",
@@ -402,7 +407,7 @@ fn a_quoted_name_before_other_quoted_names_replaces_only_itself() {
     let sql = r#"SELECT o."cu| FROM sales."orders" o"#;
     let cursor = sql.find('|').expect("a | marks the cursor");
     let text = sql.replacen('|', "", 1);
-    let completions = complete(&text, cursor, &shop(), Dialect::Postgres);
+    let completions = complete(&text, cursor, &shop().into(), Dialect::Postgres);
     assert_eq!(completions.suggestions[0].label, "customer_id");
     assert_eq!(&text[completions.replace], "\"cu");
 }

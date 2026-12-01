@@ -73,6 +73,15 @@ pub(super) enum Want {
     Schemas,
 }
 
+impl Want {
+    /// Whether the names it offers are ranked by how often they were used.
+    /// The changed table's columns aren't: `INSERT INTO t (|` lists them in
+    /// the table's own order, the order its values are written in.
+    pub(super) fn ranks_by_use(&self) -> bool {
+        !matches!(self, Want::TargetColumns(_))
+    }
+}
+
 impl fmt::Display for Want {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let words = |words: &[&str]| words.join(" | ");

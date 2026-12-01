@@ -2,12 +2,18 @@
 //!
 //! The connection's own session only reads the schema, for the sidebar and
 //! for completion. Each tab runs its queries on a session of its own.
+//! Completion also knows which names the queries run here use: learned from
+//! the history once the tables have loaded, and from each run after.
 
 use std::sync::Arc;
 
 use gpui_kit::*;
 use sqlview_driver::{ConnectionConfig, DriverError, PostgresConfig, Schema};
+use sqlview_sql::complete::Knowledge;
+use sqlview_sql::usage::Usage;
 use sqlview_store::SavedConnection;
+
+use crate::database::query_history;
 
 use crate::database::session_worker::SessionHandle;
 
@@ -50,6 +56,8 @@ pub struct Connection {
     /// The schema as last loaded, from the cache on disk, for completion
     /// while the connection is closed.
     cached_schema: Option<Arc<Schema>>,
+    /// Which names the queries run successfully here use, for completion.
+    usage: Arc<Usage>,
     /// Reads the schema; `None` while closed.
     session: Option<SessionHandle>,
     /// Whether another saved connection has the same name, so this one's
@@ -129,6 +137,7 @@ impl Connection {
             state: State::Closed,
             schema: None,
             cached_schema: None,
+            usage: Arc::default(),
             session: None,
             shares_its_name: false,
         }
@@ -148,9 +157,35 @@ impl Connection {
         .detach();
     }
 
-    /// The schema to complete from: the live one, or else the cached one.
-    pub fn completion_schema(&self) -> Option<&Arc<Schema>> {
-        self.schema.as_ref().or(self.cached_schema.as_ref())
+    /// What completion knows of the database: the live schema, or else the
+    /// cached one, and the names the queries run here use.
+    pub fn completion_knowledge(&self) -> Knowledge {
+        let schema = self.schema.as_ref().or(self.cached_schema.as_ref());
+        Knowledge {
+            schema: schema.cloned().unwrap_or_default(),
+            usage: self.usage.clone(),
+        }
+    }
+
+    /// Learns again, in the background, which names the queries run
+    /// successfully here use: after connecting, and when the history is
+    /// cleared or an entry forgotten, so completion forgets with it.
+    pub fn learn_usage(&mut self, cx: &mut Context<Self>) {
+        let learning = query_history::usage(self.saved.key(), self.config.dialect(), cx);
+        cx.spawn(async move |this, cx| {
+            let usage = learning.await;
+            let _ = this.update(cx, |this, cx| {
+                this.usage = Arc::new(usage);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Learns the names a statement that just ran successfully uses.
+    pub fn learn_from(&mut self, sql: &str, cx: &mut Context<Self>) {
+        Arc::make_mut(&mut self.usage).learn(sql, self.config.dialect());
+        cx.notify();
     }
 
     pub fn saved(&self) -> &SavedConnection {
@@ -360,11 +395,16 @@ impl Connection {
                 match loaded {
                     Ok(schema) => {
                         crate::shell::trace::schema_loaded();
+                        let first_since_connecting = this.schema.is_none();
                         let schema = Arc::new(schema);
                         crate::database::schema_cache::save(this.saved.key(), schema.clone(), cx);
                         this.schema = Some(schema);
                         // The live schema replaces the cached one; don't keep both.
                         this.cached_schema = None;
+                        // Learned once the tables are loaded, never in the way of showing them.
+                        if first_since_connecting {
+                            this.learn_usage(cx);
+                        }
                     }
                     // Only an open connection's error is about reading the
                     // tables; otherwise connecting failed, and says so itself.

@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use anyhow::Result;
 use gpui_kit::base::input::{CompletionProvider, Rope, RopeExt};
@@ -12,8 +11,7 @@ use lsp_types::{
     CompletionTriggerKind, TextEdit,
 };
 use sqlview_sql::Dialect;
-use sqlview_sql::complete::{SuggestionKind, complete};
-use sqlview_sql::schema::Schema;
+use sqlview_sql::complete::{Knowledge, SuggestionKind, complete};
 
 /// Keywords after which a space opens the menu, because a table or
 /// condition comes next.
@@ -43,14 +41,14 @@ const OPENS_ON_SPACE: &[&str] = &[
 
 pub struct SqlCompletionProvider {
     dialect: Cell<Dialect>,
-    schema: RefCell<Arc<Schema>>,
+    knowledge: RefCell<Knowledge>,
 }
 
 impl SqlCompletionProvider {
     pub fn new(dialect: Dialect) -> Rc<Self> {
         Rc::new(Self {
             dialect: Cell::new(dialect),
-            schema: RefCell::new(Arc::default()),
+            knowledge: RefCell::new(Knowledge::default()),
         })
     }
 
@@ -60,9 +58,10 @@ impl SqlCompletionProvider {
         self.dialect.set(dialect);
     }
 
-    /// Suggestions use this schema from now on.
-    pub fn set_schema(&self, schema: Arc<Schema>) {
-        *self.schema.borrow_mut() = schema;
+    /// Suggestions use what's known of the database from now on: its schema,
+    /// and the names its queries use.
+    pub fn set_knowledge(&self, knowledge: Knowledge) {
+        *self.knowledge.borrow_mut() = knowledge;
     }
 }
 
@@ -138,8 +137,8 @@ impl CompletionProvider for SqlCompletionProvider {
         _cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let typed_a_character = trigger.trigger_kind == CompletionTriggerKind::TRIGGER_CHARACTER;
-        let schema = self.schema.borrow().clone();
-        let items = menu_items(text, offset, typed_a_character, &schema, self.dialect.get());
+        let known = self.knowledge.borrow().clone();
+        let items = menu_items(text, offset, typed_a_character, &known, self.dialect.get());
         Task::ready(Ok(CompletionResponse::Array(items)))
     }
 
@@ -162,7 +161,7 @@ pub fn menu_items(
     text: &Rope,
     offset: usize,
     typed_a_character: bool,
-    schema: &Schema,
+    known: &Knowledge,
     dialect: Dialect,
 ) -> Vec<CompletionItem> {
     let text_string = text.to_string();
@@ -170,7 +169,7 @@ pub fn menu_items(
         && text_string
             .get(..offset.min(text_string.len()))
             .is_some_and(|before| before.ends_with(char::is_whitespace));
-    let completions = complete(&text_string, offset, schema, dialect);
+    let completions = complete(&text_string, offset, known, dialect);
     // A menu open after a space takes Enter, so a space opens it only
     // where the next word is all but certain: after the words above, or
     // where the best suggestion is a column's allowed value or a key's

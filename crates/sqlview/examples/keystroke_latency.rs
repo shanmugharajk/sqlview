@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::input::Rope;
 use sqlview::editor::sql_completion::menu_items;
 use sqlview_sql::Dialect;
+use sqlview_sql::complete::Knowledge;
 use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
 
 const TABLES: usize = 300;
@@ -19,7 +20,7 @@ const SCRIPT_LINES: usize = 2_400;
 const RUNS: usize = 50;
 
 fn main() {
-    let schema = schema();
+    let known = Knowledge::from(schema());
     let earlier = "SELECT o.id, o.status, c.name\nFROM table_1 o\nJOIN table_2 c ON c.id = o.table_2_id\nWHERE o.status = 'paid';\n\n"
         .repeat(SCRIPT_LINES / 5);
     let spots = [
@@ -35,7 +36,7 @@ fn main() {
         let mut times: Vec<Duration> = (0..RUNS)
             .map(|_| {
                 let started = Instant::now();
-                let items = menu_items(&rope, text.len(), true, &schema, Dialect::Postgres);
+                let items = menu_items(&rope, text.len(), true, &known, Dialect::Postgres);
                 std::hint::black_box(items);
                 started.elapsed()
             })

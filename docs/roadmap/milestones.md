@@ -64,6 +64,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ A completion keystroke measured end to end, with a budget: 0.72 ms on a 2,400-line script (≤ 5 ms)
 - ✅ Independent code review: crashes, stalls and misreadings fixed ([review](../discussions/completion-code-review.md))
 - ✅ One shared token reader across the engine, each text lexed once per keystroke (refactor, no behaviour change; a keystroke 0.65 → 0.40 ms)
+- ✅ Names you run queries with rank first among equals, learned from the connection's history in the background and forgotten with it
 
 ## Design pass ✅
 

@@ -11,8 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use sqlview_sql::Dialect;
-use sqlview_sql::complete::complete;
-use sqlview_sql::schema::Schema;
+use sqlview_sql::complete::{Knowledge, complete};
 
 /// Text typed at the cursor that once broke completion, or nearly did.
 const AWKWARD: &[&str] = &[
@@ -37,7 +36,7 @@ const AWKWARD: &[&str] = &[
 #[test]
 fn completion_never_panics() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/completion");
-    let schema = Schema::default();
+    let known = Knowledge::default();
     let mut calls = 0;
     for entry in fs::read_dir(directory).expect("tests/completion exists") {
         let text = fs::read_to_string(entry.expect("readable").path()).expect("readable");
@@ -57,7 +56,7 @@ fn completion_never_panics() {
                 let around =
                     cursor.saturating_sub(4)..=(cursor + awkward.len() + 4).min(text.len());
                 for offset in around.chain([0, text.len()]) {
-                    complete(&text, offset, &schema, dialect);
+                    complete(&text, offset, &known, dialect);
                     calls += 1;
                 }
             }
@@ -70,7 +69,15 @@ fn completion_never_panics() {
 fn is_case(line: &str) -> bool {
     let not_a_case = ["#", "table ", "view ", "function ", "dialect "];
     !not_a_case.iter().any(|prefix| line.starts_with(prefix))
-        && !["first: ", "top: ", "has: ", "not: ", "exactly: ", "gap: "]
-            .iter()
-            .any(|check| line.starts_with(check))
+        && ![
+            "first: ",
+            "top: ",
+            "has: ",
+            "not: ",
+            "exactly: ",
+            "gap: ",
+            "ran: ",
+        ]
+        .iter()
+        .any(|check| line.starts_with(check))
 }

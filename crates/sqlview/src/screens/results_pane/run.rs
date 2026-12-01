@@ -323,6 +323,10 @@ impl ResultsPane {
                     run.rows_affected
                 };
                 recorded.rows = Some(rows);
+                // What ran without an error teaches completion the names in use.
+                self.connection.update(cx, |connection, cx| {
+                    connection.learn_from(&recorded.sql, cx)
+                });
             }
             RunOutcome::Failed { message, .. } => recorded.error = Some(message.clone()),
             RunOutcome::Cancelled => return,

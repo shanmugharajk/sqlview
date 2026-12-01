@@ -10,11 +10,10 @@
 
 use super::matching::rank;
 use super::{
-    ColumnOf, Completer, Completions, Names, Score, Statement, Suggestion, SuggestionKind,
-    extra_relations,
+    ColumnOf, Completer, Completions, Knowledge, Names, Score, Statement, Suggestion,
+    SuggestionKind, extra_relations,
 };
 use crate::quoting::is_closed;
-use crate::schema::Schema;
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind, tokenize};
 
@@ -52,7 +51,7 @@ pub(super) fn inside_string(
     text: &str,
     lexed: &[Token],
     cursor: usize,
-    schema: &Schema,
+    known: &Knowledge,
     dialect: Dialect,
 ) -> Option<Completions> {
     let string = lexed.iter().find(|token| {
@@ -68,7 +67,7 @@ pub(super) fn inside_string(
         let end = cursor + word_length(&text[cursor..]);
         let closed = format!("{}'{}", &text[..end], &text[end..]);
         let lexed = tokenize(&closed, dialect);
-        let mut completions = inside_string(&closed, &lexed, cursor, schema, dialect)?;
+        let mut completions = inside_string(&closed, &lexed, cursor, known, dialect)?;
         completions.replace.end = completions.replace.end.min(end);
         for suggestion in &mut completions.suggestions {
             suggestion.insert.push('\'');
@@ -80,7 +79,7 @@ pub(super) fn inside_string(
     let extra = extra_relations(text, lexed, statement.range.start, dialect);
     let tokens = statement.tokens.all();
     let completer = Completer::new(
-        schema,
+        known,
         dialect,
         &scope,
         tokens,

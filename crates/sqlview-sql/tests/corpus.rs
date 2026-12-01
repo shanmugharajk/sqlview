@@ -31,18 +31,24 @@
 //!   passing it but failing the rest misordered or misfilled the menu.
 //! - `gap: why`   a known gap: reported, but doesn't fail the run
 //!
+//! A case can also say what the person typing has run before, one statement
+//! per `ran:` line (`ran: SELECT status FROM orders`), to check how names
+//! they use rank. Without one, nothing has been run.
+//!
 //! `cargo test -p sqlview-sql --test corpus -- --nocapture` prints the scorecard;
 //! with `SHOW_GAPS=1`, also what each known gap gets today.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use sqlview_sql::Dialect;
-use sqlview_sql::complete::{Suggestion, complete, wanted};
+use sqlview_sql::complete::{Knowledge, Suggestion, complete, wanted};
 use sqlview_sql::schema::{
     ColumnInfo, ForeignKey, Function, Namespace, Relation, RelationKind, Schema,
 };
+use sqlview_sql::usage::Usage;
 
 #[test]
 fn completion_corpus() {
@@ -160,7 +166,7 @@ fn probe() {
 
 struct Corpus {
     dialect: Dialect,
-    schema: Schema,
+    schema: Arc<Schema>,
     sections: Vec<Section>,
 }
 
@@ -174,6 +180,15 @@ struct Case {
     sql: String,
     checks: Vec<Check>,
     gap: Option<String>,
+    /// The statements the person typing ran before.
+    ran: Vec<String>,
+}
+
+/// A line under a case.
+enum CaseLine {
+    Check(Check),
+    Gap(String),
+    Ran(String),
 }
 
 enum Check {
@@ -188,9 +203,10 @@ enum Check {
 
 impl Corpus {
     fn parse(text: &str) -> Corpus {
+        let mut schema = Schema::default();
         let mut corpus = Corpus {
             dialect: Dialect::Postgres,
-            schema: Schema::default(),
+            schema: Arc::default(),
             sections: Vec::new(),
         };
         for (index, line) in text.lines().enumerate() {
@@ -205,18 +221,17 @@ impl Corpus {
                     _ => Dialect::Postgres,
                 };
             } else if let Some(table) = line.strip_prefix("table ") {
-                add_relation(&mut corpus.schema, table, RelationKind::Table);
+                add_relation(&mut schema, table, RelationKind::Table);
             } else if let Some(function) = line.strip_prefix("function ") {
-                add_function(&mut corpus.schema, function);
+                add_function(&mut schema, function);
             } else if let Some(view) = line.strip_prefix("view ") {
                 // `view ns.name: columns := SELECT …` gives it a definition.
                 let (spec, definition) = match view.split_once(" := ") {
                     Some((spec, definition)) => (spec, Some(definition.to_string())),
                     None => (view, None),
                 };
-                add_relation(&mut corpus.schema, spec, RelationKind::View);
-                if let Some(namespace) = corpus
-                    .schema
+                add_relation(&mut schema, spec, RelationKind::View);
+                if let Some(namespace) = schema
                     .namespaces
                     .iter_mut()
                     .find(|namespace| spec.trim().starts_with(&format!("{}.", namespace.name)))
@@ -232,15 +247,16 @@ impl Corpus {
                     title: title.to_string(),
                     cases: Vec::new(),
                 });
-            } else if let Some(check) = Check::parse(line) {
+            } else if let Some(case_line) = CaseLine::parse(line) {
                 let case = corpus
                     .sections
                     .last_mut()
                     .and_then(|section| section.cases.last_mut())
                     .unwrap_or_else(|| panic!("line {line_number}: a check before any case"));
-                match check {
-                    Ok(check) => case.checks.push(check),
-                    Err(gap) => case.gap = Some(gap),
+                match case_line {
+                    CaseLine::Check(check) => case.checks.push(check),
+                    CaseLine::Gap(gap) => case.gap = Some(gap),
+                    CaseLine::Ran(sql) => case.ran.push(sql),
                 }
             } else {
                 let section = corpus.sections.last_mut().unwrap_or_else(|| {
@@ -255,10 +271,12 @@ impl Corpus {
                     sql: line.replace("\\n", "\n"),
                     checks: Vec::new(),
                     gap: None,
+                    ran: Vec::new(),
                 });
             }
         }
-        merge_composite_keys(&mut corpus.schema);
+        merge_composite_keys(&mut schema);
+        corpus.schema = Arc::new(schema);
         corpus
     }
 }
@@ -405,11 +423,11 @@ fn add_relation(schema: &mut Schema, spec: &str, kind: RelationKind) {
     }
 }
 
-impl Check {
-    /// A check line, `Err` holding a gap's reason, or `None` if the line isn't one.
-    fn parse(line: &str) -> Option<Result<Check, String>> {
+impl CaseLine {
+    /// A line under a case, or `None` if the line isn't one.
+    fn parse(line: &str) -> Option<CaseLine> {
         if line == "none" {
-            return Some(Ok(Check::Nothing));
+            return Some(CaseLine::Check(Check::Nothing));
         }
         let (keyword, value) = line.split_once(": ")?;
         let value = value.to_string();
@@ -420,10 +438,11 @@ impl Check {
             "not" => Check::Not(value),
             "exactly" => Check::Exactly(value.split(", ").map(str::to_string).collect()),
             "wants" => Check::Wants(value),
-            "gap" => return Some(Err(value)),
+            "gap" => return Some(CaseLine::Gap(value)),
+            "ran" => return Some(CaseLine::Ran(value)),
             _ => return None,
         };
-        Some(Ok(check))
+        Some(CaseLine::Check(check))
     }
 }
 
@@ -436,7 +455,15 @@ impl Case {
     fn suggestions(&self, corpus: &Corpus) -> Vec<Suggestion> {
         let cursor = self.sql.find('|').expect("checked when parsing");
         let text = self.sql.replacen('|', "", 1);
-        complete(&text, cursor, &corpus.schema, corpus.dialect).suggestions
+        let mut usage = Usage::default();
+        for sql in &self.ran {
+            usage.learn(sql, corpus.dialect);
+        }
+        let known = Knowledge {
+            schema: corpus.schema.clone(),
+            usage: Arc::new(usage),
+        };
+        complete(&text, cursor, &known, corpus.dialect).suggestions
     }
 
     /// What the menu at the case's cursor is made of, as a `wants:` line says it.

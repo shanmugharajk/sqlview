@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use sqlview_sql::complete::complete;
+use sqlview_sql::complete::{Knowledge, complete};
 use sqlview_sql::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind, Schema};
 use sqlview_sql::{Dialect, split_statements, tokenize};
 
@@ -34,11 +34,11 @@ fn main() {
             split_statements(&script, Dialect::Postgres);
         }
         let split = started.elapsed() / runs;
-        let schema = big_schema();
+        let known = Knowledge::from(big_schema());
         let typing = format!("{script}SELECT * FROM orders o JOIN ");
         let started = Instant::now();
         for _ in 0..runs {
-            complete(&typing, typing.len(), &schema, Dialect::Postgres);
+            complete(&typing, typing.len(), &known, Dialect::Postgres);
         }
         let completion = started.elapsed() / runs;
         println!(

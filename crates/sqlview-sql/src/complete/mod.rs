@@ -29,7 +29,9 @@
 //!    has no opinion, as after `JOIN`, the scope's context decides. Here:
 //!    `[JoinClauses, LinkedTables]`.
 //! 5. `Completer::candidates` hands each `wanted::Want` to `gather`,
-//!    which calls its generator (`join_clauses`, `tables_linked_first`).
+//!    which calls its generator (`join_clauses`, `tables_linked_first`),
+//!    and records how often the person typing used each name it offers
+//!    (`tag_use`, from the [`Knowledge`] it was handed with the schema).
 //! 6. `Completer::tag_with_context` tags what the context prefers
 //!    (`preferences.rs`); the generators tagged the rest as they gathered
 //!    (a join along a key the query already uses is a `SecondaryJoin`).
@@ -124,11 +126,13 @@ mod values;
 mod wanted;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::clause::Clause;
 use crate::schema::{Relation, Schema};
 use crate::scope::Scope;
 use crate::tokens::Tokens;
+use crate::usage::Usage;
 use crate::{Dialect, Token, TokenKind};
 use matching::{Reason, Score, rank};
 use statement::Statement;
@@ -187,6 +191,17 @@ impl Suggestion {
         }
     }
 
+    /// The name it's counted under in [`Usage`]: a column's, a table's or a
+    /// view's, a function's. Keywords, values and joins have none.
+    fn used_name(&self) -> Option<&str> {
+        match self.kind {
+            SuggestionKind::Column => self.column(),
+            SuggestionKind::Table | SuggestionKind::View => Some(&self.label),
+            SuggestionKind::Function => Some(self.label.trim_end_matches("()")),
+            _ => None,
+        }
+    }
+
     /// The namespace of the table or view it names, if it names one.
     fn namespace(&self) -> Option<&str> {
         (self.names == Names::Table).then_some(self.detail.as_str())
@@ -237,17 +252,35 @@ impl Completions {
 
 const MAX_SUGGESTIONS: usize = 200;
 
+/// What completion knows of a database: its structure, and which names the
+/// person using it runs queries with.
+#[derive(Debug, Clone, Default)]
+pub struct Knowledge {
+    pub schema: Arc<Schema>,
+    pub usage: Arc<Usage>,
+}
+
+impl From<Schema> for Knowledge {
+    /// A database known by its schema alone.
+    fn from(schema: Schema) -> Self {
+        Knowledge {
+            schema: Arc::new(schema),
+            usage: Arc::default(),
+        }
+    }
+}
+
 /// Suggestions for the cursor at byte `cursor` of `text`.
-pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) -> Completions {
+pub fn complete(text: &str, cursor: usize, known: &Knowledge, dialect: Dialect) -> Completions {
     // A cursor from a UTF-16 slip could land inside a character: step back to its start.
     let cursor = text.floor_char_boundary(cursor);
     let lexed = crate::tokenize(text, dialect);
-    if let Some(completions) = values::inside_string(text, &lexed, cursor, schema, dialect) {
+    if let Some(completions) = values::inside_string(text, &lexed, cursor, known, dialect) {
         return completions;
     }
     // A function's body written in SQL is a script of its own.
     if let Some(body) = routine::sql_body_around(text, &lexed, cursor) {
-        let completions = complete(&text[body.clone()], cursor - body.start, schema, dialect);
+        let completions = complete(&text[body.clone()], cursor - body.start, known, dialect);
         return completions.moved_by(body.start);
     }
     if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {
@@ -262,11 +295,11 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     if let Some(name_end) = open_quote_ends(text, &lexed, cursor) {
         let closed = format!("{}\"{}", &text[..name_end], &text[name_end..]);
         let lexed = crate::tokenize(&closed, dialect);
-        let mut completions = complete_in(&closed, &lexed, cursor, schema, dialect);
+        let mut completions = complete_in(&closed, &lexed, cursor, known, dialect);
         completions.replace.end = completions.replace.end.min(name_end);
         return completions;
     }
-    complete_in(text, &lexed, cursor, schema, dialect)
+    complete_in(text, &lexed, cursor, known, dialect)
 }
 
 /// What the menu at byte `cursor` of `text` is made of, in gather order,
@@ -283,13 +316,13 @@ pub fn wanted(text: &str, cursor: usize, dialect: Dialect) -> Vec<String> {
     if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {
         return Vec::new();
     }
-    let schema = Schema::default();
+    let known = Knowledge::default();
     let wanted_in = |text: &str, lexed: &[Token]| {
         let statement = Statement::around(text, lexed, cursor, dialect);
         let extra = extra_relations(text, lexed, statement.range.start, dialect);
         let scope = statement.analyze(cursor, dialect);
         let completer = Completer::new(
-            &schema,
+            &known,
             dialect,
             &scope,
             statement.tokens.all(),
@@ -352,14 +385,14 @@ fn complete_in(
     text: &str,
     lexed: &[Token],
     cursor: usize,
-    schema: &Schema,
+    known: &Knowledge,
     dialect: Dialect,
 ) -> Completions {
     let statement = Statement::around(text, lexed, cursor, dialect);
     let extra = extra_relations(text, lexed, statement.range.start, dialect);
     let scope = statement.analyze(cursor, dialect);
     let completer = Completer::new(
-        schema,
+        known,
         dialect,
         &scope,
         statement.tokens.all(),
@@ -404,6 +437,8 @@ fn extra_relations(
 
 struct Completer<'a> {
     schema: &'a Schema,
+    /// Which names the person typing uses, to rank familiar ones first.
+    usage: &'a Usage,
     dialect: Dialect,
     scope: &'a Scope,
     /// The statement's meaningful tokens: everything reads what's written through them.
@@ -425,7 +460,7 @@ struct Completer<'a> {
 impl<'a> Completer<'a> {
     /// A completer for the statement `tokens` are of, at the cursor `scope` is for.
     fn new(
-        schema: &'a Schema,
+        known: &'a Knowledge,
         dialect: Dialect,
         scope: &'a Scope,
         tokens: Tokens<'a>,
@@ -433,7 +468,8 @@ impl<'a> Completer<'a> {
         trigger: Option<trigger::Trigger>,
     ) -> Self {
         let mut completer = Completer {
-            schema,
+            schema: &known.schema,
+            usage: &known.usage,
             dialect,
             scope,
             tokens,
@@ -452,13 +488,29 @@ impl<'a> Completer<'a> {
 impl Completer<'_> {
     /// Everything that may go at the cursor, unranked: what [`Completer::wanted`] asks for.
     fn candidates(&self) -> Vec<Suggestion> {
-        let mut suggestions: Vec<Suggestion> = self
-            .wanted()
-            .iter()
-            .flat_map(|want| self.gather(want))
-            .collect();
+        let mut suggestions = Vec::new();
+        for want in self.wanted() {
+            let mut gathered = self.gather(&want);
+            if want.ranks_by_use() {
+                self.tag_use(&mut gathered);
+            }
+            suggestions.extend(gathered);
+        }
         self.tag_with_context(&mut suggestions);
         suggestions
+    }
+
+    /// Records how often the person typing has used each name offered.
+    fn tag_use(&self, suggestions: &mut [Suggestion]) {
+        if self.usage.is_empty() {
+            return;
+        }
+        for suggestion in suggestions {
+            if let Some(name) = suggestion.used_name() {
+                let used = self.usage.of(name);
+                suggestion.score.set_used(used);
+            }
+        }
     }
 
     /// Tags what the context prefers, and while a table's name is typed,
