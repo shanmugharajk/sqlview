@@ -38,6 +38,7 @@
 //! - `matching.rs`: matching what's typed, and the final order of the menu.
 //! - `preferences.rs`: what the context prefers among equal matches, and
 //!   whether aggregates are allowed here.
+//! - `routine.rs`: the SQL inside a function's dollar-quoted body.
 
 mod catalog;
 mod columns;
@@ -48,6 +49,7 @@ mod keyword_suggestions;
 mod matching;
 mod next;
 mod preferences;
+mod routine;
 mod sources;
 mod statement;
 mod tables;
@@ -152,6 +154,13 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     let cursor = text.floor_char_boundary(cursor);
     let lexed = crate::tokenize(text, dialect);
     if let Some(completions) = values::inside_string(text, &lexed, cursor, schema, dialect) {
+        return completions;
+    }
+    // A function's body written in SQL is a script of its own.
+    if let Some(body) = routine::sql_body_around(text, &lexed, cursor) {
+        let mut completions = complete(&text[body.clone()], cursor - body.start, schema, dialect);
+        completions.replace.start += body.start;
+        completions.replace.end += body.start;
         return completions;
     }
     if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {

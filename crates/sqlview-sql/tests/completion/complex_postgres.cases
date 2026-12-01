@@ -629,3 +629,25 @@ EXPLAIN (ANALYZE, BUFFERS) |
 exactly: SELECT, INSERT, UPDATE, DELETE, WITH
 INSERT INTO sales.refunds DEFAULT |
 exactly: VALUES
+
+== Function bodies
+# A body written in SQL completes like a script of its own.
+CREATE FUNCTION f() RETURNS int AS $$ SELECT | FROM sales.orders $$ LANGUAGE sql
+first: id
+has: total
+CREATE FUNCTION f() RETURNS int AS $$ SELECT o.id FROM sales.orders o WHERE o.status = | $$ LANGUAGE sql
+top: pending
+CREATE FUNCTION f() RETURNS int AS $body$ SELECT count(*) FROM sales.orders o JOIN | $body$ LANGUAGE sql
+first: customers c ON c.id = o.customer_id
+CREATE OR REPLACE FUNCTION f(cid int) RETURNS SETOF sales.orders LANGUAGE sql AS $$\n  SELECT * FROM sales.orders o WHERE o.|
+first: id
+CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; SELECT | FROM customers $$ LANGUAGE sql
+first: id
+has: email
+# A procedural body and a plain dollar-quoted string stay quiet.
+CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN (SELECT | FROM sales.orders); END $$ LANGUAGE plpgsql
+none
+DO $$\nBEGIN\n  UPDATE sales.orders SET |\nEND $$
+none
+SELECT $$ SELECT | FROM customers $$
+none
