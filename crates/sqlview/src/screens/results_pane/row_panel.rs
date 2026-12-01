@@ -14,7 +14,7 @@ use sqlview_driver::TypeKind;
 use sqlview_sql::row_edits::Value;
 
 use super::ResultsPane;
-use crate::results::grid_edits::{Shown, typed_value, value_of, value_text};
+use crate::results::grid_edits::{Shown, value_text};
 use crate::results::result_set::copy_text;
 use crate::results::results_table::ResultsTable;
 use crate::shell::actions::ShowRow;
@@ -164,18 +164,15 @@ impl ResultsPane {
         let text = field.input.read(cx).value().to_string();
         let restored = (text == field.opened_with).then(|| field.opened.clone());
         self.grid.update(cx, |table, cx| {
-            let Some((edits, result)) = table.delegate_mut().edits_mut() else {
-                return;
-            };
-            let original = || value_of(result.cell(row, column));
+            let table = table.delegate_mut();
             match restored {
-                Some(Opened::Original) => edits.set(result, row, column, original()),
-                Some(Opened::Staged(value)) => edits.set(result, row, column, value),
-                Some(Opened::Default) => edits.leave_to_default(result, row, column),
-                None if edits.is_new(result, row) => {
-                    edits.set(result, row, column, Value::Text(text))
+                Some(Opened::Original) => {
+                    let original = table.original_value(row, column);
+                    table.stage(row, column, original);
                 }
-                None => edits.set(result, row, column, typed_value(&text, &original())),
+                Some(Opened::Staged(value)) => table.stage(row, column, value),
+                Some(Opened::Default) => table.leave_to_default(row, column),
+                None => table.stage_typed(row, column, text),
             }
             cx.notify();
         });
@@ -188,9 +185,7 @@ impl ResultsPane {
             return;
         };
         self.grid.update(cx, |table, cx| {
-            if let Some((edits, result)) = table.delegate_mut().edits_mut() {
-                edits.set(result, row, column, Value::Null);
-            }
+            table.delegate_mut().stage(row, column, Value::Null);
             cx.notify();
         });
         self.show_row(row, window, cx);
@@ -218,9 +213,7 @@ impl ResultsPane {
         let table = self.grid.read(cx).delegate();
         let rows = table.row_count_with_edits();
         let is_new = panel.row >= table.result().row_count();
-        let is_deleted = table
-            .edits()
-            .is_some_and(|edits| edits.is_deleted(panel.row));
+        let is_deleted = table.is_deleted_row(panel.row);
         let title = if is_new {
             "New row".to_string()
         } else {
@@ -380,12 +373,7 @@ impl ResultsPane {
 
 /// The text field `column` of `row` starts with, and the value behind it.
 fn opened_cell(table: &ResultsTable, row: usize, column: usize) -> (String, Opened) {
-    let result = table.result();
-    let shown = match table.edits() {
-        Some(edits) => edits.shown(result, row, column),
-        None => Shown::Original,
-    };
-    match shown {
+    match table.staged(row, column) {
         Shown::Original => (copy_text(table.cell(row, column)), Opened::Original),
         Shown::Changed(value) | Shown::New(Some(value)) => {
             let text = value_text(&value).unwrap_or_default();

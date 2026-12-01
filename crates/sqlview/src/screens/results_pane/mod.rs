@@ -45,30 +45,37 @@ pub struct ResultsPane {
     /// The saved connection the pane's session is opened on.
     connection: Entity<Connection>,
     dialect: Dialect,
-    /// The tab's own session, opened on its first run.
-    session: Option<SessionHandle>,
-    /// Whether the session failed to connect, last time it tried.
-    session_failed: bool,
-    grid: Entity<TableState<ResultsTable>>,
-    run: RunState,
-    /// Whether the session has a transaction open, as of the last run.
-    in_transaction: bool,
-    /// A run held back until the user says to go on.
+    session: TabSession,
+
+    // The run: held back until the user says to go on, then running, then finished.
     held: Option<Held>,
-    /// A word for the status line: how the last export or commit went.
-    note: Option<String>,
+    run: RunState,
+
+    // What shows: the grid, or the history over it, and the status line's note.
+    grid: Entity<TableState<ResultsTable>>,
+    /// One row as a form beside the grid, while it's open.
+    row_panel: Option<row_panel::RowPanel>,
     /// What shows in place of the results while it's open: the history.
     cover: Option<(AnyView, Subscription)>,
-    /// The field a grid cell is being typed in, while one is.
-    cell_input: Option<Subscription>,
+    /// A word for the status line: how the last export or commit went.
+    note: Option<String>,
+
+    // Editing a table: the edits themselves are staged in the grid.
     /// Whether the SQL of the staged edits shows in place of the rows.
     reviewing: bool,
     /// Whether a commit of grid edits is under way.
     committing: bool,
-    /// The grid cell last right-clicked, which its menu acts on.
-    menu_cell: Option<(usize, usize)>,
-    /// One row as a form beside the grid, while it's open.
-    row_panel: Option<row_panel::RowPanel>,
+}
+
+/// The tab's own session, and what's known of it.
+#[derive(Default)]
+struct TabSession {
+    /// Opened on the tab's first run; `None` until then, and once closed.
+    handle: Option<SessionHandle>,
+    /// Whether it failed to connect, last time it tried.
+    failed: bool,
+    /// Whether it has a transaction open, as of the last run or commit.
+    in_transaction: bool,
     /// A query running beside the grid (a row count), which the next run
     /// cancels rather than wait behind.
     aside: Option<RequestId>,
@@ -180,20 +187,15 @@ impl ResultsPane {
         Self {
             connection,
             dialect,
-            session: None,
-            session_failed: false,
-            grid,
-            run: RunState::Idle,
-            in_transaction: false,
+            session: TabSession::default(),
             held: None,
-            note: None,
+            run: RunState::Idle,
+            grid,
+            row_panel: None,
             cover: None,
-            cell_input: None,
+            note: None,
             reviewing: false,
             committing: false,
-            menu_cell: None,
-            row_panel: None,
-            aside: None,
         }
     }
 
@@ -230,7 +232,9 @@ impl ResultsPane {
             TableEvent::DoubleClickedCell(row, column) => {
                 self.begin_cell_edit(*row, *column, window, cx)
             }
-            TableEvent::RightClickedCell(row, column) => self.menu_cell = Some((*row, *column)),
+            TableEvent::RightClickedCell(row, column) => self.grid.update(cx, |grid, _| {
+                grid.delegate_mut().note_right_click(*row, *column)
+            }),
             // An open row panel follows the selection.
             TableEvent::SelectCell(row, _) | TableEvent::SelectRow(row)
                 if self.panel_row().is_some_and(|shown| shown != *row) =>
@@ -251,10 +255,7 @@ impl ResultsPane {
         self.cancel();
         self.dialect = connection.read(cx).config().dialect();
         self.connection = connection;
-        self.session = None;
-        self.aside = None;
-        self.session_failed = false;
-        self.in_transaction = false;
+        self.session = TabSession::default();
         self.run = RunState::Idle;
         self.held = None;
         self.note = None;
@@ -268,10 +269,7 @@ impl ResultsPane {
     /// grid shows stays; the next run connects again.
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         self.cancel();
-        self.session = None;
-        self.aside = None;
-        self.session_failed = false;
-        self.in_transaction = false;
+        self.session = TabSession::default();
         cx.notify();
     }
 
@@ -288,12 +286,12 @@ impl ResultsPane {
     }
 
     pub fn in_transaction(&self) -> bool {
-        self.in_transaction
+        self.session.in_transaction
     }
 
     /// Whether the session couldn't connect, last time it tried.
     pub fn session_failed(&self) -> bool {
-        self.session_failed
+        self.session.failed
     }
 
     /// How many rows the grid's result holds.

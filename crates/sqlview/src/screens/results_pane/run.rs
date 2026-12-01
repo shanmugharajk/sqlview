@@ -118,7 +118,7 @@ impl ResultsPane {
             );
             return;
         }
-        if self.session.is_none() {
+        if self.session.handle.is_none() {
             if !self.may_connect(cx) {
                 self.held = Some(Held::AwaitingConnection(request));
                 cx.notify();
@@ -147,8 +147,8 @@ impl ResultsPane {
             (connection.config().clone(), connection.password_for_a_tab())
         };
         let (session, connected) = SessionHandle::connect(config, password.typed);
-        self.session = Some(session);
-        self.session_failed = false;
+        self.session.handle = Some(session);
+        self.session.failed = false;
         cx.spawn(async move |this, cx| {
             let outcome = connected
                 .recv_async()
@@ -156,8 +156,8 @@ impl ResultsPane {
                 .unwrap_or_else(|_| Err(DriverError::new("The database session stopped.")));
             if let Err(error) = outcome {
                 let _ = this.update(cx, |this, cx| {
-                    this.session = None;
-                    this.session_failed = true;
+                    this.session.handle = None;
+                    this.session.failed = true;
                     this.finish(Err(ExecutionError::Session(error)), cx);
                     cx.notify();
                 });
@@ -168,13 +168,13 @@ impl ResultsPane {
 
     /// Sends `request` to the session, in place of whatever was running.
     fn execute(&mut self, request: Request, cx: &mut Context<Self>) {
-        let Some(session) = &mut self.session else {
+        let Some(session) = &mut self.session.handle else {
             return;
         };
         if let RunState::Running(run) = &self.run {
             session.cancel(run.id);
         }
-        if let Some(aside) = self.aside.take() {
+        if let Some(aside) = self.session.aside.take() {
             session.cancel(aside);
         }
         let Request { sql, origin } = request;
@@ -225,15 +225,15 @@ impl ResultsPane {
     /// and the next run cancels it rather than wait behind it. `None` when
     /// there's no session to ask, or it failed or was cancelled.
     pub fn first_value(&mut self, sql: String, cx: &mut Context<Self>) -> Task<Option<String>> {
-        let Some(session) = &mut self.session else {
+        let Some(session) = &mut self.session.handle else {
             return Task::ready(None);
         };
-        if let Some(earlier) = self.aside.take() {
+        if let Some(earlier) = self.session.aside.take() {
             session.cancel(earlier);
         }
         let execution = session.execute(sql, ASIDE_BYTE_CAP);
         let id = execution.id;
-        self.aside = Some(id);
+        self.session.aside = Some(id);
         cx.spawn(async move |this, cx| {
             let mut value = None;
             let mut succeeded = false;
@@ -247,8 +247,8 @@ impl ResultsPane {
                 }
             }
             let _ = this.update(cx, |this, _| {
-                if this.aside == Some(id) {
-                    this.aside = None;
+                if this.session.aside == Some(id) {
+                    this.session.aside = None;
                 }
             });
             value.filter(|_| succeeded)
@@ -257,7 +257,7 @@ impl ResultsPane {
 
     /// Stops the run under way, if there is one.
     pub fn cancel(&self) {
-        if let (RunState::Running(run), Some(session)) = (&self.run, &self.session) {
+        if let (RunState::Running(run), Some(session)) = (&self.run, &self.session.handle) {
             session.cancel(run.id);
         }
     }
@@ -303,7 +303,7 @@ impl ResultsPane {
                 };
             }
             ExecutionUpdate::Event(ExecutionEvent::Notice(_)) => {}
-            ExecutionUpdate::Transaction(open) => self.in_transaction = open,
+            ExecutionUpdate::Transaction(open) => self.session.in_transaction = open,
             ExecutionUpdate::Finished(outcome) => self.finish(outcome, cx),
         }
         cx.notify();

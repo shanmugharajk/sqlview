@@ -12,8 +12,8 @@ use sqlview_driver::{Column, TypeKind};
 use sqlview_sql::row_edits::{self, Value};
 
 use super::{PaneEvent, ResultsPane, RunState};
-use crate::results::grid_edits::{EditTarget, GridEdits, typed_value, value_of};
-use crate::results::results_table::CellEditing;
+use crate::results::grid_edits::{EditTarget, GridEdits};
+use crate::results::results_table::{CellEditing, ResultsTable};
 use crate::results::table_query::ShownTable;
 use crate::shell::actions::{
     AddRow, CancelCellEdit, CommitEdits, DeleteRow, DiscardEdits, SetNull,
@@ -76,24 +76,21 @@ impl ResultsPane {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text.clone()));
-        self.cell_input =
-            Some(
-                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        // ↩ keeps the value and goes back to the grid, where ⌘S commits.
-                        InputEvent::PressEnter { .. } => {
-                            this.finish_cell_edit(true, cx);
-                            this.refresh_row_panel(window, cx);
-                            this.focus_grid(window, cx);
-                        }
-                        InputEvent::Blur => {
-                            this.finish_cell_edit(true, cx);
-                            this.refresh_row_panel(window, cx);
-                        }
-                        _ => {}
-                    }
-                }),
-            );
+        let typing = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                // ↩ keeps the value and goes back to the grid, where ⌘S commits.
+                InputEvent::PressEnter { .. } => {
+                    this.finish_cell_edit(true, cx);
+                    this.refresh_row_panel(window, cx);
+                    this.focus_grid(window, cx);
+                }
+                InputEvent::Blur => {
+                    this.finish_cell_edit(true, cx);
+                    this.refresh_row_panel(window, cx);
+                }
+                _ => {}
+            }
+        });
         input.update(cx, |input, cx| input.focus(window, cx));
         self.grid.update(cx, |table, cx| {
             table.delegate_mut().set_editing(Some(CellEditing {
@@ -101,6 +98,7 @@ impl ResultsPane {
                 column,
                 input,
                 opened_with: text,
+                typing,
             }));
             // The cell's field only exists while its row is drawn.
             table.scroll_to_row(row, cx);
@@ -112,7 +110,6 @@ impl ResultsPane {
     /// from what the cell showed: opening a cell and leaving it changes
     /// nothing (a NULL stays NULL, a DEFAULT stays DEFAULT).
     pub(super) fn finish_cell_edit(&mut self, keep: bool, cx: &mut Context<Self>) {
-        self.cell_input = None;
         self.grid.update(cx, |table, cx| {
             let Some(editing) = table.delegate().editing() else {
                 return;
@@ -120,18 +117,11 @@ impl ResultsPane {
             let (row, column) = (editing.row, editing.column);
             let text = editing.input.read(cx).value().to_string();
             let changed = text != editing.opened_with;
+
             let delegate = table.delegate_mut();
             delegate.set_editing(None);
-            if keep
-                && changed
-                && let Some((edits, result)) = delegate.edits_mut()
-            {
-                let value = if edits.is_new(result, row) {
-                    Value::Text(text)
-                } else {
-                    typed_value(&text, &value_of(result.cell(row, column)))
-                };
-                edits.set(result, row, column, value);
+            if keep && changed {
+                delegate.stage_typed(row, column, text);
             }
             cx.notify();
         });
@@ -153,25 +143,17 @@ impl ResultsPane {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut GridEdits, &crate::results::result_set::ResultSet),
+        change: impl FnOnce(&mut ResultsTable),
     ) {
         self.change_edits(cx, change);
         self.refresh_row_panel(window, cx);
     }
 
-    /// The row and column the context menu (or the selection) points at.
+    /// The grid's row and column the context menu (or the selection) points at.
     fn menu_target(&mut self, cx: &mut Context<Self>) -> Option<(usize, Option<usize>)> {
-        // The cell right-clicked, not whatever happens to be selected.
-        let clicked = self.menu_cell.take();
         self.grid.update(cx, |table, _| {
             let selection = table.selection();
-            let row = table.delegate_mut().take_menu_row(selection)?;
-            Some((
-                row,
-                clicked
-                    .filter(|(clicked_row, _)| *clicked_row == row)
-                    .map(|(_, column)| column),
-            ))
+            table.delegate_mut().take_menu_target(selection)
         })
     }
 
@@ -179,9 +161,7 @@ impl ResultsPane {
         let Some((row, Some(column))) = self.menu_target(cx) else {
             return;
         };
-        self.edit_from_a_command(window, cx, |edits, result| {
-            edits.set(result, row, column, Value::Null)
-        });
+        self.edit_from_a_command(window, cx, |table| table.stage(row, column, Value::Null));
     }
 
     pub(super) fn delete_row(
@@ -193,7 +173,7 @@ impl ResultsPane {
         let Some((row, _)) = self.menu_target(cx) else {
             return;
         };
-        self.edit_from_a_command(window, cx, |edits, result| edits.delete_row(result, row));
+        self.edit_from_a_command(window, cx, |table| table.delete_row(row));
     }
 
     /// Adds a row and starts typing in its first column that isn't part of
@@ -204,10 +184,16 @@ impl ResultsPane {
             return;
         }
         let mut added = None;
-        self.change_edits(cx, |edits, result| {
-            let row = edits.add_row(result);
-            let column = (0..result.columns.len())
-                .find(|column| !edits.target.key.contains(column))
+        self.change_edits(cx, |table| {
+            let Some(row) = table.add_row() else {
+                return;
+            };
+            let key = table
+                .edits()
+                .map(|edits| edits.target.key.as_slice())
+                .unwrap_or_default();
+            let column = (0..table.result().columns.len())
+                .find(|column| !key.contains(column))
                 .unwrap_or(0);
             added = Some((row, column));
         });
@@ -228,20 +214,13 @@ impl ResultsPane {
     ) {
         self.finish_cell_edit(false, cx);
         self.reviewing = false;
-        self.edit_from_a_command(window, cx, |edits, _| {
-            *edits = GridEdits::new(edits.target.clone())
-        });
+        self.edit_from_a_command(window, cx, ResultsTable::discard_edits);
     }
 
-    fn change_edits(
-        &mut self,
-        cx: &mut Context<Self>,
-        change: impl FnOnce(&mut GridEdits, &crate::results::result_set::ResultSet),
-    ) {
+    /// Changes the staged edits through the grid, then redraws it.
+    fn change_edits(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ResultsTable)) {
         self.grid.update(cx, |table, cx| {
-            if let Some((edits, result)) = table.delegate_mut().edits_mut() {
-                change(edits, result);
-            }
+            change(table.delegate_mut());
             table.refresh(cx);
             cx.notify();
         });
@@ -282,7 +261,7 @@ impl ResultsPane {
         if statements.is_empty() || self.committing {
             return;
         }
-        let Some(session) = &self.session else {
+        let Some(session) = &self.session.handle else {
             return;
         };
         let reply = session.commit(statements.clone());
@@ -299,7 +278,7 @@ impl ResultsPane {
             };
             let _ = this.update(cx, |this, cx| {
                 this.committing = false;
-                this.in_transaction = done.in_transaction;
+                this.session.in_transaction = done.in_transaction;
                 match done.outcome {
                     Ok(()) => {
                         this.reviewing = false;
