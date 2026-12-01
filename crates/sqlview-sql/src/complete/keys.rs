@@ -5,7 +5,7 @@
 //!
 //! Many databases, SQLite ones especially, declare no keys at all. There,
 //! `customer_id`, `customerId` and `CustomerId` name the table `customer`
-//! or `customers` and its key. A key is guessed only between two tables,
+//! or `customers` and its key. A key is guessed only toward a table,
 //! when exactly one table is named so and its primary key is one column, and
 //! only for a column that has no key already: none declared, and for a view,
 //! none its definition reads. A guess is worth less than a declared key, so
