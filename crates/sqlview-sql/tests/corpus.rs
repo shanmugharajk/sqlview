@@ -112,6 +112,21 @@ fn completion_corpus() {
     assert!(unexpected.is_empty(), "\n{}\n", unexpected.join("\n\n"));
 }
 
+/// `PROBE=path/to/file.cases cargo test -p sqlview-sql --test corpus probe -- --nocapture`
+/// prints the first ten suggestions at each case's cursor, to see what a
+/// position gets today before writing a case for it.
+#[test]
+fn probe() {
+    let Some(path) = std::env::var_os("PROBE") else {
+        return;
+    };
+    let corpus = Corpus::parse(&fs::read_to_string(path).expect("readable"));
+    for case in corpus.sections.iter().flat_map(|section| &section.cases) {
+        let labels: Vec<String> = case.labels(&corpus).into_iter().take(10).collect();
+        println!("{}\n    {}", case.display(), labels.join("  ·  "));
+    }
+}
+
 struct Corpus {
     dialect: Dialect,
     schema: Schema,
@@ -384,15 +399,20 @@ impl Case {
         self.sql.replace('\n', "\\n")
     }
 
-    /// What went wrong, one line per failed check. Empty when the case passes.
-    fn failures(&self, corpus: &Corpus) -> Vec<String> {
+    /// The menu at the case's cursor, best first.
+    fn labels(&self, corpus: &Corpus) -> Vec<String> {
         let cursor = self.sql.find('|').expect("checked when parsing");
         let text = self.sql.replacen('|', "", 1);
-        let labels: Vec<String> = complete(&text, cursor, &corpus.schema, corpus.dialect)
+        complete(&text, cursor, &corpus.schema, corpus.dialect)
             .suggestions
             .into_iter()
             .map(|suggestion| suggestion.label)
-            .collect();
+            .collect()
+    }
+
+    /// What went wrong, one line per failed check. Empty when the case passes.
+    fn failures(&self, corpus: &Corpus) -> Vec<String> {
+        let labels = self.labels(corpus);
         let shown = || {
             let head: Vec<&str> = labels.iter().take(6).map(String::as_str).collect();
             format!(
