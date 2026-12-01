@@ -60,3 +60,71 @@ not: status
 not: o
 INSERT INTO sales.refunds (order_id, amount) SELECT o.id, o.total FROM sales.orders o ON CONFLICT (id) DO UPDATE SET amount = refunds.|
 exactly: id, order_id, amount
+
+== Statements separated by blank lines, without semicolons
+# A second SELECT after a blank line is its own statement.
+SELECT 1\n\nSELECT | FROM customers\n\nSELECT 2 FROM products
+first: id
+has: email
+not: sku
+not: customers.id
+SELECT * FROM products p\n\nSELECT p.| FROM customers p
+exactly: id, name, email, country, created_at
+SELECT * FROM customers c\n\nWITH x AS (SELECT 1 AS n) SELECT | FROM x
+first: n
+not: email
+DELETE FROM customers WHERE id = 1\n\nSELECT | FROM products
+first: id
+has: sku
+not: email
+# A comment above the statement doesn't hide the blank line.
+-- one\nSELECT * FROM products\n\n-- two\nSELECT | FROM customers
+first: id
+not: sku
+SELECT * FROM products\n\nEXPLAIN ANALYZE\n\nSELECT | FROM customers
+first: id
+not: sku
+# Where the statement before still waits for a query, the SELECT is its query.
+WITH x AS (SELECT 1 AS n)\n\nSELECT | FROM x
+first: n
+WITH x AS (SELECT 1 AS n)\n\nUPDATE sales.orders SET total = x.| FROM x
+exactly: n
+SELECT id FROM customers\n\nUNION ALL\n\nSELECT | FROM products
+has: sku
+not: email
+INSERT INTO sales.refunds (order_id, amount)\n\nSELECT | FROM sales.orders
+first: id
+has: status
+CREATE VIEW v AS\n\nSELECT | FROM sales.orders
+first: id
+SELECT * FROM customers WHERE id IN (\n\nSELECT | FROM sales.orders\n\n)
+first: customer_id
+# A blank line inside one statement changes nothing.
+SELECT *\n\nFROM customers c\n\nWHERE c.|
+exactly: id, name, email, country, created_at
+
+== Editing in the middle of a finished query
+SELECT o.id, | FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+first: customer_id
+has: name
+SELECT *\nFROM sales.orders o\nWHERE o.status = |\nORDER BY o.created_at
+top: pending
+SELECT *\nFROM sales.orders o\nJOIN |\nWHERE o.total > 5
+first: customers c ON c.id = o.customer_id
+SELECT *\nFROM sales.orders o\nJOIN customers c ON |\nWHERE o.total > 5
+first: c.id = o.customer_id
+SELECT * FROM products;\nSELECT | FROM customers;\nSELECT 2 FROM sales.orders;
+first: id
+has: email
+not: sku
+SELECT * -- pick all\nFROM sales.orders o -- the orders\nWHERE | -- filter
+first: id
+has: status
+SELECT * /* x */ FROM sales.orders o /* y */ WHERE o.| /* z */ ORDER BY 1;
+first: id
+SELECT * FROM sales.orders o WHERE o.|;
+first: id
+SELECT id, (SELECT count(*) FROM sales.order_lines l WHERE l.order_id = o.|) FROM sales.orders o
+first: id
+BEGIN;\nUPDATE sales.orders SET |\nCOMMIT;
+first: status
