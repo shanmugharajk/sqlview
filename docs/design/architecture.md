@@ -1,6 +1,6 @@
 # Architecture
 
-*Status: in progress. Parts marked **(planned)** describe code that doesn't exist yet.*
+*How the code is put together, and why. New here? The [documentation map](../README.md) has a reading order and a glossary of the words used below.*
 
 sqlview is a Cargo workspace. The app crate is the only one that knows about GPUI; everything else is plain Rust that can be tested without a window.
 
@@ -15,7 +15,7 @@ crates/
 xtask/                developer tasks: `cargo xtask icon`, `bundle`, `run`, `bench-db`, `release`
 assets/brand/         the icon and palette
 scripts/              budget checks
-docs/                 this file, the roadmap, research, the decision log and experiments
+docs/                 the user guide, this file, the roadmap, research, the decision log and experiments
 ```
 
 Dependencies point one way: `sqlview` → `sqlview-{sqlite,postgres}` → `sqlview-driver` → `sqlview-sql`. The UI holds a `Box<dyn Session>` and never names SQLite or Postgres; one small module (`database/drivers.rs`) picks the driver for a connection and is the only app code that names one.
@@ -116,7 +116,13 @@ Row editing works in a **table's tab**, where every column's origin is known. Ed
 
 - **Highlighting** comes from the lexer. We skip tree-sitter SQL grammars; one was ~13 MB of parse tables.
 - **Statement kinds** (query, data change, schema change, transaction) come from leading keywords, including past `WITH`. The UI uses them to reload the sidebar only after DDL.
-- **Completion** builds the scope around the cursor: tables, aliases, CTEs and subqueries in the current statement, each query in its own scope. A small grammar (`complete/next`) says which words can come next; the scope says which tables and columns are visible. Suggestions come from the schema (columns, foreign keys, declared or, where none are, guessed from column names, the values an enum or `CHECK` allows, the database's own functions), from tables the script itself creates, and from SQLite's catalog. Subqueries, CTEs and views carry the keys of the tables they read, so they join like tables. Among equally good suggestions, names the connection's successful queries use come first: learned from the history on a background thread once the tables have loaded, and forgotten with it. The schema loads in one round trip, so all of this works on tables you haven't opened. A case corpus, much of it written blind, measures it (`tests/completion/`).
+- **Completion** answers, at every keystroke, "what can come next here?" It is described in full in [how completion works](completion.md); in short:
+  - **Where the cursor is.** It builds the scope around the cursor: the tables, aliases, CTEs and subqueries of the current statement, each query in its own scope. A small grammar (`complete/next`) says which words can come next.
+  - **What it suggests.** Names from the schema (tables, columns, the database's own functions), whole joins along foreign keys, the values an enum or `CHECK` allows, tables the script itself creates, and SQLite's catalog.
+  - **Joins without declared keys.** Where a database declares no foreign keys, a key is guessed from a column named for a table (`customer_id`), and the menu marks it as a guess. Subqueries, CTEs and views carry the keys of the tables they read, so they join like tables.
+  - **What it learns.** Among equally good suggestions, names the connection's successful queries use come first. They're learned from the history on a background thread once the tables have loaded, and forgotten with it.
+  - **Why it's fast.** The schema loads in one round trip and is cached, so completion never asks the database anything and works on tables you haven't opened.
+  - **How it's checked.** A corpus of cases, much of it written blind, runs on every change (`tests/completion/`).
 - **Formatting** runs behind our own `format(sql, dialect)` function. It starts on the `sqlformat` crate; if that falls short on Postgres specifics, we replace it without touching callers.
 
 ## Persistence
@@ -148,12 +154,12 @@ Known costs we keep off the startup path:
 
 | Budget | Target | How it's measured | Latest |
 |---|---|---|---|
-| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen. Each round launches sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) back to back as app bundles, in alternating order; the budget is the median of the per-round differences, so machine load cancels out ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)). Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | **22 ms over: over budget** (restoring a tab: 27–36 ms) |
-| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 22.1 MB |
-| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open, median of 3 launches | 56 MB |
-| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle, with the pointer outside it (hover redraws are real work), median of 3 launches: one launch swings with whatever else the machine is doing | 0.01 s |
+| Startup | ≤ 20 ms over an empty AppKit window | `main()` → first frame on screen. Each round launches sqlview and a minimal AppKit + Metal app ([`scripts/startup-floor.swift`](../../scripts/startup-floor.swift)) back to back as app bundles, in alternating order; the budget is the median of the per-round differences, so machine load cancels out ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)). Background: [how fast can a Mac window open](../experiments/how-fast-can-a-mac-window-open.md). | **20–22 ms over: at the budget's edge, over it in most runs** (restoring a tab: 30–39 ms, over budget) |
+| App size | ≤ 50 MB | The shipping `.app` bundle on disk | 22.0 MB |
+| Idle memory | ≤ 60 MB (provisional) | Physical footprint with the welcome screen open, median of 3 launches | 57 MB |
+| Idle CPU | ≤ 0.05 s per 10 s | CPU time while the window sits idle, with the pointer outside it (hover redraws are real work), median of 3 launches: one launch swings with whatever else the machine is doing | 0.00 s |
 | A large result | ≤ 96 MB | Footprint growth after loading all 1M rows × 5 columns of the benchmark database's `orders` through a real session ([experiment](../experiments/what-a-million-rows-cost.md)) | 80.5 MB |
-| Connection ready → usable | ≤ 30 ms | `SQLVIEW_TRACE=connect`: from the session reporting "connected" to the first frame showing its tables, median of 10. The app connects half a second after launch, so this measures connecting in a running app, not launching it. | SQLite 28–33 ms, Postgres 21–29 ms (local); level with the build before the first-use audit when the two are run alternately ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md)) |
-| A completion keystroke | ≤ 5 ms | The editor's whole keystroke path (copying its text, completing, building the menu) on a 2,400-line script and a 300-table schema, the slowest of four common spots, median of 50 ([`examples/keystroke_latency.rs`](../../crates/sqlview/examples/keystroke_latency.rs)) | 0.72 ms |
+| Connection ready → usable | ≤ 30 ms | `SQLVIEW_TRACE=connect`: from the session reporting "connected" to the first frame showing its tables, median of 10. The app connects half a second after launch, so this measures connecting in a running app, not launching it. | SQLite 25–30 ms, Postgres 21–29 ms (local; not measured again in the latest run); level with the build before the first-use audit when the two are run alternately ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md)) |
+| A completion keystroke | ≤ 5 ms | The editor's whole keystroke path (copying its text, completing, building the menu) on a 2,400-line script and a 300-table schema, the slowest of four common spots, median of 50 ([`examples/keystroke_latency.rs`](../../crates/sqlview/examples/keystroke_latency.rs)) | 0.53 ms |
 
 *Latest: 2026-12-01, on an Apple Silicon laptop, on a day when the same build read several milliseconds apart from one batch to the next. Every launch gets an empty store of its own (`SQLVIEW_HOME`), so saved tabs never skew a measurement.*

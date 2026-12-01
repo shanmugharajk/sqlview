@@ -79,10 +79,11 @@ The suggestions come from the database's structure, which sqlview reads once whe
 |---|---|---|
 | `FROM orders o JOIN ` | `customers c ON c.id = o.customer_id` | The whole join, from the key between the tables |
 | `… JOIN customers c ON ` | `c.id = o.customer_id` | The condition alone |
+| `… ON c.id = o.customer_id AND ` | `c.tenant_id = o.tenant_id` | A further condition, on a column both tables have |
 | `WHERE o.status = ` | `'paid'`, `'pending'`, `'shipped'` | The only values the column allows |
 | `WHERE o.customer_id = ` | `c.id` | The other end of the key |
-| `SELECT *` then **Control-Space** | `id, customer_id, status, total` | The star written out as its columns |
-| `date_tr` | `date_trunc()` with `(unit, timestamp)` beside it | The arguments, without leaving the editor |
+| `SELECT * FROM orders`, cursor after the `*`, then **Control-Space** | `id, customer_id, status, total` | The star written out as its columns |
+| `date_tr` | `date_trunc()` with `(unit, timestamp [, time_zone])` beside it | The arguments, without leaving the editor |
 
 ### Reading the note beside a suggestion
 
@@ -90,10 +91,11 @@ The suggestions come from the database's structure, which sqlview reads once whe
 |---|---|
 | A type, like `integer` or `text` | A column, and its type |
 | `FK` | A join along a foreign key the database declares |
-| `by name` | A join sqlview worked out from column names, because the database declares no key there. `customer_id` is taken to point at the table `customers`. Check it before relying on it. |
-| `(unit, timestamp)` | A function's arguments; brackets mark optional ones |
+| `by name` | A join sqlview worked out from a column's name, because the database declares no key there. `customer_id` is taken to point at the table `customers`. Check it before relying on it. |
+| `same name` | A condition on a column both tables have, such as `tenant_id`. It usually belongs beside the real join, not in place of it, so it is never offered as a whole join. |
+| `(unit, timestamp [, time_zone])` | A function's arguments; brackets mark optional ones |
 
-Joins marked `FK` always come before joins marked `by name`.
+The order is always the same: `FK` first, then `by name`, then `same name`. The further down, the more it is a guess.
 
 ### It learns what you use
 
@@ -102,12 +104,13 @@ Among suggestions that fit equally well, the names you actually run queries with
 - It learns only from queries that **ran without an error**, on that connection.
 - What it learns stays on your Mac, as part of the history.
 - **Clearing the history clears what was learned from it.**
+- Lists that follow a table's own order, such as the columns of an `INSERT`, keep that order whatever you use most.
 
 ### Opening the menu yourself
 
-The menu opens as you type a name, after a dot, and after words like `FROM` and `JOIN`. To open it anywhere else, press **Control-Space** or choose **Edit › Show Suggestions**.
+The menu opens as you type a name, after a dot, and after words like `FROM` and `JOIN`. To open it anywhere else, press **Control-Space** or **Option-Escape**, or choose **Edit › Show Suggestions**. (Option-Escape is there because some Macs use Control-Space to switch keyboards.)
 
-Writing out `SELECT *` is only ever offered this way. Typing a star never opens the menu, so pressing Return after `SELECT *` can't insert a column list you didn't ask for.
+Writing out a `*` is only ever offered this way, and only once the query names its tables, since that is where the columns come from. Typing a star never opens the menu, so pressing Return after `SELECT *` can't insert a column list you didn't ask for.
 
 ## Browse a table
 
@@ -168,7 +171,7 @@ How a commit keeps your data safe:
 | | ⌘. | Stop |
 | | ⇧⌥F | Format |
 | | ⌘Y | History |
-| | ⌃Space | Show suggestions |
+| | ⌃Space or ⌥Escape | Show suggestions |
 | | ⌘S | Save as a `.sql` file |
 | | ⇧⌘S | Save as… |
 | Results and tables | Space | Show the selected row as a form |

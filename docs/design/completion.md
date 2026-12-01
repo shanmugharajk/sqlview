@@ -70,7 +70,17 @@ The grammar speaks first. Where it has no opinion, the context decides.
 
 `Want` in `complete/wanted.rs` lists every kind, each with a line saying what it is.
 
-A chosen suggestion replaces the word being typed, except after a select list's `*` with columns to write, where it replaces the star and its qualifier. `Completer::replaced` decides which, reading the same `star_at_cursor` that `wanted` does; with nothing to write (no `FROM` yet, or a table whose columns aren't known) it says there's no star, and the cursor is like any other there. `*` doesn't open the menu: it's there only when asked for (Control-Space or Option-Escape, or Edit › Show Suggestions), so typing `SELECT *` and Return never writes a column list.
+### What a chosen suggestion replaces
+
+| The cursor | Replaced | Example |
+|---|---|---|
+| In or after a word | The word being typed | `SELECT o.sta|` → `status` replaces `sta` |
+| Right after a select list's `*`, with columns to write | The star and its qualifier | `SELECT o.*|` → `o.id, o.status` replaces `o.*` |
+| Right after a `*` with nothing to write (no `FROM` yet, or a table whose columns aren't known) | Nothing: the cursor is like any other | `SELECT *|` offers `FROM` |
+
+`Completer::replaced` decides which, and reads the same `star_at_cursor` that `wanted` does, so the two can't disagree.
+
+Typing `*` never opens the menu. The star's columns are offered only when the menu is asked for (Control-Space, Option-Escape, or **Edit › Show Suggestions**), so `SELECT *` followed by Return always stays a star.
 
 ## How the menu is ordered
 
@@ -87,9 +97,9 @@ Every suggestion carries a score, and the whole menu is sorted by one key built 
 | 7 | Words | For tables while a name is typed: fewer words first. |
 | 8 | Gather order | Otherwise, the order it was gathered in: columns in table order. |
 
-**Used** is the one field that doesn't come from the statement. `complete` is handed a `Knowledge`: the schema, and a `Usage` (`sqlview-sql/src/usage.rs`) that counts, for each name, how many of the statements run successfully on the connection held it. The app learns it from the latest 500 successful runs once a connection's tables have loaded, adds each run as it succeeds, and learns it again when the history is cleared or an entry forgotten. It counts for tables, views, columns and functions, never for keywords, values or join clauses. It says something about names in general, not about the cursor, so everything the position says outranks it: a value the column allows, a join from a key, a column already selected. A list written in the table's order (`INSERT INTO t (|`, `ON CONFLICT (|`, an index's columns) keeps it; the columns `SET |` assigns are ranked by use like any others (`Want::ranks_by_use`). With nothing learned, the menu is what it would be without it.
+### Reasons
 
-A **reason** is a named fact about a suggestion that raises or lowers it. There are 31, each with a line in `Reason` (`complete/matching.rs`) saying why it matters to the person typing, and one table, `Reason::rule`, giving each its weight. Some of them, and the ruling each carries out:
+A **reason** is a named fact about a suggestion that raises or lowers it. There are 31. Each has a line in `Reason` (`complete/matching.rs`) saying why it matters to the person typing, and one table, `Reason::rule`, gives each its weight. Some of them:
 
 | Reason | Raises or lowers | Example |
 |---|---|---|
@@ -103,9 +113,52 @@ A **reason** is a named fact about a suggestion that raises or lowers it. There 
 | `GuessedKey` | lowers | A join along a key guessed from a column's name comes after every join along a declared key. |
 | `SharedName` | lowers | `c.tenant_id = o.tenant_id`, a column two tables share, comes after every condition along a key. |
 
-**Keys guessed from names.** Many databases, SQLite ones especially, declare no foreign keys. Everything that reads a relation's keys reads them through `complete/keys.rs`: joins, and the hints that rank a key column (`UPDATE t SET |` puts keys last, `x IN (SELECT |` leads with the key pointing back). It hands out the declared ones and, for a table's column named for another table and its key (`customer_id`, `customerId`, `CustomerID` → `customers.id`), a guessed one, so join clauses, `ON` conditions, a key's partner and those hints all come from the same code. A key is guessed only between two tables, when exactly one relation is named for the column, its primary key is one column, and the column has no key already: none declared, and for a view, none its definition reads. A view's, CTE's or subquery's other columns are guessed from like a table's: it carries on the declared keys of the tables it reads, and a guess is made again from its own column's name. Its detail in the menu says `by name` instead of `FK`. It's worked out only when a join is being written, for the tables the join involves.
+### Names you use
 
-**Shared columns.** Two different tables that both have a reference column of one name (`tenant_id`, `AccountId`: a name `keys.rs` reads as naming a table), neither's own one-column primary key, with types that can be equal, get it as an `ON` condition and as the partner after `o.tenant_id = `, behind every key, with the detail `same name`. It's never a whole `JOIN` clause: it's usually an extra filter, and joining on it alone multiplies rows. A link says what it rests on (`keys::Basis`): a declared key, a guessed one, or a shared name.
+**Used** (field 6) is the one field that doesn't come from the statement. `complete` is handed a `Knowledge`: the schema, and a `Usage` (`sqlview-sql/src/usage.rs`) that counts, for each name, how many successfully run statements held it.
+
+| Question | Answer |
+|---|---|
+| Where does the count come from? | The latest 500 successful runs in the connection's history, read in the background once its tables have loaded. Each new successful run is added as it finishes. |
+| When is it forgotten? | When the history is cleared, or an entry removed, it's learned again from what's left. |
+| Which suggestions does it rank? | Tables, views, columns and functions. Never keywords, values or join clauses. |
+| What outranks it? | Everything the position says: an allowed value, a join from a key, a column already selected. Usage says something about names in general, not about this cursor. |
+| Where is it ignored? | In a list written in the table's order (`INSERT INTO t (|`, `ON CONFLICT (|`, an index's columns), because an insert's values follow that order. The columns `SET |` assigns are picked one at a time, so they are ranked by use. `Want::ranks_by_use` decides. |
+
+With nothing learned, the menu is exactly what it would be without usage.
+
+## What a join rests on
+
+Join clauses, `ON` conditions and the other end of a key (`o.customer_id = |`) are all built from links between two tables. A link says what it rests on (`keys::Basis`), and the menu shows it:
+
+| Basis | Comes from | Note in the menu | Offered as | Order |
+|---|---|---|---|---|
+| Declared key | A foreign key in the schema | `FK` | A whole `JOIN` clause, an `ON` condition, a key's partner | First |
+| Guessed key | A column named for a table and its key: `customer_id`, `customerId`, `CustomerID` → `customers.id` | `by name` | The same three | Behind every declared key |
+| Shared name | A reference column both tables have: `a.tenant_id = b.tenant_id` | `same name` | An `ON` condition and a key's partner only | Last |
+
+Everything that reads a table's keys reads them through `complete/keys.rs`. So the hints that rank a key column (`UPDATE t SET |` puts keys last, `x IN (SELECT |` leads with the key pointing back) follow guessed keys exactly as joins do.
+
+### When a key is guessed
+
+Many databases, SQLite ones especially, declare no foreign keys, and without a guess they would get no join help at all. A confident wrong join is worse than a missing one, so a guess needs all of these:
+
+1. The column's name reads as a reference: a table's name and its key (`customer_id`), never `id`, `name` or `created_at`.
+2. Exactly one other relation is named for it (`customer` or `customers`). Two candidates mean no guess.
+3. That relation is a table whose primary key is one column.
+4. The column has no key already.
+
+Views, CTEs and subqueries carry on the declared keys of the tables they read, renamed as they rename the columns. For their remaining columns, a guess is made again from the column's own name. A view's column that its definition already gives a key is never guessed from: a view standing for a table joins as that table, and a guess would join it to itself.
+
+### When a shared column is offered
+
+1. Both tables have a column of the same name, and the name reads as a reference (rule 1 above).
+2. It is neither table's own one-column primary key.
+3. The two columns' types can be equal.
+4. The tables are two different tables, not two copies of one.
+5. No key already pairs the column.
+
+It is never a whole `JOIN` clause. It's usually an extra filter beside the real join, and joining two tenant-scoped tables on it alone multiplies rows.
 
 ## Trying a cursor
 
@@ -150,6 +203,8 @@ SELECT o.id, o.| FROM sales.orders o
 
 - It reads tokens, not a syntax tree, so it knows a query's shape only as far as its rules do. Deeply unusual SQL can be read as something simpler.
 - It never writes a function's arguments into the query: the editor inserts plain text, with nothing to tab through, so the arguments are shown beside the function instead.
-- It guesses a key only from a column named for a table (`customer_id`); two tables sharing a reference column (`tenant_id = tenant_id`) get it only as a condition, never as a join clause, since that's rarely the join meant. A view's column that its definition already gives a key (a table's primary key, or a column a declared key uses) is never guessed from: the view joins as that table instead. A CTE's column renamed from a key column (`customer_id AS buyer`) carries a declared key on, but not a guessed one.
+- It guesses keys narrowly, by the rules in [when a key is guessed](#when-a-key-is-guessed). Where two tables could be meant, it offers no join.
+- A CTE's column renamed from a key column (`customer_id AS buyer`) carries a declared key on, but not a guessed one: the new name no longer says which table it points at.
+- Its built-in function list is short and curated, not read from the database: each entry's arguments are checked against the real database, Postgres's by hand against its catalog and SQLite's by a test. The database's own functions come from the schema, with their signatures.
 - It never asks the database anything: it works from the schema already loaded (or cached from last time), which is why it's fast and why a table created a moment ago in another tab isn't known until the schema reloads.
 - It learns which names you use from what you run, not from what you pick in the menu, and nothing else about you: the same statement, schema and history give the same menu.
