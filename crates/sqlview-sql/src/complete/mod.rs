@@ -351,6 +351,128 @@ impl<'a> Completer<'a> {
     }
 }
 
+/// Choosing what to gather: each place in a statement, and what it offers.
+impl Completer<'_> {
+    /// Everything that may go at the cursor, unranked. The grammar speaks
+    /// first; where it has no opinion, the scope's context decides.
+    fn candidates(&self) -> Vec<Suggestion> {
+        if self.naming_a_pragma() {
+            return self.literal_words(next::PRAGMAS);
+        }
+        // Inside a string or comment, or after `alias.`, the scope knows best.
+        if matches!(
+            self.scope.context,
+            Context::Nothing | Context::Member { .. }
+        ) {
+            return self.by_context();
+        }
+        let expected = next::expected(
+            self.tokens,
+            self.scope.prefix_start,
+            &self.scope.prefix,
+            self.dialect,
+        );
+        match expected {
+            Some(next) => self.by_grammar(next),
+            None => self.by_context(),
+        }
+    }
+
+    /// `PRAGMA schema.|`: a pragma's name, not one of the schema's tables.
+    fn naming_a_pragma(&self) -> bool {
+        let in_pragma = self
+            .statement
+            .trim_start()
+            .get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("PRAGMA"));
+        in_pragma && matches!(self.scope.context, Context::Member { .. })
+    }
+
+    /// What the grammar's expectation offers.
+    fn by_grammar(&self, next: Next) -> Vec<Suggestion> {
+        match next {
+            Next::Nothing => Vec::new(),
+            Next::Only(keywords) => self.expected_keywords(keywords),
+            Next::First(keywords) => [self.expected_keywords(keywords), self.by_context()].concat(),
+            Next::Also(keywords) => [self.by_context(), self.keywords(keywords)].concat(),
+            Next::Sources => self.source_names(),
+            Next::TargetColumns { listed } => self.target_columns(&listed),
+            Next::Types => self.types(),
+            Next::Windows => self.windows(),
+            Next::Literal(words) => self.literal_words(words),
+            Next::Tables { views, namespace } => self.tables_where(views, namespace.as_deref()),
+            Next::Views => self
+                .tables()
+                .into_iter()
+                .filter(|suggestion| suggestion.kind == SuggestionKind::View)
+                .collect(),
+            Next::Databases => self.databases(),
+            Next::Schemas => self.schemas(),
+            Next::ReferencedColumns => self.referenced_table_columns(),
+            Next::Expression => [
+                self.keywords(&["NULL", "TRUE", "FALSE", "CURRENT_TIMESTAMP", "CURRENT_DATE"]),
+                self.functions(),
+            ]
+            .concat(),
+            Next::Values => [
+                self.quoted_values(),
+                self.expected_keywords(&["DEFAULT", "NULL"]),
+                self.functions(),
+            ]
+            .concat(),
+        }
+    }
+
+    /// What the scope's context offers. Where an arm gathers several kinds,
+    /// it lists them in the order they lead when ranking leaves them tied.
+    fn by_context(&self) -> Vec<Suggestion> {
+        match &self.scope.context {
+            Context::Nothing => Vec::new(),
+            // A statement in a trigger's body: the changes a trigger can make, or its end.
+            Context::Statement if self.trigger.is_some() => self.keywords(&[
+                "END",
+                "INSERT INTO",
+                "UPDATE",
+                "DELETE FROM",
+                "SELECT",
+                "REPLACE INTO",
+            ]),
+            Context::Statement => self.keywords(self.statement_keywords()),
+            Context::Table => self.tables(),
+            // Retyping the table of a join that already has its alias or `ON`:
+            // just the table.
+            Context::JoinedTable
+                if self.join_already_written() || self.joins_without_condition() =>
+            {
+                self.tables_linked_first()
+            }
+            Context::JoinedTable => [self.join_clauses(), self.tables_linked_first()].concat(),
+            // Right after a table people often type an alias; offer the next
+            // clause only once two letters make the intent clear.
+            Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),
+            Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
+            Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
+            Context::SharedColumns => self.shared_columns(),
+            // A value the compared column allows, then its key's other end,
+            // then any column, an alias to qualify one, a function, a keyword.
+            Context::Column => {
+                let partners = self.key_partners();
+                let columns = self.columns_besides(&partners);
+                [
+                    self.quoted_values(),
+                    partners,
+                    columns,
+                    self.source_names(),
+                    self.functions_allowed_here(),
+                    self.keywords(STARTING_KEYWORDS),
+                ]
+                .concat()
+            }
+            Context::Member { qualifier } => self.members(qualifier),
+        }
+    }
+}
+
 /// `text` without spaces or double quotes, in lowercase, for comparing SQL
 /// loosely: how `Completer::written` holds the statement.
 fn plain(text: &str) -> String {
@@ -431,114 +553,5 @@ impl<'a> ColumnOf<'a> {
                 values: &column.values,
             })
             .collect()
-    }
-}
-
-impl<'a> Completer<'a> {
-    fn candidates(&self) -> Vec<Suggestion> {
-        // `PRAGMA schema.|`: the pragmas, not the schema's tables.
-        let in_pragma = self
-            .statement
-            .trim_start()
-            .get(..6)
-            .is_some_and(|word| word.eq_ignore_ascii_case("PRAGMA"));
-        if in_pragma && matches!(self.scope.context, Context::Member { .. }) {
-            return self.literal_words(next::PRAGMAS);
-        }
-        // Inside a string or comment, or after `alias.`, the scope knows best.
-        if matches!(
-            self.scope.context,
-            Context::Nothing | Context::Member { .. }
-        ) {
-            return self.by_context();
-        }
-        let expected = next::expected(
-            self.tokens,
-            self.scope.prefix_start,
-            &self.scope.prefix,
-            self.dialect,
-        );
-        match expected {
-            None => self.by_context(),
-            Some(Next::Nothing) => Vec::new(),
-            Some(Next::Only(keywords)) => self.expected_keywords(keywords),
-            Some(Next::First(keywords)) => {
-                [self.expected_keywords(keywords), self.by_context()].concat()
-            }
-            Some(Next::Also(keywords)) => [self.by_context(), self.keywords(keywords)].concat(),
-            Some(Next::Sources) => self.source_names(),
-            Some(Next::TargetColumns { listed }) => self.target_columns(&listed),
-            Some(Next::Types) => self.types(),
-            Some(Next::Windows) => self.windows(),
-            Some(Next::Literal(words)) => self.literal_words(words),
-            Some(Next::Tables { views, namespace }) => {
-                self.tables_where(views, namespace.as_deref())
-            }
-            Some(Next::Views) => self
-                .tables()
-                .into_iter()
-                .filter(|suggestion| suggestion.kind == SuggestionKind::View)
-                .collect(),
-            Some(Next::Databases) => self.databases(),
-            Some(Next::Schemas) => self.schemas(),
-            Some(Next::ReferencedColumns) => self.referenced_table_columns(),
-            Some(Next::Expression) => [
-                self.keywords(&["NULL", "TRUE", "FALSE", "CURRENT_TIMESTAMP", "CURRENT_DATE"]),
-                self.functions(),
-            ]
-            .concat(),
-            Some(Next::Values) => [
-                self.quoted_values(),
-                self.expected_keywords(&["DEFAULT", "NULL"]),
-                self.functions(),
-            ]
-            .concat(),
-        }
-    }
-
-    /// What the scope's context offers.
-    fn by_context(&self) -> Vec<Suggestion> {
-        match &self.scope.context {
-            Context::Nothing => Vec::new(),
-            // A statement in a trigger's body: the changes a trigger can make, or its end.
-            Context::Statement if self.trigger.is_some() => self.keywords(&[
-                "END",
-                "INSERT INTO",
-                "UPDATE",
-                "DELETE FROM",
-                "SELECT",
-                "REPLACE INTO",
-            ]),
-            Context::Statement => self.keywords(self.statement_keywords()),
-            Context::Table => self.tables(),
-            // Retyping the table of a join that already has its alias or `ON`:
-            // just the table.
-            Context::JoinedTable
-                if self.join_already_written() || self.joins_without_condition() =>
-            {
-                self.tables_linked_first()
-            }
-            Context::JoinedTable => [self.join_clauses(), self.tables_linked_first()].concat(),
-            // Right after a table people often type an alias; offer the next
-            // clause only once two letters make the intent clear.
-            Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),
-            Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
-            Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
-            Context::SharedColumns => self.shared_columns(),
-            Context::Column => {
-                let partners = self.key_partners();
-                let columns = self.columns_besides(&partners);
-                [
-                    self.quoted_values(),
-                    partners,
-                    columns,
-                    self.source_names(),
-                    self.functions_allowed_here(),
-                    self.keywords(STARTING_KEYWORDS),
-                ]
-                .concat()
-            }
-            Context::Member { qualifier } => self.members(qualifier),
-        }
     }
 }
