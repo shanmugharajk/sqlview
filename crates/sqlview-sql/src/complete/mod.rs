@@ -388,6 +388,7 @@ impl<'a> Completer<'a> {
             trigger,
             written: plain(statement),
         };
+        // Derived tables are read through the completer itself, so they come last.
         completer.derived = completer.derived_relations();
         completer
     }

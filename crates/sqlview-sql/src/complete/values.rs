@@ -25,6 +25,15 @@ pub(super) struct ColumnRef {
     pub(super) listed: Vec<String>,
 }
 
+impl ColumnRef {
+    /// Whether it's written qualified by `qualifier`: a column of that row.
+    pub(super) fn is_of(&self, qualifier: &str) -> bool {
+        self.qualifier
+            .as_deref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(qualifier))
+    }
+}
+
 /// Where a value is going: compared with a column, or into one by position.
 enum Target {
     Compared(ColumnRef),

@@ -478,12 +478,9 @@ impl<'a> Completer<'a> {
         self.order_members_for_clause(suggestions, relation, qualifier, compared.as_ref());
 
         // Comparing a key of this same row: its siblings, never itself.
-        let same_row = compared.as_ref().filter(|compared| {
-            compared
-                .qualifier
-                .as_deref()
-                .is_some_and(|other| other.eq_ignore_ascii_case(qualifier))
-        });
+        let same_row = compared
+            .as_ref()
+            .filter(|compared| compared.is_of(qualifier));
         if let (Some(compared), Some(relation)) = (same_row, relation) {
             sibling_keys_first(suggestions, relation, &compared.name);
         }
@@ -559,20 +556,19 @@ impl<'a> Completer<'a> {
         if nearest_clause.as_deref() == Some("SET") {
             return;
         }
+
         // `x.a = x.|` compares within one row; `order_members` handles that.
-        if let Some(compared) = self.compared_with_member() {
-            let same_row = compared
-                .qualifier
-                .as_deref()
-                .is_some_and(|other| other.eq_ignore_ascii_case(qualifier));
-            if !same_row {
-                suggestions.sort_by_key(|suggestion| {
-                    !suggestion
-                        .column()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&compared.name))
-                });
-            }
-        }
+        let Some(compared) = self
+            .compared_with_member()
+            .filter(|compared| !compared.is_of(qualifier))
+        else {
+            return;
+        };
+        suggestions.sort_by_key(|suggestion| {
+            !suggestion
+                .column()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&compared.name))
+        });
     }
 
     /// With no table in the query yet (`SELECT full_n|`): every column in the

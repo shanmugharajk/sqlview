@@ -83,19 +83,7 @@ impl<'a> Completer<'a> {
             self.links_from(table.namespace, table.relation)
         {
             let already_joined = joined.iter().any(|other| {
-                other.reference_name().is_some_and(|other_name| {
-                    self.joinable_table(other)
-                        .is_some_and(|(other_namespace, other_relation)| {
-                            other_namespace == candidate_namespace
-                                && other_relation.name == candidate.name
-                        })
-                        && already_written(
-                            &self.written,
-                            &link.condition(other_name, table.reference, |name| {
-                                self.identifier(name)
-                            }),
-                        )
-                })
+                self.joins_along(other, (candidate_namespace, candidate), &link, table)
             });
             if already_joined {
                 continue;
@@ -108,6 +96,32 @@ impl<'a> Completer<'a> {
                 tiers.fresh.push(clause);
             }
         }
+    }
+
+    /// Whether `other`, a table of the query, is `candidate` joined to
+    /// `table` along `link` already: its condition is written.
+    fn joins_along(
+        &self,
+        other: &Source,
+        candidate: (&str, &Relation),
+        link: &Link,
+        table: &JoinedTable,
+    ) -> bool {
+        let (candidate_namespace, candidate) = candidate;
+        let Some(other_name) = other.reference_name() else {
+            return false;
+        };
+        let is_candidate = self
+            .joinable_table(other)
+            .is_some_and(|(namespace, relation)| {
+                namespace == candidate_namespace && relation.name == candidate.name
+            });
+        if !is_candidate {
+            return false;
+        }
+
+        let condition = link.condition(other_name, table.reference, |name| self.identifier(name));
+        already_written(&self.written, &condition)
     }
 
     /// `written alias ON alias.x = table.y`, with an alias made from `name`
