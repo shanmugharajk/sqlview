@@ -41,7 +41,7 @@ Two things to know before reading the grid. A row number from the grid (a click,
 
 **The drivers** share one layout, so learning one teaches the other: `lib.rs` is the `Session` impl, delegating to `connect.rs`, `execute.rs` (the script loop and each statement), `types.rs` (type families and cells), `schema.rs` and `cancel.rs`. Postgres adds `transaction.rs`, `url.rs` and `pgpass.rs`. Row batching they share lives in `sqlview-driver/src/streaming.rs`.
 
-**Completion** (`sqlview-sql/src/complete/`) starts at `complete::complete`; the top of `complete/mod.rs` traces one keystroke and maps each file to its part.
+**Completion** (`sqlview-sql/src/complete/`) starts at `complete::complete`. Read [how completion works](completion.md) first: the vocabulary, one keystroke end to end, how the menu is ordered, and how to change a rule safely. The top of `complete/mod.rs` then maps each file to its part.
 
 ## The driver abstraction
 

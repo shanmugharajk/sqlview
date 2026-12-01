@@ -68,6 +68,16 @@ The open questions this audit first left were closed rather than carried:
 - **A connection can be given a name** (Rename… in its menu); an empty name goes back to the database's own.
 - **"Already selected" in completion** now means selected by the query the cursor is in (each side of a `UNION` separately), and after `alias.` only what was selected bare or from that alias. That closed the recorded gap without changing the two pinned recursive-CTE cases.
 
+## The engine, rebuilt where hindsight said so
+
+The completion engine had grown rule by rule through three rounds of review. Read end to end afterwards, three things made it harder to follow than its behaviour warranted, and all three were changed:
+
+- **Every rule reads the statement through its tokens.** About fifteen rules had searched the raw text, where a keyword inside a string or a comment could fool them.
+- **One model of where the cursor is** (`Place`), read by both the grammar and the scope, which used to work it out separately and disagree at the edges. What the menu is made of is then decided once, as data (`Want`), and the generators hold no position logic.
+- **One sort key**, built from named reasons tagged as suggestions are gathered, in place of five layers of ordering. Why one suggestion beats another is answerable from one place, and the probe prints it.
+
+The corpus was the contract throughout: every existing case still holds, and a check of about 20,000 cursor positions against the previous build found the final stage changed no menu. [How completion works](../design/completion.md) is the guide to the result.
+
 ## Open questions
 
 - An export writes a result in the order it arrived, not the order a click sorted it into.

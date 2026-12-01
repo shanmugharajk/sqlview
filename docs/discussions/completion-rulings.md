@@ -30,6 +30,10 @@ Three blind reviewers wrote 884 completion cases ([how](../experiments/testing-c
 | `UPDATE t SET |` | Data columns first, keys last. | Keys rarely change. |
 | `a.x = |` where a key is declared on `x` | The key's other end first, whatever `x` is called. (Was: only for columns named `…_id`.) | The declared key says more than the name. Added after the [first-use audit](first-use-audit.md). |
 | "Already selected" (demoted in a select list) | Only what the cursor's own query selects, each side of a set operation separately; after `alias.`, only what was selected bare or from that alias. | `SELECT o.id, c.|` hasn't selected `c.id`; a union's second side hasn't selected anything yet. |
+| Typing a name inside SQLite's `[…]` or backticks | Complete it as a name only, as inside double quotes. | It's a quoted name however it's quoted. |
+| A `MERGE`'s `WHEN MATCHED AND |` | An ordinary condition: columns, names, functions. | It filters rows; it isn't the join's `ON`. |
+| Right after `VALUES`, or after a row of values | No menu. | Only `(` or the next clause can come. |
+| A second window's name in `WINDOW` | `AS`, as after the first. | The same thing is being written again. |
 | `LIMIT |`, `OFFSET |` | No menu. | A number goes there; no column or function does. |
 | `ESCAPE` | Only after a `LIKE` or `ILIKE` pattern. | It means nothing after any other comparison. |
 | A blank line between two statements with no `;` | Ends the first only where the next word can't continue it (a second `SELECT`, not `UNION` or a CTE's own statement). | People separate statements with blank lines; a trigger body or a `WITH` must not be cut in two. |
