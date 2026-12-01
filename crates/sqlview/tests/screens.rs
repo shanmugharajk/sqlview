@@ -65,6 +65,15 @@ fn main() {
         screen.click("expand:0:main.orders");
         screen.save(&output_dir.join(format!("table-{theme_name}.png")));
 
+        // The row panel shows a row whole; typing in a field stages an edit.
+        screen.show_row(2);
+        screen.click_id(("row-field", 3usize));
+        screen.press("cmd-a");
+        let moved_to = format!("Chile {theme_name}");
+        screen.type_text(&moved_to);
+        screen.save(&output_dir.join(format!("row-panel-{theme_name}.png")));
+        screen.click("close-row-panel");
+
         // Edit the table in its grid: rename a customer, add one, review, commit.
         let customers_before: usize = query_one(&database, "SELECT count(*) FROM customers")
             .parse()
@@ -91,6 +100,10 @@ fn main() {
         assert_eq!(
             query_one(&database, "SELECT count(*) FROM customers"),
             (customers_before + 1).to_string()
+        );
+        assert_eq!(
+            query_one(&database, "SELECT country FROM customers WHERE id = 3"),
+            moved_to
         );
         // A filter narrows the table; it's a condition as it would follow WHERE.
         screen.click("table-filter");
@@ -194,9 +207,17 @@ fn main() {
         // A folder opens as the workspace: its .sql files, ready to open.
         screen.open_database(database_dir.path());
         screen.save(&output_dir.join(format!("workspace-{theme_name}.png")));
-        // Right-clicking a connection offers to remove it.
+        // Right-clicking a connection: a new query, disconnect, refresh, remove.
         screen.right_click(("connection", 0usize));
         screen.save(&output_dir.join(format!("connection-menu-{theme_name}.png")));
+        screen.press("escape");
+        // A second database sits beside the first; a tab says which it runs on,
+        // and its connection menu moves it to another.
+        let second = create_sample_database(&database_dir.path().join(format!("b-{theme_name}")));
+        screen.open_database(&second);
+        screen.type_text("SELECT count(*) FROM customers;");
+        screen.click("tab-connection");
+        screen.save(&output_dir.join(format!("connections-{theme_name}.png")));
         screen.press("escape");
 
         // Hot exit: what was typed comes back in a new window, on its database.
@@ -223,6 +244,10 @@ fn main() {
         // It comes back as text, with its connection listed and not connected.
         let mut screen = Screen::open_with_store(mode, Some(store));
         screen.save(&output_dir.join(format!("restored-{theme_name}.png")));
+        // With no tab open, the home screen lists the saved connections.
+        screen.press("cmd-w");
+        screen.save(&output_dir.join(format!("home-{theme_name}.png")));
+        screen.press("cmd-shift-t");
         // Completion works before connecting, from the schema cached last time.
         screen.press("cmd-a");
         screen.type_text("SELECT * FROM orders o WHERE o.");
@@ -278,6 +303,7 @@ fn dev_postgres_is_running() -> bool {
 }
 
 fn create_sample_database(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("create the database's folder");
     let path = dir.join("shop.db");
     std::fs::File::create(&path).expect("create sample database");
     let mut session = sqlview_sqlite::open(&SqliteConfig {
@@ -431,6 +457,30 @@ impl Screen {
                 tab.update(cx, |tab, cx| tab.begin_cell_edit(row, column, window, cx));
             })
             .expect("double-click");
+        self.settle();
+    }
+
+    /// Shows a grid row in the row panel. The grid's cells have no test ids,
+    /// so this calls what Space on the row does.
+    fn show_row(&mut self, row: usize) {
+        let main = self.main.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                let tab = main
+                    .update(cx, |main, _| main.active_table_tab())
+                    .expect("the window is open")
+                    .expect("a table's tab is showing");
+                tab.update(cx, |tab, cx| tab.show_row(row, window, cx));
+            })
+            .expect("show the row");
+        self.settle();
+    }
+
+    fn click_id(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.cx
+            .update_window(self.window, |_, window, cx| window.click(id, cx))
+            .expect("click");
         self.settle();
     }
 

@@ -52,6 +52,8 @@ pub enum SidebarEvent {
     /// A new query tab on the connection.
     NewQuery(Entity<Connection>),
     Disconnect(Entity<Connection>),
+    /// Change a saved Postgres connection's settings.
+    EditConnection(Entity<Connection>),
     RemoveConnection(Entity<Connection>),
     /// A table or view was picked: show its rows.
     OpenRelation {

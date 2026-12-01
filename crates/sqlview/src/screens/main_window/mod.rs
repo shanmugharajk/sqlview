@@ -3,8 +3,8 @@
 //! tab), or one table's rows (a table tab).
 //!
 //! Nothing connects on its own. Clicking a connection opens it; a tab opens
-//! its session on its first run. The welcome screen shows only while there
-//! are no saved connections.
+//! its session on its first run. While no tab is open the home screen shows:
+//! the ways to open a database, and the saved connections.
 //!
 //! Query tabs survive quitting ("hot exit"): each one's text is saved half a
 //! second after typing stops, and everything is saved on quit or when the
@@ -41,11 +41,11 @@ use sqlview_store::{SavedConnection, Store};
 
 use crate::database::connection::{Connection, ConnectionList, KeychainChoice, Password};
 use crate::files::tab_files;
+use crate::screens::home::{Home, Picked};
 use crate::screens::postgres_connect::PostgresConnect;
 use crate::screens::query_tab::QueryTab;
 use crate::screens::sidebar::{Sidebar, SidebarEvent};
 use crate::screens::table_tab::TableTab;
-use crate::screens::welcome::Welcome;
 use crate::shell::actions::OpenSqliteFile;
 use crate::{database::drivers, shell::theme, shell::trace};
 
@@ -54,6 +54,7 @@ const TRAFFIC_LIGHTS: Point<Pixels> = point(px(14.), px(14.));
 const TAB_STRIP_HEIGHT: Pixels = px(40.);
 /// Room on the left of the tab strip for the traffic lights.
 const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.);
+/// How wide the sidebar starts; its edge drags.
 const SIDEBAR_WIDTH: Pixels = px(240.);
 /// How long after the last keystroke a tab is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
@@ -67,10 +68,11 @@ pub struct MainWindow {
     tabs: Vec<Tab>,
     /// The index of the tab showing, when there are tabs.
     active: usize,
-    /// The ⌘N form, while it's showing in place of the tabs.
-    postgres_form: Option<(Entity<PostgresConnect>, Subscription)>,
-    welcome: Entity<Welcome>,
-    /// Holds keyboard focus when no field does (the welcome screen), so
+    /// The Postgres form, while it's showing in place of the tabs.
+    postgres_form: Option<PostgresForm>,
+    /// What shows when no tab is open.
+    home: Entity<Home>,
+    /// Holds keyboard focus when no field does (the home screen), so
     /// shortcuts like ⌘O and ⌘N always have somewhere to go.
     focus_handle: FocusHandle,
     /// Where tabs and connections are saved; `None` when they aren't (in
@@ -91,8 +93,19 @@ pub struct MainWindow {
     workspace: Option<PathBuf>,
     /// How many times the workspace was scanned, so a late scan is ignored.
     workspace_scans: u64,
+    /// Whether ⌘B has put the sidebar away.
+    sidebar_hidden: bool,
     /// The window, to show it a message from work that finished later.
     window: AnyWindowHandle,
+}
+
+/// The Postgres form while it shows: for a new connection (⌘N), or to
+/// change a saved one.
+struct PostgresForm {
+    view: Entity<PostgresConnect>,
+    /// The saved connection being edited, if one is.
+    editing: Option<Entity<Connection>>,
+    _listening: Subscription,
 }
 
 /// One tab of the strip.
@@ -261,13 +274,20 @@ impl MainWindow {
             Some(store) => store.unused_tab_id(&manifest),
             None => 1,
         };
+        let home = cx.new(|cx| Home::new(connections.clone(), cx));
+        cx.subscribe_in(&home, window, |this, _, Picked(connection), window, cx| {
+            this.sidebar
+                .update(cx, |sidebar, cx| sidebar.expand(connection, cx));
+            this.new_query_on(connection.clone(), window, cx);
+        })
+        .detach();
         let mut main = Self {
             connections,
             sidebar,
             tabs: Vec::new(),
             active: 0,
             postgres_form: None,
-            welcome: cx.new(|_| Welcome),
+            home,
             focus_handle,
             store,
             next_id,
@@ -277,6 +297,7 @@ impl MainWindow {
             closed: Vec::new(),
             workspace: None,
             workspace_scans: 0,
+            sidebar_hidden: false,
             window: window.window_handle(),
         };
         let saved_connections = main
@@ -347,6 +368,9 @@ impl MainWindow {
         match event {
             SidebarEvent::NewQuery(connection) => self.new_query_on(connection.clone(), window, cx),
             SidebarEvent::Disconnect(connection) => self.disconnect(connection, cx),
+            SidebarEvent::EditConnection(connection) => {
+                self.edit_connection(connection.clone(), window, cx)
+            }
             SidebarEvent::RemoveConnection(connection) => self.remove_connection(connection, cx),
             SidebarEvent::OpenRelation {
                 connection,

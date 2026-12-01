@@ -275,6 +275,8 @@ impl Sidebar {
             .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot)));
 
         let is_open = matches!(state, State::Open | State::Connecting);
+        // A SQLite connection is its file: there's nothing to edit.
+        let can_edit = kind == "Postgres";
         let has_tabs = self.with_tabs.contains(&key);
         let sidebar = cx.entity().downgrade();
         let row = row.context_menu(move |menu, _, _| {
@@ -314,6 +316,9 @@ impl Sidebar {
                 })
                 .item(refresh)
                 .separator()
+                .when(can_edit, |menu| {
+                    menu.item(ask("Edit Connection…", SidebarEvent::EditConnection))
+                })
                 .item(remove)
         });
         Some(row.into_any_element())

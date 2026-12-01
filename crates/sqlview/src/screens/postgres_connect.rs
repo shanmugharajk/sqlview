@@ -1,5 +1,6 @@
 //! The screen for connecting to Postgres: paste a URL or fill in the fields,
-//! test the connection, then connect.
+//! test the connection, then connect. It also edits a saved connection,
+//! opening with that connection's settings.
 
 use std::time::Instant;
 
@@ -56,6 +57,11 @@ pub struct PostgresConnect {
     /// The URL we last wrote into the URL field ourselves (with its password
     /// removed), so that change isn't read back as the user's.
     rewritten_url: Option<String>,
+    /// Settings the form has no field for (a CA certificate, the connect
+    /// timeout), kept from the pasted URL or the connection being edited.
+    unshown: Option<PostgresConfig>,
+    /// Whether the form edits a saved connection, not a new one.
+    editing: bool,
     test: TestState,
     _subscriptions: Vec<Subscription>,
 }
@@ -127,8 +133,36 @@ impl PostgresConnect {
             read_only: false,
             remember_password: true,
             rewritten_url: None,
+            unshown: None,
+            editing: false,
             test: TestState::NotRun,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The form filled in with a saved connection's settings, to change
+    /// them. The password field starts empty: the saved one stays in use
+    /// unless another is typed.
+    pub fn editing(saved: &PostgresConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut form = Self::new(window, cx);
+        form.fill_fields(saved, window, cx);
+        form.ssl_mode = saved.ssl_mode;
+        form.read_only = saved.read_only;
+        form.unshown = Some(saved.clone());
+        form.editing = true;
+        form.host.update(cx, |host, cx| host.focus(window, cx));
+        form
+    }
+
+    fn fill_fields(&self, config: &PostgresConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = [
+            (&self.host, config.host.clone()),
+            (&self.port, config.port.to_string()),
+            (&self.user, config.user.clone()),
+            (&self.database, config.database.clone()),
+        ];
+        for (field, value) in fields {
+            field.update(cx, |field, cx| field.set_value(value, window, cx));
         }
     }
 
@@ -141,29 +175,20 @@ impl PostgresConnect {
         let Ok((config, password)) = crate::database::drivers::parse_postgres_url(url) else {
             return;
         };
-        let set = |field: &Entity<InputState>,
-                   value: String,
-                   window: &mut Window,
-                   cx: &mut Context<Self>| {
-            field.update(cx, |field, cx| field.set_value(value, window, cx));
-        };
-        set(&self.host, config.host, window, cx);
-        set(&self.port, config.port.to_string(), window, cx);
-        set(&self.user, config.user, window, cx);
-        set(&self.database, config.database, window, cx);
-        set(
-            &self.password,
-            password.clone().unwrap_or_default(),
-            window,
-            cx,
-        );
+        self.fill_fields(&config, window, cx);
+        let typed_password = password.clone().unwrap_or_default();
+        self.password
+            .update(cx, |field, cx| field.set_value(typed_password, window, cx));
         if url.contains("sslmode=") {
             self.ssl_mode = config.ssl_mode;
         }
+        self.unshown = Some(config);
         if let Some(password) = password {
             let without_password = url.replacen(&format!(":{password}@"), "@", 1);
             self.rewritten_url = Some(without_password.clone());
-            set(&self.url, without_password, window, cx);
+            self.url.update(cx, |field, cx| {
+                field.set_value(without_password, window, cx)
+            });
         }
         cx.notify();
     }
@@ -194,6 +219,10 @@ impl PostgresConnect {
         }
         config.ssl_mode = self.ssl_mode;
         config.read_only = self.read_only;
+        if let Some(unshown) = &self.unshown {
+            config.root_certificate = unshown.root_certificate.clone();
+            config.connect_timeout_seconds = unshown.connect_timeout_seconds;
+        }
         Ok(config)
     }
 
@@ -282,6 +311,19 @@ impl Render for PostgresConnect {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let testing = matches!(self.test, TestState::Running);
+        let (title, hint, connect) = if self.editing {
+            (
+                "Edit Connection",
+                "Leave the password empty to keep the one in use.",
+                "Save and Connect",
+            )
+        } else {
+            (
+                "Connect to Postgres",
+                "Paste a connection URL, or fill in the details.",
+                "Connect",
+            )
+        };
         div()
             .key_context("PostgresConnect")
             .on_action(cx.listener(Self::cancel))
@@ -304,13 +346,13 @@ impl Render for PostgresConnect {
                                     div()
                                         .text_size(px(22.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Connect to Postgres"),
+                                        .child(title),
                                 )
                                 .child(
                                     div()
                                         .text_sm()
                                         .text_color(theme.muted_foreground)
-                                        .child("Paste a connection URL, or fill in the details."),
+                                        .child(hint),
                                 ),
                         )
                         .child(labeled("Connection URL", Input::new(&self.url), cx))
@@ -387,7 +429,7 @@ impl Render for PostgresConnect {
                                 )
                                 .child(
                                     Button::new("connect")
-                                        .label("Connect")
+                                        .label(connect)
                                         .primary()
                                         .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
                                 ),

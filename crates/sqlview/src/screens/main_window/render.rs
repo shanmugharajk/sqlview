@@ -1,14 +1,15 @@
 //! Drawing the main window: the tab strip in the title bar, then the sidebar
-//! beside the tab showing, or else the welcome screen or the Postgres form.
+//! beside the tab showing, or else the home screen or the Postgres form.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{MainWindow, SIDEBAR_WIDTH, TAB_STRIP_HEIGHT, TRAFFIC_LIGHTS_WIDTH, Tab, TabView};
-use crate::shell::actions::NewTab;
+use crate::shell::actions::{NewTab, ToggleSidebar};
 
 impl MainWindow {
     /// The title bar: the traffic lights, then one tab per Untitled-N, then +.
@@ -36,7 +37,7 @@ impl MainWindow {
             .pl(TRAFFIC_LIGHTS_WIDTH)
             .pr(px(10.))
             .bg(theme.sidebar)
-            // An empty strip (the welcome screen) needs no line under it.
+            // An empty strip (the first launch) needs no line under it.
             .when(has_connections, |strip| {
                 strip.border_b_1().border_color(theme.border)
             })
@@ -151,45 +152,53 @@ impl MainWindow {
             .child(close_slot)
     }
 
-    /// What shows beside the sidebar: the tab showing, or a hint.
-    fn render_tab_area(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(tab) = self.tabs.get(self.active) {
-            return tab.element();
+    /// What shows beside the sidebar: the tab showing, or else the home screen.
+    fn render_tab_area(&self) -> AnyElement {
+        match self.tabs.get(self.active) {
+            Some(tab) => tab.element(),
+            None => self.home.clone().into_any_element(),
         }
-        let theme = cx.theme();
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child("Pick a connection on the left to open a tab on it.")
+    }
+}
+
+impl MainWindow {
+    /// The sidebar beside the tab showing, with an edge that drags; or the
+    /// tab alone once ⌘B has put the sidebar away.
+    fn render_sidebar_and_tabs(&self) -> AnyElement {
+        let tab_area = self.render_tab_area();
+        if self.sidebar_hidden {
+            return div().size_full().child(tab_area).into_any_element();
+        }
+        let sidebar = self
+            .sidebar
+            .clone()
+            .cached(StyleRefinement::default().size_full());
+        h_resizable("sidebar-and-tabs")
+            .child(
+                resizable_panel()
+                    .size(SIDEBAR_WIDTH)
+                    .size_range(px(180.)..px(560.))
+                    .child(sidebar),
+            )
+            .child(resizable_panel().child(tab_area))
             .into_any_element()
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_hidden = !self.sidebar_hidden;
+        cx.notify();
     }
 }
 
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab_strip = self.render_tab_strip(cx);
-        let content: AnyElement = if let Some((form, _)) = &self.postgres_form {
-            form.clone().into_any_element()
+        let content: AnyElement = if let Some(form) = &self.postgres_form {
+            form.view.clone().into_any_element()
         } else if self.connections.read(cx).is_empty() {
-            self.welcome.clone().into_any_element()
+            self.home.clone().into_any_element()
         } else {
-            let tab_area = self.render_tab_area(cx);
-            div()
-                .size_full()
-                .flex()
-                .child(
-                    div().w(SIDEBAR_WIDTH).flex_none().h_full().child(
-                        self.sidebar
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
-                    ),
-                )
-                .child(div().flex_1().min_w_0().h_full().child(tab_area))
-                .into_any_element()
+            self.render_sidebar_and_tabs()
         };
         let holds_focus = self.tabs.is_empty() && self.postgres_form.is_none();
         let theme = cx.theme();
@@ -213,6 +222,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::save_file_as))
             .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::previous_tab))
             .on_drop(cx.listener(Self::open_dropped_paths))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_highlight))

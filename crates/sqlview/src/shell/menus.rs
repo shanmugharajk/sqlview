@@ -1,26 +1,54 @@
-//! The macOS menu bar.
+//! The macOS menu bar: every command with its shortcut, where people look
+//! for them.
 
-use gpui_kit::{App, Menu, MenuItem};
+use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use gpui_kit::{App, Menu, MenuItem, OsAction};
 
 use crate::shell::actions::{
-    CloseTab, ConnectToPostgres, NewTab, OpenFolder, OpenSqliteFile, Quit, ReopenClosedTab,
-    SaveFile, SaveFileAs,
+    CancelQuery, CloseTab, ConnectToPostgres, FormatSql, NewTab, NextTab, OpenFolder,
+    OpenSqliteFile, PreviousTab, Quit, Refresh, ReopenClosedTab, RunAll, RunQuery, SaveFile,
+    SaveFileAs, ShowHistory, ToggleSidebar,
 };
 
 pub fn install(cx: &mut App) {
     cx.set_menus([
         Menu::new("sqlview").items([MenuItem::action("Quit sqlview", Quit)]),
         Menu::new("File").items([
-            MenuItem::action("New Tab", NewTab),
+            MenuItem::action("New Query Tab", NewTab),
             MenuItem::action("Open…", OpenSqliteFile),
             MenuItem::action("Open Folder…", OpenFolder),
-            MenuItem::action("Connect to Postgres…", ConnectToPostgres),
+            MenuItem::action("New Postgres Connection…", ConnectToPostgres),
             MenuItem::separator(),
             MenuItem::action("Save", SaveFile),
             MenuItem::action("Save As…", SaveFileAs),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Query").items([
+            MenuItem::action("Run Statement", RunQuery),
+            MenuItem::action("Run Script", RunAll),
+            MenuItem::action("Stop", CancelQuery),
+            MenuItem::separator(),
+            MenuItem::action("Format", FormatSql),
+            MenuItem::action("History", ShowHistory),
+            MenuItem::separator(),
+            MenuItem::action("Reload Table", Refresh),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::action("Next Tab", NextTab),
+            MenuItem::action("Previous Tab", PreviousTab),
         ]),
     ]);
 }

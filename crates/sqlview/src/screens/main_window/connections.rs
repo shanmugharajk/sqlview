@@ -9,7 +9,7 @@ use crate::database::connection::{Connection, KeychainChoice, Password};
 use crate::screens::postgres_connect::{ConnectEvent, PostgresConnect};
 use crate::shell::actions::ConnectToPostgres;
 
-use super::MainWindow;
+use super::{MainWindow, PostgresForm};
 
 impl MainWindow {
     /// The saved connection matching `saved`, added to the list (and saved)
@@ -141,32 +141,98 @@ impl MainWindow {
             return;
         }
         let form = cx.new(|cx| PostgresConnect::new(window, cx));
-        let subscription =
-            cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
-                ConnectEvent::Connect {
-                    config,
-                    password,
-                    remember_password,
-                } => {
-                    let password = Password {
-                        typed: password.clone(),
-                        keychain: if *remember_password {
-                            KeychainChoice::Remember
-                        } else {
-                            KeychainChoice::Forget
-                        },
-                    };
-                    this.open_database(
-                        ConnectionConfig::Postgres(config.clone()),
-                        password,
-                        window,
-                        cx,
-                    );
-                }
-                ConnectEvent::Cancel => this.leave_postgres_form(window, cx),
-            });
-        self.postgres_form = Some((form, subscription));
+        self.show_form(form, None, window, cx);
+    }
+
+    /// Shows the form filled in with a saved Postgres connection, to change it.
+    pub(super) fn edit_connection(
+        &mut self,
+        connection: Entity<Connection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ConnectionConfig::Postgres(saved) = connection.read(cx).config().clone() else {
+            return;
+        };
+        let form = cx.new(|cx| PostgresConnect::editing(&saved, window, cx));
+        self.show_form(form, Some(connection), window, cx);
+    }
+
+    fn show_form(
+        &mut self,
+        view: Entity<PostgresConnect>,
+        editing: Option<Entity<Connection>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let listening = cx.subscribe_in(&view, window, Self::on_form_event);
+        self.postgres_form = Some(PostgresForm {
+            view,
+            editing,
+            _listening: listening,
+        });
         cx.notify();
+    }
+
+    fn on_form_event(
+        &mut self,
+        _: &Entity<PostgresConnect>,
+        event: &ConnectEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ConnectEvent::Connect {
+            config,
+            password,
+            remember_password,
+        } = event
+        else {
+            self.leave_postgres_form(window, cx);
+            return;
+        };
+        let password = Password {
+            typed: password.clone(),
+            keychain: match (remember_password, password) {
+                (true, Some(_)) => KeychainChoice::Remember,
+                // Nothing typed while editing: the saved password stays.
+                (true, None) => KeychainChoice::Untouched,
+                (false, _) => KeychainChoice::Forget,
+            },
+        };
+        let config = ConnectionConfig::Postgres(config.clone());
+        let edited = self.postgres_form.take().and_then(|form| form.editing);
+        match edited {
+            Some(connection) => self.save_edited(connection, config, password, window, cx),
+            None => self.open_database(config, password, window, cx),
+        }
+    }
+
+    /// Gives `connection` the settings the form came back with, and opens it
+    /// again with them. Its tabs stay on it.
+    fn save_edited(
+        &mut self,
+        connection: Entity<Connection>,
+        config: ConnectionConfig,
+        password: Password,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = SavedConnection::from(&config);
+        let taken = self.connections.read(cx).find(&saved.key(), cx);
+        if taken.is_some_and(|other| other != connection) {
+            self.tell(
+                "Another saved connection already has those settings.".into(),
+                cx,
+            );
+            return;
+        }
+        self.disconnect(&connection, cx);
+        connection.update(cx, |connection, cx| {
+            connection.reconfigure(saved, password, cx);
+            connection.open(cx);
+        });
+        self.save_connections(cx);
+        self.leave_postgres_form(window, cx);
     }
 
     /// Cancel on the Postgres form: back to the tab that was showing.

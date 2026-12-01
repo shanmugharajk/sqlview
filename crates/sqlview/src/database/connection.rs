@@ -50,6 +50,9 @@ pub struct Connection {
     cached_schema: Option<Arc<Schema>>,
     /// Reads the schema; `None` while closed.
     session: Option<SessionHandle>,
+    /// Whether another saved connection has the same name, so this one's
+    /// says where it is.
+    shares_its_name: bool,
 }
 
 /// The saved connections, in the order they were added. The window owns
@@ -78,12 +81,33 @@ impl ConnectionList {
 
     pub fn add(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
         self.connections.push(connection);
+        self.tell_same_names_apart(cx);
         cx.notify();
     }
 
     pub fn remove(&mut self, connection: &Entity<Connection>, cx: &mut Context<Self>) {
         self.connections.retain(|known| known != connection);
+        self.tell_same_names_apart(cx);
         cx.notify();
+    }
+
+    /// Connections that share a name (a `shop.db` in each of two folders)
+    /// are named with where they are, wherever they're shown.
+    fn tell_same_names_apart(&self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .connections
+            .iter()
+            .map(|connection| connection.read(cx).config.display_name())
+            .collect();
+        for (connection, name) in self.connections.iter().zip(&names) {
+            let shared = names.iter().filter(|other| *other == name).count() > 1;
+            connection.update(cx, |connection, cx| {
+                if connection.shares_its_name != shared {
+                    connection.shares_its_name = shared;
+                    cx.notify();
+                }
+            });
+        }
     }
 }
 
@@ -97,6 +121,7 @@ impl Connection {
             schema: None,
             cached_schema: None,
             session: None,
+            shares_its_name: false,
         }
     }
 
@@ -135,9 +160,25 @@ impl Connection {
         self.schema.as_ref()
     }
 
-    /// "shop.db", "shop on localhost".
+    /// "shop.db", "shop on localhost"; with the folder or the user and
+    /// port when another connection has the same name.
     pub fn name(&self) -> String {
-        self.config.display_name()
+        let name = self.config.display_name();
+        if !self.shares_its_name {
+            return name;
+        }
+        let place = match &self.config {
+            ConnectionConfig::Sqlite(sqlite) => sqlite
+                .path
+                .parent()
+                .and_then(|folder| folder.file_name())
+                .map(|folder| folder.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            ConnectionConfig::Postgres(postgres) => {
+                format!("{}, port {}", postgres.user, postgres.port)
+            }
+        };
+        format!("{name} ({place})")
     }
 
     /// "SQLite · shop.db", for a tab's toolbar.
@@ -147,6 +188,19 @@ impl Connection {
             ConnectionConfig::Postgres(_) => "Postgres",
         };
         format!("{product} · {}", self.name())
+    }
+
+    /// Where the database is: a file's folder, or `user@host:port`.
+    pub fn location(&self) -> String {
+        match &self.config {
+            ConnectionConfig::Sqlite(sqlite) => {
+                let folder = sqlite.path.parent().unwrap_or(&sqlite.path);
+                abbreviate_home(&folder.to_string_lossy())
+            }
+            ConnectionConfig::Postgres(postgres) => {
+                format!("{}@{}:{}", postgres.user, postgres.host, postgres.port)
+            }
+        }
     }
 
     pub fn read_only(&self) -> bool {
@@ -291,6 +345,15 @@ impl Connection {
             });
         })
         .detach();
+    }
+}
+
+/// `path` with the user's home folder written as `~`.
+fn abbreviate_home(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => path.to_string(),
     }
 }
 
