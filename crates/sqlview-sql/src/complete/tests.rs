@@ -336,6 +336,27 @@ fn a_star_is_replaced_with_its_qualifier() {
 }
 
 #[test]
+fn a_built_in_function_shows_its_arguments_and_one_without_is_written_whole() {
+    let sql = "SELECT |";
+    let cursor = sql.find('|').expect("a | marks the cursor");
+    let text = sql.replacen('|', "", 1);
+    let completions = complete(&text, cursor, &shop().into(), Dialect::Postgres);
+    let function = |label: &str| {
+        completions
+            .suggestions
+            .iter()
+            .find(|suggestion| suggestion.label == label)
+            .map(|suggestion| (suggestion.insert.as_str(), suggestion.detail.as_str()))
+    };
+
+    assert_eq!(
+        function("date_trunc()"),
+        Some(("date_trunc(", "(unit, timestamp)"))
+    );
+    assert_eq!(function("now()"), Some(("now()", "()")));
+}
+
+#[test]
 fn a_schema_lists_its_tables() {
     assert_eq!(
         labels("SELECT * FROM sales.|"),

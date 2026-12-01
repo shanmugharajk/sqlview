@@ -67,6 +67,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ Names you run queries with rank first among equals, learned from the connection's history in the background and forgotten with it
 - ✅ Joins on databases that declare no foreign keys, from keys guessed by column name (`customer_id` → `customers`), always behind declared ones
 - ✅ A select list's `*` written out as its columns, on Control-Space (Edit › Show Suggestions)
+- ✅ Built-in functions show their arguments, as the database's own do; one that takes none is written whole (`now()`)
 
 ## Design pass ✅
 

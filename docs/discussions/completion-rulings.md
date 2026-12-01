@@ -12,7 +12,7 @@ Three blind reviewers wrote 884 completion cases ([how](../experiments/testing-c
 |---|---|---|
 | `ins|`, `del|`, `rep|` | `insert into`, `delete from`, `replace into` | The next word is certain; one accept writes both. |
 | Keyword case | The case being typed, or else the case the statement already uses (`WITH rec|` → `recursive`). | Matches what you're writing; no shouting into lowercase SQL. |
-| Functions | Labelled with parentheses: `count()` | Tells a function from a column at a glance. |
+| Functions | Labelled with parentheses: `count()`, with their arguments beside them (`date_trunc()` shows `(unit, timestamp)`). One that takes none is written whole (`now()`); the others up to their `(`. | Tells a function from a column at a glance. The editor inserts plain text with no placeholders to tab through, so argument names written into the query would only have to be deleted. Built-in signatures are listed only where they're certain for that database. |
 | Columns in a subquery | Its own columns bare. Outer columns appear, qualified, only when the subquery is correlated: after `EXISTS` or `LATERAL`, or already naming an outer alias. | SQL resolves an unqualified name to the innermost query; an uncorrelated `IN (SELECT …)` rarely wants the outer table. |
 | `GROUP BY |` | The selected, non-aggregated columns first. | They're what `GROUP BY` needs. (Changed an earlier case of ours that expected schema order.) |
 | `ON CONFLICT (key) DO UPDATE SET |` | The key's columns last. | They rarely change. |

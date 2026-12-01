@@ -146,6 +146,7 @@ SELECT o.id, o.| FROM sales.orders o
 ## What it doesn't do
 
 - It reads tokens, not a syntax tree, so it knows a query's shape only as far as its rules do. Deeply unusual SQL can be read as something simpler.
+- It never writes a function's arguments into the query: the editor inserts plain text, with nothing to tab through, so the arguments are shown beside the function instead.
 - It guesses a key only from a column named for a table (`customer_id`); two tables merely sharing a column (`tenant_id = tenant_id`) aren't joined on it, since that's rarely the join meant. A view joins through the tables its definition reads, never by a guess.
 - It never asks the database anything: it works from the schema already loaded (or cached from last time), which is why it's fast and why a table created a moment ago in another tab isn't known until the schema reloads.
 - It learns which names you use from what you run, not from what you pick in the menu, and nothing else about you: the same statement, schema and history give the same menu.

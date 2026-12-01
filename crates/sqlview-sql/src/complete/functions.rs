@@ -1,5 +1,6 @@
 //! Functions and type names: the dialect's built-in ones, and the database's
-//! own functions from the schema.
+//! own functions from the schema. Each shows its arguments beside it; one
+//! that takes none is written whole (`now()`), the others up to their `(`.
 
 use super::{Completer, Names, Score, Suggestion, SuggestionKind};
 use crate::Dialect;
@@ -14,15 +15,20 @@ impl Completer<'_> {
         let lowercase = !self.scope.prefix.chars().any(char::is_uppercase);
         let built_in = COMMON_FUNCTIONS.iter().chain(dialect_only).map(|function| {
             let name = if lowercase {
-                function.to_string()
+                function.name.to_string()
             } else {
-                function.to_uppercase()
+                function.name.to_uppercase()
+            };
+            let insert = if function.arguments.is_empty() {
+                format!("{name}()")
+            } else {
+                format!("{name}(")
             };
             Suggestion {
                 label: format!("{name}()"),
-                insert: format!("{name}("),
+                insert,
                 kind: SuggestionKind::Function,
-                detail: String::new(),
+                detail: format!("({})", function.arguments),
                 names: Names::Nothing,
                 score: Score::default(),
             }
@@ -107,77 +113,91 @@ impl Completer<'_> {
     }
 }
 
-pub(super) const COMMON_FUNCTIONS: &[&str] = &[
-    "count",
-    "sum",
-    "avg",
-    "min",
-    "max",
-    "coalesce",
-    "nullif",
-    "lower",
-    "upper",
-    "length",
-    "trim",
-    "replace",
-    "substr",
-    "round",
-    "abs",
-    "cast",
-    "random",
-    "row_number",
-    "rank",
-    "dense_rank",
-    "ntile",
-    "first_value",
-    "last_value",
-    "nth_value",
-    "lag",
-    "lead",
-    "percent_rank",
-    "cume_dist",
+/// A function built into the database.
+pub(super) struct BuiltIn {
+    name: &'static str,
+    /// Its arguments, as its documentation names them, optional ones in
+    /// brackets. Empty when it takes none.
+    arguments: &'static str,
+}
+
+/// The built-in function `name`, taking `arguments`.
+const fn built_in(name: &'static str, arguments: &'static str) -> BuiltIn {
+    BuiltIn { name, arguments }
+}
+
+/// Functions both databases have, with the same arguments.
+pub(super) const COMMON_FUNCTIONS: &[BuiltIn] = &[
+    built_in("count", "expression"),
+    built_in("sum", "expression"),
+    built_in("avg", "expression"),
+    built_in("min", "expression"),
+    built_in("max", "expression"),
+    built_in("coalesce", "value, …"),
+    built_in("nullif", "value, value"),
+    built_in("lower", "string"),
+    built_in("upper", "string"),
+    built_in("length", "string"),
+    built_in("trim", "string [, characters]"),
+    built_in("replace", "string, from, to"),
+    built_in("substr", "string, start [, length]"),
+    built_in("round", "number [, digits]"),
+    built_in("abs", "number"),
+    built_in("cast", "expression AS type"),
+    built_in("random", ""),
+    built_in("row_number", ""),
+    built_in("rank", ""),
+    built_in("dense_rank", ""),
+    built_in("ntile", "buckets"),
+    built_in("first_value", "value"),
+    built_in("last_value", "value"),
+    built_in("nth_value", "value, n"),
+    built_in("lag", "value [, offset [, default]]"),
+    built_in("lead", "value [, offset [, default]]"),
+    built_in("percent_rank", ""),
+    built_in("cume_dist", ""),
 ];
 
-pub(super) const SQLITE_FUNCTIONS: &[&str] = &[
-    "date",
-    "datetime",
-    "strftime",
-    "julianday",
-    "ifnull",
-    "group_concat",
-    "instr",
-    "printf",
-    "json_extract",
-    "typeof",
-    "last_insert_rowid",
-    "changes",
-    "total_changes",
-    "unixepoch",
-    "randomblob",
-    "hex",
-    "quote",
-    "iif",
-    "json",
-    "json_object",
-    "json_array",
-    "json_group_array",
+pub(super) const SQLITE_FUNCTIONS: &[BuiltIn] = &[
+    built_in("date", "[time_value, modifier, …]"),
+    built_in("datetime", "[time_value, modifier, …]"),
+    built_in("strftime", "format, time_value, modifier, …"),
+    built_in("julianday", "[time_value, modifier, …]"),
+    built_in("ifnull", "value, value"),
+    built_in("group_concat", "expression [, separator]"),
+    built_in("instr", "string, substring"),
+    built_in("printf", "format, …"),
+    built_in("json_extract", "json, path, …"),
+    built_in("typeof", "value"),
+    built_in("last_insert_rowid", ""),
+    built_in("changes", ""),
+    built_in("total_changes", ""),
+    built_in("unixepoch", "[time_value, modifier, …]"),
+    built_in("randomblob", "n"),
+    built_in("hex", "value"),
+    built_in("quote", "value"),
+    built_in("iif", "condition, if_true, if_false"),
+    built_in("json", "json"),
+    built_in("json_object", "label, value, …"),
+    built_in("json_array", "value, …"),
+    built_in("json_group_array", "value"),
 ];
 
-pub(super) const POSTGRES_FUNCTIONS: &[&str] = &[
-    "now",
-    "date_trunc",
-    "extract",
-    "to_char",
-    "string_agg",
-    "array_agg",
-    "jsonb_build_object",
-    "json_agg",
-    "generate_series",
-    "greatest",
-    "least",
-    "concat",
-    "split_part",
-    "age",
+pub(super) const POSTGRES_FUNCTIONS: &[BuiltIn] = &[
+    built_in("now", ""),
+    built_in("date_trunc", "unit, timestamp"),
+    built_in("extract", "field FROM source"),
+    built_in("to_char", "value, format"),
+    built_in("string_agg", "value, delimiter"),
+    built_in("array_agg", "value"),
+    built_in("jsonb_build_object", "key, value, …"),
+    built_in("json_agg", "value"),
+    built_in("generate_series", "start, stop [, step]"),
+    built_in("greatest", "value, …"),
+    built_in("least", "value, …"),
+    built_in("concat", "value, …"),
+    built_in("split_part", "string, delimiter, n"),
+    built_in("age", "timestamp [, timestamp]"),
 ];
 
 /// Whether a function returns rows, so it can stand where a table does.
