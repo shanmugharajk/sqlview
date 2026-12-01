@@ -1,0 +1,62 @@
+# Completion cases for Postgres on complex, real-world statements, run by tests/corpus.rs:
+# editing in the middle of a finished query, statements behind WITH and EXPLAIN,
+# DDL and utility statements, windows, table functions and half-written SQL.
+
+dialect postgres
+table public.customers: id int pk, name text, email text, country text, created_at timestamptz
+table public.products: id int pk, sku text, name text, price numeric
+table sales.orders: id int pk, customer_id int -> public.customers(id), status sales.order_status in(pending|paid|shipped|refunded), total numeric, created_at timestamptz
+table sales.order_lines: id int pk, order_id int -> sales.orders(id), product_id int -> public.products(id), quantity int
+table sales.refunds: id int pk, order_id int -> sales.orders(id), amount numeric
+table public.UserAccounts: userId int pk, displayName text
+table public.sessions: id int pk, userId int -> public.UserAccounts(userId), order int
+table public.events: id int pk, payload jsonb, tags text[], kind text
+view public.recent_orders: id int, customer_id int, total numeric
+function sales.order_total(order_id bigint) -> numeric
+function public.slugify(text text) -> text
+
+== A statement behind WITH or EXPLAIN is still that statement
+# The column list is the insert's table's, not the CTE's.
+WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') INSERT INTO sales.refunds (|
+exactly: order_id, amount, id
+WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') UPDATE sales.refunds r SET |
+exactly: amount, id, order_id
+WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') UPDATE sales.refunds r SET amount = 1 |
+exactly: WHERE, FROM, RETURNING
+# `USING` names a table in a DELETE behind a WITH too.
+WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') DELETE FROM sales.refunds r USING paid WHERE r.order_id = |
+has: paid.id
+WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') DELETE FROM sales.refunds r |
+exactly: WHERE, USING, RETURNING
+EXPLAIN (ANALYZE) WITH paid AS (SELECT id, total FROM sales.orders) SELECT | FROM paid
+first: id
+has: total
+not: customer_id
+EXPLAIN ANALYZE UPDATE sales.orders SET |
+first: status
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM sales.orders o WHERE o.|
+first: id
+
+== INSERT … SELECT
+# The query feeding an insert can't read the table it writes to.
+INSERT INTO sales.refunds (order_id, amount) SELECT o.id, o.total FROM sales.orders o WHERE |
+first: id
+has: status
+not: refunds.id
+not: amount
+not: refunds
+INSERT INTO sales.refunds (order_id, amount) SELECT | FROM sales.orders o
+first: id
+not: refunds
+WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') INSERT INTO sales.refunds (order_id, amount) SELECT | FROM paid
+first: id
+has: total
+not: amount
+# After the query, RETURNING and ON CONFLICT read the table, not the query's.
+INSERT INTO sales.refunds (order_id, amount) SELECT o.id, o.total FROM sales.orders o RETURNING |
+first: id
+has: amount
+not: status
+not: o
+INSERT INTO sales.refunds (order_id, amount) SELECT o.id, o.total FROM sales.orders o ON CONFLICT (id) DO UPDATE SET amount = refunds.|
+exactly: id, order_id, amount

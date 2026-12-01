@@ -234,13 +234,41 @@ impl<'t> Tokens<'t> {
         }
     }
 
-    /// Where the statement itself starts, after a leading `EXPLAIN [ANALYZE] [VERBOSE]`.
+    /// Where the statement itself starts, after a leading `EXPLAIN`, its
+    /// `(options)` and `ANALYZE`, `VERBOSE` or `QUERY PLAN`.
     pub(crate) fn after_explain(&self) -> usize {
-        let mut index = 0;
-        while self.is_any(index, &["EXPLAIN", "ANALYZE", "VERBOSE"]) {
+        if !self.is(0, "EXPLAIN") {
+            return 0;
+        }
+        let mut index = 1;
+        if self.kind(index) == Some(TokenKind::OpenParen) {
+            index = self.matching(index).map_or(self.len(), |close| close + 1);
+        }
+        while self.is_any(index, &["ANALYZE", "VERBOSE", "QUERY", "PLAN"]) {
             index += 1;
         }
         index
+    }
+
+    /// Where the statement's own verb is, past a leading `EXPLAIN` and the
+    /// CTEs of a `WITH`: the `UPDATE` of `WITH paid AS (…) UPDATE …`. Past
+    /// the end while the CTEs are still being written.
+    pub(crate) fn main_verb(&self) -> usize {
+        const VERBS: &[&str] = &[
+            "SELECT", "INSERT", "UPDATE", "DELETE", "VALUES", "MERGE", "REPLACE", "TABLE",
+        ];
+        let start = self.after_explain();
+        if !self.is(start, "WITH") {
+            return start;
+        }
+        (start + 1..self.len())
+            .find(|&index| self.depth(index) == 0 && self.is_any(index, VERBS))
+            .unwrap_or(self.len())
+    }
+
+    /// Whether the statement's own verb is one of `verbs`.
+    pub(crate) fn statement_is_any(&self, verbs: &[&str]) -> bool {
+        self.is_any(self.main_verb(), verbs)
     }
 }
 

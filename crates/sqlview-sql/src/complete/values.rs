@@ -302,7 +302,7 @@ pub(super) fn inserted_position(statement: Tokens, at: usize) -> Option<(usize, 
 /// The `INSERT` column a value starting at byte `at` goes into.
 fn inserted_column(statement: Tokens, at: usize) -> Option<Target> {
     let tokens = statement.before(at);
-    if !tokens.is_any(0, &["INSERT", "REPLACE"]) {
+    if !tokens.statement_is_any(&["INSERT", "REPLACE"]) {
         return None;
     }
     // The row's `(`, and how many values precede this one in it.

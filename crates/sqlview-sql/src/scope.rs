@@ -180,8 +180,14 @@ pub(crate) fn analyze_lexed(
     let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
     let set_operations = reader.set_operations();
+    let insert = reader.insert_from_query(prefix_start);
     let sources: Vec<Source> = visible_sources(&all_sources, &ctes, &cursor_group, statement.len())
         .into_iter()
+        .filter(|source| {
+            insert
+                .as_ref()
+                .is_none_or(|insert| insert.shows(source, statement.len()))
+        })
         // `A UNION B`: each side is its own query, blind to the other's tables.
         .filter(|source| {
             let (from, to) = if source.position < prefix_start {
@@ -262,6 +268,27 @@ fn visible_sources(
         .collect()
 }
 
+/// An `INSERT … SELECT` with the cursor in the query or after it.
+struct InsertFromQuery {
+    /// Where the table written to is named.
+    target: usize,
+    /// Whether the cursor is in the query, not in `ON CONFLICT` or `RETURNING` after it.
+    cursor_in_query: bool,
+}
+
+impl InsertFromQuery {
+    /// Whether the cursor can read `source`. The query can't read the table
+    /// it feeds; `ON CONFLICT` and `RETURNING` read that table, not the query's.
+    fn shows(&self, source: &Source, statement_len: usize) -> bool {
+        let is_target = source.position == self.target;
+        if self.cursor_in_query {
+            !is_target
+        } else {
+            is_target || source.group != (0..statement_len)
+        }
+    }
+}
+
 /// Keywords that end a `FROM` list. Joins don't: `FROM a JOIN b ON …, c` is still one list.
 const ENDS_FROM_LIST: &[&str] = &[
     "WHERE",
@@ -330,6 +357,8 @@ struct ScopeReader<'a> {
     tokens: Tokens<'a>,
     /// For each token, the byte range of the innermost parenthesis group around it.
     groups: Vec<Range<usize>>,
+    /// The statement's own verb, past `EXPLAIN` and a `WITH` clause.
+    verb: usize,
     dialect: Dialect,
 }
 
@@ -339,8 +368,36 @@ impl<'a> ScopeReader<'a> {
             text: tokens.text(),
             tokens,
             groups: parenthesis_groups(tokens),
+            verb: tokens.main_verb(),
             dialect,
         }
+    }
+
+    /// Whether the statement's own verb is one of `verbs`.
+    fn statement_is_any(&self, verbs: &[&str]) -> bool {
+        self.tokens.is_any(self.verb, verbs)
+    }
+
+    /// Where the cursor at byte `offset` is in an `INSERT … SELECT`, if the
+    /// statement is one and the cursor is in its query or after it.
+    fn insert_from_query(&self, offset: usize) -> Option<InsertFromQuery> {
+        if !self.statement_is_any(&["INSERT", "REPLACE"]) {
+            return None;
+        }
+        let cursor = self.tokens.ending_by(offset);
+        let at_top = |index: &usize| self.tokens.depth(*index) == 0;
+        let query = (self.verb..cursor)
+            .filter(at_top)
+            .find(|&index| self.tokens.is_any(index, &["SELECT", "WITH"]))?;
+        let cursor_in_query = !(query..cursor)
+            .filter(at_top)
+            .any(|index| self.tokens.is_any(index, &["CONFLICT", "RETURNING"]));
+        let into = (self.verb..query).find(|&index| self.tokens.is(index, "INTO"))?;
+        let target = self.source_at(into + 1)?.position;
+        Some(InsertFromQuery {
+            target,
+            cursor_in_query,
+        })
     }
 
     fn is_clause_keyword(&self, index: usize) -> bool {
@@ -601,7 +658,7 @@ impl<'a> ScopeReader<'a> {
     }
 
     /// Whether the keyword at `index` is followed by a table: `FROM`, `JOIN`,
-    /// `UPDATE`, `INTO`, or `USING` in a `DELETE`. Not `IS DISTINCT FROM`,
+    /// `UPDATE`, `INTO`, or `USING` in a `DELETE` or `MERGE`. Not `IS DISTINCT FROM`,
     /// `ON CONFLICT DO UPDATE` or `FOR UPDATE`, which only look like it.
     fn introduces_table(&self, index: usize) -> bool {
         let previous_is = |keyword| self.tokens.preceded_by(index, keyword);
@@ -628,7 +685,8 @@ impl<'a> ScopeReader<'a> {
                 && !self.tokens.is(index + 1, "OF")
                 && !self.tokens.is(index + 1, "ON")
         } else if self.tokens.is(index, "USING") {
-            self.tokens.is(0, "DELETE") && self.tokens.kind(index + 1) != Some(TokenKind::OpenParen)
+            self.statement_is_any(&["DELETE", "MERGE"])
+                && self.tokens.kind(index + 1) != Some(TokenKind::OpenParen)
         } else if self.tokens.is(index, "ON") {
             self.names_indexed_table(index) || self.names_granted_table(index)
         } else if self.tokens.is(index, "TABLE") {

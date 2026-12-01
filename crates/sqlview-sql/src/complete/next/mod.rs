@@ -176,6 +176,8 @@ const fn joined<const A: usize, const B: usize, const N: usize>(
 /// The tokens before the cursor that mean something, and how to read them.
 struct Before<'a> {
     tokens: Tokens<'a>,
+    /// The statement's own verb, past `EXPLAIN` and a `WITH` clause.
+    verb: usize,
     dialect: Dialect,
 }
 
@@ -208,14 +210,16 @@ pub(super) fn clause(statement: Tokens, at: usize, dialect: Dialect) -> Clause {
 impl<'a> Before<'a> {
     /// The statement's tokens that end by byte `at`.
     fn new(statement: Tokens<'a>, at: usize, dialect: Dialect) -> Self {
+        let tokens = statement.before(at);
         Before {
-            tokens: statement.before(at),
+            tokens,
+            verb: tokens.main_verb(),
             dialect,
         }
     }
 
     fn statement_is(&self, keyword: &str) -> bool {
-        self.tokens.is(0, keyword)
+        self.tokens.is(self.verb, keyword)
     }
 
     fn expected(&self, typed: &str) -> Option<Next> {

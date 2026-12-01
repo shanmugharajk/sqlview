@@ -58,26 +58,14 @@ impl<'a> Completer<'a> {
     }
 
     /// The visible sources of the cursor's own query (its `group`), and
-    /// those of the queries around it. An `INSERT`'s target is in neither:
-    /// it's written to, not read (`INSERT INTO t SELECT |`).
+    /// those of the queries around it.
     fn own_and_outer_sources(
         &self,
         own_group: Option<&Range<usize>>,
     ) -> (Vec<&'a Source>, Vec<&'a Source>) {
-        let feeding_an_insert =
-            self.statement_starts_with(&["INSERT", "REPLACE"]) && self.clause == Clause::Select;
-        let target = feeding_an_insert
-            .then(|| {
-                self.scope
-                    .sources
-                    .iter()
-                    .min_by_key(|source| source.position)
-            })
-            .flatten();
         self.scope
             .sources
             .iter()
-            .filter(|source| target.is_none_or(|target| !std::ptr::eq(*source, target)))
             .partition(|source| Some(&source.group) == own_group)
     }
 
@@ -372,12 +360,12 @@ impl<'a> Completer<'a> {
             };
         }
         let relation = self.resolve_in_schema(target).map(|(_, relation)| relation);
-        if self.statement_starts_with(&["INSERT", "REPLACE"]) {
+        if self.tokens.statement_is_any(&["INSERT", "REPLACE"]) {
             return TargetOrder::Insert {
                 generated_key: relation.and_then(generated_key),
             };
         }
-        if self.statement_starts_with(&["UPDATE"]) {
+        if self.tokens.statement_is_any(&["UPDATE"]) {
             return TargetOrder::Update {
                 keys: relation.map(key_columns).unwrap_or_default(),
             };
@@ -386,23 +374,17 @@ impl<'a> Completer<'a> {
     }
 
     /// The table the statement changes (`INSERT INTO t`, `UPDATE t`): the
-    /// first it names.
+    /// first it names after its verb, so not one a CTE before it reads.
     pub(super) fn target_source(&self) -> Option<&'a Source> {
+        let verb_at = self
+            .tokens
+            .get(self.tokens.main_verb())
+            .map_or(0, |verb| verb.range.start);
         self.scope
             .all_sources
             .iter()
+            .filter(|source| source.position >= verb_at)
             .min_by_key(|source| source.position)
-    }
-
-    /// Whether the statement's first word is one of `words`.
-    fn statement_starts_with(&self, words: &[&str]) -> bool {
-        let first = self
-            .statement
-            .trim_start()
-            .split(|c: char| !c.is_alphanumeric())
-            .next()
-            .unwrap_or_default();
-        words.iter().any(|word| word.eq_ignore_ascii_case(first))
     }
 
     /// Whether the statement uses `word` as a word anywhere.
