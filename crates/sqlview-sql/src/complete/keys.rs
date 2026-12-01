@@ -5,9 +5,9 @@
 //! `customer_id`, `customerId` and `CustomerId` name the table `customer`
 //! or `customers` and its key. A key is guessed only between two tables,
 //! when exactly one table is named so and its primary key is one column, and
-//! only for a column no declared key uses. A view joins through the tables
-//! its definition reads instead. A guess is worth less than a declared key,
-//! so joins built on one rank behind all of those (`Reason::GuessedKey`).
+//! only for a column that has no key already: none declared, and for a view,
+//! none its definition reads. A guess is worth less than a declared key, so
+//! joins built on one rank behind all of those (`Reason::GuessedKey`).
 //!
 //! Two tables can also share a reference column that's neither one's own
 //! key (`tenant_id`). That's no key, but it's a condition people write: it
@@ -81,20 +81,15 @@ impl Completer<'_> {
         declared.chain(guessed).collect()
     }
 
-    /// The key the table `owner`'s `column` names, when no declared key uses
-    /// the column and exactly one other relation is named for it: a table
-    /// with a one-column primary key.
+    /// The key `owner`'s `column` names, when the column has no key already
+    /// and exactly one other relation is named for it: a table with a
+    /// one-column primary key.
     fn guessed_key(&self, owner: &Relation, column: &str) -> Option<Key<'static>> {
-        let declared = owner
-            .foreign_keys
-            .iter()
-            .flat_map(|key| &key.columns)
-            .any(|declared| declared.eq_ignore_ascii_case(column));
-        if declared || owner.kind != RelationKind::Table {
+        let stem = key_stem(column)?;
+        if self.has_a_key(owner, column) {
             return None;
         }
 
-        let stem = key_stem(column)?;
         let mut named = self.schema.relations().filter(|(_, candidate)| {
             names(stem, &candidate.name) && !candidate.name.eq_ignore_ascii_case(&owner.name)
         });
@@ -119,6 +114,30 @@ impl Completer<'_> {
             basis: Basis::GuessedKey,
         })
     }
+
+    /// Whether `owner`'s `column` has a key already: one `owner` declares,
+    /// or for a view, one its definition reads (a table's primary key, or a
+    /// column a declared key uses). So a view standing for a table is that
+    /// table, and never guesses its way back to it.
+    fn has_a_key(&self, owner: &Relation, column: &str) -> bool {
+        if uses(&owner.foreign_keys, column) {
+            return true;
+        }
+        self.view_relation(owner).is_some_and(|(_, read)| {
+            let in_primary_key = read
+                .primary_key
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(column));
+            in_primary_key || uses(&read.foreign_keys, column)
+        })
+    }
+}
+
+/// Whether one of `keys` uses `column`.
+fn uses(keys: &[ForeignKey], column: &str) -> bool {
+    keys.iter()
+        .flat_map(|key| &key.columns)
+        .any(|keyed| keyed.eq_ignore_ascii_case(column))
 }
 
 /// The reference columns both `first` and `second` have, by name: named

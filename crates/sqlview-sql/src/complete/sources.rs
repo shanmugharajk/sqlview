@@ -213,7 +213,7 @@ impl<'a> Completer<'a> {
 
     /// A view with a definition and no keys of its own, seen as a table
     /// through the tables its definition reads.
-    fn view_relation(&self, view: &Relation) -> Option<(String, Relation)> {
+    pub(super) fn view_relation(&self, view: &Relation) -> Option<(String, Relation)> {
         let definition = view.definition.as_deref()?;
         if view.kind == crate::schema::RelationKind::Table || !view.foreign_keys.is_empty() {
             return None;

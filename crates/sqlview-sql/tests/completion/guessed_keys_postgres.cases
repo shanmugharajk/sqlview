@@ -18,7 +18,7 @@ table sales.products: id bigint pk, name text, category_id bigint
 table sales.categories: id bigint pk, name text
 # `order_item_id` names a table with a two-column key: no guess.
 table sales.shipments: id bigint pk, order_id bigint, order_item_id bigint
-# A view joins through its definition, never by a guess.
+# A view without a definition: its columns are guessed from, like a table's.
 view sales.big_orders: id bigint, customer_id bigint, total numeric
 # One declared key, beside names that could be guessed.
 table sales.refunds: id bigint pk, customer_id bigint, order_id bigint -> sales.orders(id)
@@ -41,8 +41,10 @@ has: sales.products p ON p.id = oi.product_id
 SELECT * FROM sales.shipments s JOIN |
 first: sales.orders o ON o.id = s.order_id
 not: sales.order_items oi ON oi.order_id = s.order_item_id
+# Ruling (changed): a view's column named for a table is guessed from,
+# unless its definition gives it a key already.
 SELECT * FROM sales.big_orders b JOIN |
-not: customers c ON c.id = b.customer_id
+first: customers c ON c.id = b.customer_id
 
 == Conditions
 SELECT * FROM sales.orders o JOIN customers c ON |

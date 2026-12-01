@@ -9,6 +9,8 @@ table main.Track: TrackId integer pk, Title text, GenreID integer
 table main.Genre: GenreId integer pk, Name text
 # No primary key: nothing can be guessed to point at it.
 table main.Tag: TagId integer, Name text
+# A view standing for Track: its `TrackId` is Track's own key, never a guess.
+view main.TrackDetail: TrackId integer, Title text, GenreID integer := SELECT t.TrackId, t.Title, t.GenreID FROM Track t
 table main.Note: NoteId integer pk, TagId integer, Body text, invoice_id integer
 
 == Joins guessed from names
@@ -24,6 +26,13 @@ first: Genre g ON g.GenreId = t.GenreID
 SELECT * FROM Note n JOIN |
 first: Invoice i ON i.InvoiceId = n.invoice_id
 not: Tag t ON t.TagId = n.TagId
+# A view joins as the table it stands for, and never to itself.
+SELECT * FROM TrackDetail td JOIN |
+has: InvoiceLine il ON il.TrackId = td.TrackId
+has: Genre g ON g.GenreId = td.GenreID
+not: TrackDetail td2 ON td2.TrackId = td.TrackId
+SELECT * FROM Track t JOIN |
+not: TrackDetail td ON td.TrackId = t.TrackId
 
 == Conditions and partners
 SELECT * FROM Invoice i JOIN Customer c ON |
