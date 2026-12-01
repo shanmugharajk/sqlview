@@ -106,7 +106,10 @@ impl ResultsPane {
     /// What the results area says when there are no rows to show.
     fn describe_run(&self) -> String {
         match &self.run {
-            RunState::Idle => "Run a query with ⌘↩ to see its rows here.".into(),
+            // Plain words only: a symbol the interface font lacks (⌘, ↩) sends
+            // the first frame of every new tab looking for a fallback font,
+            // which cost it about 8 ms.
+            RunState::Idle => "Run a query to see its rows here.".into(),
             RunState::Running(_) => "Running…".into(),
             // How long it took is in the status line; here, only what changed.
             RunState::Finished(run, RunOutcome::Succeeded { .. }) if run.rows_affected > 0 => {

@@ -66,7 +66,9 @@ impl QueryTab {
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language("sql")
-                .placeholder("Write SQL here. ⌘↩ runs the statement under the cursor.");
+                // In words: the symbols ⌘ and ↩ aren't in the editor's font, and
+                // finding a fallback for them slowed a new tab's first frame.
+                .placeholder("Write SQL here. Command-Return runs the statement under the cursor.");
             editor.lsp_mut().completion_provider = Some(editor_completion);
             editor
                 .lsp_mut()

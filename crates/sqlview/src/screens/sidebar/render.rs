@@ -325,24 +325,26 @@ impl Sidebar {
     }
 
     /// Under an open connection with no schema to show: that it's
-    /// connecting, or why it couldn't. A click tries again.
+    /// connecting, that it was disconnected, or why it couldn't connect. A
+    /// click on either of the last two connects.
     fn render_note(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let connection = self.connections.get(index)?.clone();
         let theme = cx.theme();
-        let (text, color) = match connection.read(cx).state() {
-            State::Failed(message) => (message.clone(), theme.danger),
-            _ => ("Connecting…".to_string(), theme.muted_foreground),
+        let muted = theme.muted_foreground;
+        let (text, color, hint) = match connection.read(cx).state() {
+            State::Failed(message) => (message.clone(), theme.danger, Some("click to try again")),
+            State::Closed => ("Not connected".to_string(), muted, Some("click to connect")),
+            _ => ("Connecting…".to_string(), muted, None),
         };
-        let failed = color == theme.danger;
         let full_text = SharedString::from(text.clone());
         let note = plain_row(1)
             .id(("note", index))
             .text_color(color)
             .child(div().min_w_0().truncate().child(text))
-            .when(failed, |note| {
+            .when_some(hint, |note, hint| {
                 note.cursor_pointer()
                     .tooltip(move |window, cx| {
-                        Tooltip::new(format!("{full_text} · click to try again")).build(window, cx)
+                        Tooltip::new(format!("{full_text} · {hint}")).build(window, cx)
                     })
                     .on_click(move |_, _, cx| {
                         connection.update(cx, |connection, cx| connection.open(cx));
