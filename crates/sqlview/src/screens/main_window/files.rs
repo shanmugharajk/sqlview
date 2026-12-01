@@ -45,13 +45,14 @@ impl MainWindow {
                         document.file = Some(TabFile {
                             contents: Some(fingerprint(&text)),
                             path,
+                            dirty: false,
                         });
-                        document.saved_text = None;
+                        document.text_in_store = None;
                         document
                             .query
                             .update(cx, |query, cx| query.restore_text(&text, 0, window, cx));
                     }
-                    this.save_soon(cx);
+                    this.save_tabs_soon(cx);
                 }
                 Ok(_) => {}
                 Err(error) => this.tell(error, cx),
@@ -87,7 +88,7 @@ impl MainWindow {
                     .next()
                     .map(|path| tab_files::canonical(&path));
                 this.list_workspace_files(cx);
-                this.save_soon(cx);
+                this.save_tabs_soon(cx);
             });
         })
         .detach();
@@ -183,10 +184,10 @@ impl MainWindow {
             return;
         };
         // One save at a time, so two can't land out of order.
-        if document.saving {
+        if document.writing_file {
             return;
         }
-        document.saving = true;
+        document.writing_file = true;
         let text = document.query.read(cx).text(cx);
         // Saving over its own file: it must still hold what this tab last saw.
         // Over another file, the save panel has already asked.
@@ -207,19 +208,20 @@ impl MainWindow {
                 let Some(document) = this.document_mut(id) else {
                     return;
                 };
-                document.saving = false;
+                document.writing_file = false;
                 match written {
                     Ok(()) => {
+                        // Typing during the save leaves changes still to save.
+                        let dirty = fingerprint(&document.query.read(cx).text(cx)) != contents;
                         document.file = Some(TabFile {
                             path,
                             contents: Some(contents),
+                            dirty,
                         });
-                        // Typing during the save leaves changes still to save.
-                        document.dirty = fingerprint(&document.query.read(cx).text(cx)) != contents;
                         if new_to_the_workspace {
                             this.list_workspace_files(cx);
                         }
-                        this.save_soon(cx);
+                        this.save_tabs_soon(cx);
                         cx.notify();
                     }
                     Err(error) => this.tell(error, cx),

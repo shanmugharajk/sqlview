@@ -8,7 +8,9 @@ use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{MainWindow, SIDEBAR_WIDTH, TAB_STRIP_HEIGHT, TRAFFIC_LIGHTS_WIDTH, Tab, TabView};
+use super::{
+    Document, MainWindow, SIDEBAR_WIDTH, TAB_STRIP_HEIGHT, TRAFFIC_LIGHTS_WIDTH, Tab, TabView,
+};
 use crate::shell::actions::{NewTab, ToggleSidebar};
 
 impl MainWindow {
@@ -78,7 +80,7 @@ impl MainWindow {
         // The connection's name only says something when tabs are on different ones.
         let connection_name = (!one_connection).then(|| tab.connection(cx).read(cx).name());
         let title = tab.title(cx);
-        let dirty = tab.document().is_some_and(|document| document.dirty);
+        let dirty = tab.document().is_some_and(Document::is_dirty);
         let table_icon = matches!(tab.view, TabView::Table(_)).then(|| {
             Icon::default()
                 .path(crate::shell::assets::icon::TABLE)

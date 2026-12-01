@@ -41,18 +41,17 @@ impl MainWindow {
                     .iter_mut()
                     .filter_map(Tab::document_mut)
                     .find(|document| document.query == query);
-                if let Some(document) = edited
-                    && document.file.is_some()
-                    && !document.dirty
+                if let Some(file) = edited.and_then(|document| document.file.as_mut())
+                    && !file.dirty
                 {
-                    document.dirty = true;
+                    file.dirty = true;
                     cx.notify();
                 }
             }
             // The sidebar shows which connections have tabs.
             QueryTabEvent::ConnectionChanged => self.show_connections_with_tabs(cx),
         }
-        self.save_soon(cx);
+        self.save_tabs_soon(cx);
     }
 
     /// Adds `view` as a tab after the one showing, and shows it.
@@ -80,13 +79,12 @@ impl MainWindow {
     }
 
     /// A query tab's document for `query`, as Untitled-N with `file` unset
-    /// or saved to it. `saved_text` is what the store holds for it, if known.
+    /// or saved to it. `text_in_store` is what the store holds for it, if known.
     fn document(
         &self,
         query: Entity<QueryTab>,
         file: Option<TabFile>,
-        saved_text: Option<u64>,
-        dirty: bool,
+        text_in_store: Option<u64>,
     ) -> Document {
         let taken = self
             .tabs
@@ -96,10 +94,9 @@ impl MainWindow {
         Document {
             untitled: next_untitled_number(taken),
             query,
-            saved_text,
+            text_in_store,
             file,
-            dirty,
-            saving: false,
+            writing_file: false,
         }
     }
 
@@ -113,7 +110,7 @@ impl MainWindow {
     ) -> usize {
         let query = self.new_query(connection, window, cx);
         // A new tab is empty, which is how a tab with no file reads.
-        let document = self.document(query, None, Some(fingerprint("")), false);
+        let document = self.document(query, None, Some(fingerprint("")));
         self.insert_tab(TabView::Query(document), window, cx)
     }
 
@@ -257,7 +254,7 @@ impl MainWindow {
             self.active = 0;
             window.focus(&self.focus_handle, cx);
             self.show_connections_with_tabs(cx);
-            self.save_soon(cx);
+            self.save_tabs_soon(cx);
             cx.notify();
             return;
         }
@@ -307,12 +304,12 @@ impl MainWindow {
         query.update(cx, |query, cx| {
             query.restore_text(&closed.text, closed.cursor, window, cx)
         });
-        let dirty = closed
-            .file
-            .as_ref()
-            .is_some_and(|file| file.contents != Some(fingerprint(&closed.text)));
+        let file = closed.file.map(|file| TabFile {
+            dirty: file.contents != Some(fingerprint(&closed.text)),
+            ..file
+        });
         // Its text isn't in the store any more: the next save writes it.
-        let document = self.document(query, closed.file, None, dirty);
+        let document = self.document(query, file, None);
         let index = closed.index.min(self.tabs.len());
         self.insert_tab_at(index, TabView::Query(document), window, cx);
     }
@@ -344,7 +341,7 @@ impl MainWindow {
         if let Some(tab) = self.tabs.get(index) {
             tab.focus(window, cx);
         }
-        self.save_soon(cx);
+        self.save_tabs_soon(cx);
         cx.notify();
     }
 }

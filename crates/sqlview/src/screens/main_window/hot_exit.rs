@@ -44,16 +44,16 @@ impl MainWindow {
         let file = saved.file.map(|path| TabFile {
             path,
             contents: saved.file_contents,
+            dirty: saved.dirty,
         });
         self.tabs.push(Tab {
             id: saved.id,
             view: TabView::Query(Document {
                 untitled: saved.untitled,
                 query,
-                saved_text: Some(fingerprint(&text)),
+                text_in_store: Some(fingerprint(&text)),
                 file,
-                dirty: saved.dirty,
-                saving: false,
+                writing_file: false,
             }),
         });
     }
@@ -88,21 +88,21 @@ impl MainWindow {
                     let Some(file) = document.file.as_mut() else {
                         continue;
                     };
-                    if document.dirty {
+                    if file.dirty {
                         // Keep what it last saw: a changed file stops the next save.
                         file.contents = file.contents.or(Some(fingerprint(&on_disk)));
                         continue;
                     }
                     file.contents = Some(fingerprint(&on_disk));
                     if fingerprint(&document.query.read(cx).text(cx)) != fingerprint(&on_disk) {
-                        document.saved_text = None;
+                        document.text_in_store = None;
                         document.query.update(cx, |query, cx| {
                             let cursor = query.cursor(cx);
                             query.restore_text(&on_disk, cursor, window, cx)
                         });
                     }
                 }
-                this.save_soon(cx);
+                this.save_tabs_soon(cx);
                 cx.notify();
             });
         })
@@ -110,13 +110,13 @@ impl MainWindow {
     }
 
     /// Saves once typing has stopped for a moment, on a background thread.
-    pub(super) fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_tabs_soon(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else {
             return;
         };
-        self.pending_save = Some(cx.spawn(async move |this, cx| {
+        self.pending_tabs_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            let Ok(snapshot) = this.update(cx, |this, cx| this.take_snapshot(cx)) else {
+            let Ok(snapshot) = this.update(cx, |this, cx| this.snapshot_tabs(cx)) else {
                 return;
             };
             let saved = cx
@@ -125,17 +125,17 @@ impl MainWindow {
                     (saved, snapshot)
                 })
                 .await;
-            let _ = this.update(cx, |this, _| this.note_saved(saved));
+            let _ = this.update(cx, |this, _| this.note_tabs_saved(saved));
         }));
     }
 
     /// Saves everything now: sqlview is quitting, or the window closing.
-    pub(super) fn save_now(&mut self, cx: &App) {
-        self.pending_save = None;
+    pub(super) fn save_everything_now(&mut self, cx: &App) {
+        self.pending_tabs_save = None;
         if let Some(store) = self.store.clone() {
-            let snapshot = self.take_snapshot(cx);
+            let snapshot = self.snapshot_tabs(cx);
             let saved = store.save_tabs(&snapshot);
-            self.note_saved((saved, snapshot));
+            self.note_tabs_saved((saved, snapshot));
             // A connection removed a moment ago stays removed.
             self.connection_saves_started += 1;
             let connections = self.saved_connections(cx);
@@ -148,7 +148,7 @@ impl MainWindow {
 
     /// What a save writes now: the query tabs worth keeping, and each text
     /// that differs from what was last written.
-    pub(super) fn take_snapshot(&mut self, cx: &App) -> TabsSnapshot {
+    pub(super) fn snapshot_tabs(&mut self, cx: &App) -> TabsSnapshot {
         self.tab_saves_started += 1;
         let mut texts = Vec::new();
         let mut tabs = Vec::new();
@@ -174,9 +174,9 @@ impl MainWindow {
                 cursor: query.cursor(cx),
                 file: document.file.as_ref().map(|file| file.path.clone()),
                 file_contents: document.file.as_ref().and_then(|file| file.contents),
-                dirty: document.dirty,
+                dirty: document.is_dirty(),
             });
-            if document.saved_text != Some(fingerprint(&text)) {
+            if document.text_in_store != Some(fingerprint(&text)) {
                 texts.push((tab.id, text));
             }
         }
@@ -201,12 +201,15 @@ impl MainWindow {
 
     /// Records which texts are now on disk. A failed save is reported, never
     /// fatal: those texts still differ, so the next save writes them again.
-    pub(super) fn note_saved(&mut self, (saved, snapshot): (std::io::Result<Saved>, TabsSnapshot)) {
+    pub(super) fn note_tabs_saved(
+        &mut self,
+        (saved, snapshot): (std::io::Result<Saved>, TabsSnapshot),
+    ) {
         match saved {
             Ok(Saved::Written) => {
                 for (id, text) in &snapshot.texts {
                     if let Some(document) = self.document_mut(*id) {
-                        document.saved_text = Some(fingerprint(text));
+                        document.text_in_store = Some(fingerprint(text));
                     }
                 }
             }

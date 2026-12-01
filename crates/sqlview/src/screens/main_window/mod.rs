@@ -80,8 +80,8 @@ pub struct MainWindow {
     store: Option<Arc<Store>>,
     /// The id the next new tab gets.
     next_id: u64,
-    /// The save waiting for typing to stop. Replacing it cancels it.
-    pending_save: Option<Task<()>>,
+    /// The save of the tabs waiting for typing to stop. Replacing it cancels it.
+    pending_tabs_save: Option<Task<()>>,
     /// How many tab saves were started, to number the next one: the store
     /// drops a save numbered lower than one it has written.
     tab_saves_started: u64,
@@ -123,19 +123,21 @@ enum TabView {
     Table(Entity<TableTab>),
 }
 
-/// A query tab, and where its text is kept.
+/// A query tab, and the two places its text is kept: the store, which
+/// brings it back after a restart (hot exit), and the `.sql` file the user
+/// saved it to (⌘S), if any.
 struct Document {
     untitled: u32,
     query: Entity<QueryTab>,
-    /// A fingerprint of the text as last written to the store. Set only once
-    /// a write succeeds, so a save that was cancelled or failed is tried again.
-    saved_text: Option<u64>,
-    /// The `.sql` file it's saved to (⌘S), if any.
+    /// Hot exit: a fingerprint of the text as last written to the store. Set
+    /// only once a write succeeds, so a save that was cancelled or failed is
+    /// tried again.
+    text_in_store: Option<u64>,
+    /// ⌘S: the file it's saved to.
     file: Option<TabFile>,
-    /// Whether it changed since it was last saved to its file.
-    dirty: bool,
-    /// Whether a save to its file is under way.
-    saving: bool,
+    /// ⌘S: whether a write to a file is under way (the first is to a file
+    /// the tab doesn't have yet).
+    writing_file: bool,
 }
 
 /// The `.sql` file a tab is saved to.
@@ -146,6 +148,8 @@ struct TabFile {
     /// A fingerprint of what sqlview last read from or wrote to the file;
     /// `None` when that's not known.
     contents: Option<u64>,
+    /// Whether the tab changed since it was last written to the file.
+    dirty: bool,
 }
 
 impl Tab {
@@ -224,6 +228,11 @@ impl Tab {
 }
 
 impl Document {
+    /// Whether the tab has changes its file doesn't.
+    fn is_dirty(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| file.dirty)
+    }
+
     /// The file's name, or Untitled-N.
     fn title(&self) -> String {
         match &self.file {
@@ -291,7 +300,7 @@ impl MainWindow {
             focus_handle,
             store,
             next_id,
-            pending_save: None,
+            pending_tabs_save: None,
             tab_saves_started: 0,
             connection_saves_started: 0,
             closed: Vec::new(),
@@ -350,11 +359,12 @@ impl MainWindow {
     /// this view before the app gets to quit.
     fn save_on_quit(&self, cx: &mut Context<Self>) {
         cx.on_app_quit(|this, cx| {
-            this.save_now(cx);
+            this.save_everything_now(cx);
             async {}
         })
         .detach();
-        cx.on_release(|this, cx| this.save_now(cx)).detach();
+        cx.on_release(|this, cx| this.save_everything_now(cx))
+            .detach();
     }
 
     /// What the sidebar asks of the window.
@@ -387,7 +397,7 @@ impl MainWindow {
             SidebarEvent::CloseWorkspace => {
                 self.workspace = None;
                 self.list_workspace_files(cx);
-                self.save_soon(cx);
+                self.save_tabs_soon(cx);
             }
         }
     }
@@ -444,7 +454,7 @@ impl MainWindow {
         if path.is_dir() {
             self.workspace = Some(path);
             self.list_workspace_files(cx);
-            self.save_soon(cx);
+            self.save_tabs_soon(cx);
             return;
         }
         if tab_files::is_sql_file(&path) {
@@ -547,7 +557,7 @@ pub fn open(to_open: Option<String>, store: Option<(Arc<Store>, Manifest)>, cx: 
 }
 
 /// Work nobody needs before the window appears, done right after its first
-/// frame: the menu bar, and the fonts the database screen uses but the welcome
+/// frame: the menu bar, and the fonts the database screen uses but the home
 /// screen doesn't (loading a font costs a few milliseconds).
 fn finish_setup_after_first_frame(window: &Window) {
     window.on_next_frame(|window, cx| {

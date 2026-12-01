@@ -35,7 +35,7 @@ impl MainWindow {
         });
         self.connections
             .update(cx, |list, cx| list.add(connection.clone(), cx));
-        // The first connection replaces the welcome screen.
+        // Redrawn: the home screen lists the new connection.
         cx.notify();
         connection
     }
