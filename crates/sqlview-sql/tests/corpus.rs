@@ -117,16 +117,26 @@ fn completion_corpus() {
 }
 
 /// `PROBE=path/to/file.cases cargo test -p sqlview-sql --test corpus probe -- --nocapture`
-/// prints the first ten suggestions at each case's cursor, to see what a
-/// position gets today before writing a case for it. A suggestion that
-/// inserts something other than its label shows both: `label → insert`.
+/// prints what the menu wants and its first ten suggestions at each case's
+/// cursor, to see what a position gets today before writing a case for it.
+/// A suggestion that inserts something other than its label shows both:
+/// `label → insert`. With `PROBE_WHY=1`, each suggestion is on a line of its
+/// own with its sort key: how well it matched, its reasons, its kind.
 #[test]
 fn probe() {
     let Some(path) = std::env::var_os("PROBE") else {
         return;
     };
+    let why = std::env::var_os("PROBE_WHY").is_some();
     let corpus = Corpus::parse(&fs::read_to_string(path).expect("readable"));
     for case in corpus.sections.iter().flat_map(|section| &section.cases) {
+        if why {
+            println!("{}\n    wants: {}", case.display(), case.wanted(&corpus));
+            for suggestion in case.suggestions(&corpus).into_iter().take(10) {
+                println!("    {:<40} {}", suggestion.label, suggestion.why());
+            }
+            continue;
+        }
         let shown: Vec<String> = case
             .suggestions(&corpus)
             .into_iter()
