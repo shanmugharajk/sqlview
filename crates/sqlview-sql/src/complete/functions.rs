@@ -44,12 +44,11 @@ impl Completer<'_> {
         own.chain(built_in).collect()
     }
 
-    /// Functions, but no aggregates where they aren't allowed (`WHERE`, `GROUP BY`).
-    pub(super) fn functions_allowed_here(&self) -> Vec<Suggestion> {
-        let allowed = self.aggregates_allowed();
+    /// Functions, but no aggregates: for `WHERE`, `ON` and `GROUP BY`.
+    pub(super) fn functions_but_aggregates(&self) -> Vec<Suggestion> {
         self.functions()
             .into_iter()
-            .filter(|function| allowed || !Self::is_aggregate(&function.label))
+            .filter(|function| !Self::is_aggregate(&function.label))
             .collect()
     }
 

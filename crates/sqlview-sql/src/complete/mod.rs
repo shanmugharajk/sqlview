@@ -18,22 +18,26 @@
 //! 2. `complete_in` finds the statement around the cursor
 //!    (`Statement::around`, which also steps into a trigger's body) and its
 //!    scope (`Statement::analyze`, see [`crate::scope`]): here the source
-//!    `sales.orders o`, the place `Tables` (from [`crate::clause::Place`],
+//!    `sales.orders o`, the place `Tables` (from `clause::Place`,
 //!    the one answer to "which clause is the cursor in") and the context
 //!    `JoinedTable`.
-//! 3. `Completer::new` reads what the whole menu depends on once: the column a value is compared with
-//!    (`values::compared_column`), and the subqueries, CTEs and views seen
-//!    as tables (`derived_relations`).
-//! 4. `Completer::candidates` gathers: the grammar (`next::expected`) says
-//!    which words may come next; where it has no opinion, as after `JOIN`,
-//!    `by_context` maps the scope's context to generators, here
-//!    `join_clauses` and `tables_linked_first`.
-//! 5. `matching::rank` drops what doesn't match the word typed and orders
+//! 3. `Completer::new` reads what the whole menu depends on once: the
+//!    column a value is compared with (`values::compared_column`), and the
+//!    subqueries, CTEs and views seen as tables (`derived_relations`).
+//! 4. `Completer::wanted` decides what the menu is made of, as data: the
+//!    grammar (`next::expected`) says which words may come next; where it
+//!    has no opinion, as after `JOIN`, the scope's context decides. Here:
+//!    `[JoinClauses, LinkedTables]`.
+//! 5. `Completer::candidates` hands each `wanted::Want` to `gather`,
+//!    which calls its generator (`join_clauses`, `tables_linked_first`).
+//! 6. `matching::rank` drops what doesn't match the word typed and orders
 //!    the rest, asking `Completer::preferences` what the context prefers.
 //!
 //! # Gathering, reading, ordering
 //!
-//! `Completer` is one type whose methods do one of three things:
+//! `Completer` is one type whose methods do one of three things. Where the
+//! cursor is decides only *what* is wanted (`wanted.rs`); generators are
+//! handed a `wanted::Want` and don't ask where they are.
 //!
 //! - *gather* suggestions: `tables`, `columns`, `members`, `join_clauses`,
 //!   `quoted_values`, `functions`, `keywords`, … each returning a list;
@@ -71,6 +75,8 @@
 //! `Completer`'s methods live with what they suggest:
 //!
 //! - `statement.rs`: the statement around the cursor, lexed on its own.
+//! - `wanted.rs`: what the menu is made of at the cursor, and which
+//!   generator gathers each part.
 //! - `next/`: the grammar: which keywords can come next (`mod.rs` for
 //!   queries, `ddl.rs` for `CREATE`, `ALTER` and `DROP`, `other_statements.rs`
 //!   for `PRAGMA`, transactions and the like).
@@ -109,17 +115,16 @@ mod tables;
 mod tests;
 mod trigger;
 mod values;
+mod wanted;
 
 use std::ops::Range;
 
 use crate::clause::Clause;
 use crate::schema::{Relation, Schema};
-use crate::scope::{Context, Scope};
+use crate::scope::Scope;
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind};
-use keyword_suggestions::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 use matching::rank;
-use next::Next;
 use statement::Statement;
 
 /// One suggestion in the menu.
@@ -242,6 +247,44 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
         return completions;
     }
     complete_in(text, &lexed, cursor, schema, dialect)
+}
+
+/// What the menu at byte `cursor` of `text` is made of, in gather order,
+/// read without a schema: `columns`, `members(o)`, `expected(BY)`. For
+/// tests and probes, to tell a misread position from a misordered menu.
+/// Inside a string, where only a column's allowed values go, it's empty.
+#[doc(hidden)]
+pub fn wanted(text: &str, cursor: usize, dialect: Dialect) -> Vec<String> {
+    let cursor = text.floor_char_boundary(cursor);
+    let lexed = crate::tokenize(text, dialect);
+    if let Some(body) = routine::sql_body_around(text, &lexed, cursor) {
+        return wanted(&text[body.clone()], cursor - body.start, dialect);
+    }
+    if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {
+        return Vec::new();
+    }
+    let schema = Schema::default();
+    let wanted_in = |text: &str, lexed: &[Token]| {
+        let statement = Statement::around(text, lexed, cursor, dialect);
+        let extra = extra_relations(text, lexed, statement.range.start, dialect);
+        let scope = statement.analyze(cursor, dialect);
+        let completer = Completer::new(
+            &schema,
+            dialect,
+            &scope,
+            statement.tokens.all(),
+            &extra,
+            statement.trigger.clone(),
+        );
+        completer.wanted().iter().map(ToString::to_string).collect()
+    };
+    match open_quote_ends(text, &lexed, cursor) {
+        Some(name_end) => {
+            let closed = format!("{}\"{}", &text[..name_end], &text[name_end..]);
+            wanted_in(&closed, &crate::tokenize(&closed, dialect))
+        }
+        None => wanted_in(text, &lexed),
+    }
 }
 
 /// The token the cursor is in or right after, by its index. Tokens cover the
@@ -388,122 +431,14 @@ impl<'a> Completer<'a> {
     }
 }
 
-/// Choosing what to gather: each place in a statement, and what it offers.
+/// Gathering what the menu wants.
 impl Completer<'_> {
-    /// Everything that may go at the cursor, unranked. The grammar speaks
-    /// first; where it has no opinion, the scope's context decides.
+    /// Everything that may go at the cursor, unranked: what [`Completer::wanted`] asks for.
     fn candidates(&self) -> Vec<Suggestion> {
-        if self.naming_a_pragma() {
-            return self.literal_words(next::PRAGMAS);
-        }
-        // Inside a string or comment, or after `alias.`, the scope knows best.
-        if matches!(
-            self.scope.context,
-            Context::Nothing | Context::Member { .. }
-        ) {
-            return self.by_context();
-        }
-        let expected = next::expected(
-            self.tokens,
-            self.scope.place,
-            self.scope.prefix_start,
-            &self.scope.prefix,
-            self.dialect,
-        );
-        match expected {
-            Some(next) => self.by_grammar(next),
-            None => self.by_context(),
-        }
-    }
-
-    /// `PRAGMA schema.|`: a pragma's name, not one of the schema's tables.
-    fn naming_a_pragma(&self) -> bool {
-        self.tokens.is(0, "PRAGMA") && matches!(self.scope.context, Context::Member { .. })
-    }
-
-    /// What the grammar's expectation offers.
-    fn by_grammar(&self, next: Next) -> Vec<Suggestion> {
-        match next {
-            Next::Nothing => Vec::new(),
-            Next::Only(keywords) => self.expected_keywords(keywords),
-            Next::First(keywords) => [self.expected_keywords(keywords), self.by_context()].concat(),
-            Next::Also(keywords) => [self.by_context(), self.keywords(keywords)].concat(),
-            Next::Sources => self.source_names(),
-            Next::TargetColumns { listed } => self.target_columns(&listed),
-            Next::Types => self.types(),
-            Next::Windows => self.windows(),
-            Next::Literal(words) => self.literal_words(words),
-            Next::Tables { views, namespace } => self.tables_where(views, namespace.as_deref()),
-            Next::Views => self
-                .tables()
-                .into_iter()
-                .filter(|suggestion| suggestion.kind == SuggestionKind::View)
-                .collect(),
-            Next::Databases => self.databases(),
-            Next::Schemas => self.schemas(),
-            Next::ReferencedColumns => self.referenced_table_columns(),
-            Next::Expression => [
-                self.keywords(&["NULL", "TRUE", "FALSE", "CURRENT_TIMESTAMP", "CURRENT_DATE"]),
-                self.functions(),
-            ]
-            .concat(),
-            Next::Values => [
-                self.quoted_values(),
-                self.expected_keywords(&["DEFAULT", "NULL"]),
-                self.functions(),
-            ]
-            .concat(),
-        }
-    }
-
-    /// What the scope's context offers. Where an arm gathers several kinds,
-    /// it lists them in the order they lead when ranking leaves them tied.
-    fn by_context(&self) -> Vec<Suggestion> {
-        match &self.scope.context {
-            Context::Nothing => Vec::new(),
-            // A statement in a trigger's body: the changes a trigger can make, or its end.
-            Context::Statement if self.trigger.is_some() => self.keywords(&[
-                "END",
-                "INSERT INTO",
-                "UPDATE",
-                "DELETE FROM",
-                "SELECT",
-                "REPLACE INTO",
-            ]),
-            Context::Statement => self.keywords(self.statement_keywords()),
-            Context::Table => self.tables(),
-            // Retyping the table of a join that already has its alias or `ON`:
-            // just the table.
-            Context::JoinedTable
-                if self.join_already_written() || self.joins_without_condition() =>
-            {
-                self.tables_linked_first()
-            }
-            Context::JoinedTable => [self.join_clauses(), self.tables_linked_first()].concat(),
-            // Right after a table people often type an alias; offer the next
-            // clause only once two letters make the intent clear.
-            Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),
-            Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
-            Context::Keyword => Vec::new(),
-            Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
-            Context::SharedColumns => self.shared_columns(),
-            // A value the compared column allows, then its key's other end,
-            // then any column, an alias to qualify one, a function, a keyword.
-            Context::Column => {
-                let partners = self.key_partners();
-                let columns = self.columns_besides(&partners);
-                [
-                    self.quoted_values(),
-                    partners,
-                    columns,
-                    self.source_names(),
-                    self.functions_allowed_here(),
-                    self.keywords(STARTING_KEYWORDS),
-                ]
-                .concat()
-            }
-            Context::Member { qualifier } => self.members(qualifier),
-        }
+        self.wanted()
+            .iter()
+            .flat_map(|want| self.gather(want))
+            .collect()
     }
 }
 
