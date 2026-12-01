@@ -1,7 +1,19 @@
-//! Running SQL in the pane: the checks before it runs (staged edits,
-//! destructive SQL, a closed connection), connecting the session, and the
-//! updates that stream back until the run finishes and is recorded in the
-//! history.
+//! Running SQL in the pane. A request passes through these stages, in the
+//! order this file reads:
+//!
+//! 1. `request`: SQL that would destroy data is held (`Held::Unconfirmed`)
+//!    until the user confirms it. Asking again for the held SQL confirms it.
+//! 2. `start`: staged grid edits must be committed or discarded first, and a
+//!    closed connection that isn't opened unasked is held
+//!    (`Held::AwaitingConnection`) until the user says Connect.
+//! 3. `connect`, then `execute`: the request goes to the tab's session and
+//!    the run is `RunState::Running`.
+//! 4. `apply`: each update from the session streams into the grid.
+//! 5. `finish`: the run is `RunState::Finished`, and the user's own SQL goes
+//!    in the history.
+//!
+//! Beside the run, `first_value` asks the session one small question (a
+//! table's row count) that the next run cancels rather than wait behind.
 
 use std::time::Instant;
 
@@ -27,7 +39,7 @@ impl ResultsPane {
     pub fn request(&mut self, request: Request, cx: &mut Context<Self>) {
         match self.held.take() {
             Some(held) if held.sql() == request.sql => self.go_ahead(held, cx),
-            _ => self.confirm_then_start(request, cx),
+            _ => self.start_unless_destructive(request, cx),
         }
     }
 
@@ -56,7 +68,7 @@ impl ResultsPane {
     }
 
     /// Starts `request`, or holds it for confirmation if it would destroy data.
-    fn confirm_then_start(&mut self, request: Request, cx: &mut Context<Self>) {
+    fn start_unless_destructive(&mut self, request: Request, cx: &mut Context<Self>) {
         let dangers = self.dangers_in(&request, cx);
         if dangers.is_empty() {
             self.start(request, cx);
@@ -220,41 +232,6 @@ impl ResultsPane {
         cx.notify();
     }
 
-    /// Runs `sql` beside what the grid shows, and gives its first value as
-    /// text: a table's row count. It takes its turn on the pane's session,
-    /// and the next run cancels it rather than wait behind it. `None` when
-    /// there's no session to ask, or it failed or was cancelled.
-    pub fn first_value(&mut self, sql: String, cx: &mut Context<Self>) -> Task<Option<String>> {
-        let Some(session) = &mut self.session.handle else {
-            return Task::ready(None);
-        };
-        if let Some(earlier) = self.session.aside.take() {
-            session.cancel(earlier);
-        }
-        let execution = session.execute(sql, ASIDE_BYTE_CAP);
-        let id = execution.id;
-        self.session.aside = Some(id);
-        cx.spawn(async move |this, cx| {
-            let mut value = None;
-            let mut succeeded = false;
-            while let Ok(update) = execution.updates.recv_async().await {
-                match update {
-                    ExecutionUpdate::Event(ExecutionEvent::Rows(batch)) if value.is_none() => {
-                        value = Some(copy_text(batch.cell(0, 0)));
-                    }
-                    ExecutionUpdate::Finished(outcome) => succeeded = outcome.is_ok(),
-                    _ => {}
-                }
-            }
-            let _ = this.update(cx, |this, _| {
-                if this.session.aside == Some(id) {
-                    this.session.aside = None;
-                }
-            });
-            value.filter(|_| succeeded)
-        })
-    }
-
     /// Stops the run under way, if there is one.
     pub fn cancel(&self) {
         if let (RunState::Running(run), Some(session)) = (&self.run, &self.session.handle) {
@@ -357,6 +334,41 @@ impl ResultsPane {
         }
         let connection = self.connection.read(cx).saved().key();
         query_history::record(connection, recorded, cx);
+    }
+
+    /// Runs `sql` beside what the grid shows, and gives its first value as
+    /// text: a table's row count. It takes its turn on the pane's session,
+    /// and the next run cancels it rather than wait behind it. `None` when
+    /// there's no session to ask, or it failed or was cancelled.
+    pub fn first_value(&mut self, sql: String, cx: &mut Context<Self>) -> Task<Option<String>> {
+        let Some(session) = &mut self.session.handle else {
+            return Task::ready(None);
+        };
+        if let Some(earlier) = self.session.aside.take() {
+            session.cancel(earlier);
+        }
+        let execution = session.execute(sql, ASIDE_BYTE_CAP);
+        let id = execution.id;
+        self.session.aside = Some(id);
+        cx.spawn(async move |this, cx| {
+            let mut value = None;
+            let mut succeeded = false;
+            while let Ok(update) = execution.updates.recv_async().await {
+                match update {
+                    ExecutionUpdate::Event(ExecutionEvent::Rows(batch)) if value.is_none() => {
+                        value = Some(copy_text(batch.cell(0, 0)));
+                    }
+                    ExecutionUpdate::Finished(outcome) => succeeded = outcome.is_ok(),
+                    _ => {}
+                }
+            }
+            let _ = this.update(cx, |this, _| {
+                if this.session.aside == Some(id) {
+                    this.session.aside = None;
+                }
+            });
+            value.filter(|_| succeeded)
+        })
     }
 }
 
