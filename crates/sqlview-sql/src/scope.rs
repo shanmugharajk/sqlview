@@ -31,6 +31,8 @@
 //! - `sources`: only `paid p`. The cursor is in the outer query, which can't
 //!   see inside the CTE.
 //! - `cursor_group`: the whole statement.
+//! - `place`: the select list (`Clause::Select`, opened by the second
+//!   `SELECT`), in a statement whose verb is that `SELECT`.
 //! - `context`: `Member { qualifier: "p" }`, with an empty `prefix` that
 //!   starts at the cursor.
 //! - `selected` and `output_names`: nothing yet, since `p.` names no column.
@@ -1185,6 +1187,7 @@ mod tests {
         assert_eq!(groups, [&paid.body, &statement]);
         assert_eq!(names(&scope), ["paid p"]);
         assert_eq!(scope.cursor_group, statement);
+        assert_eq!(scope.place.clause(), Some(Clause::Select));
         assert_eq!(
             scope.context,
             Context::Member {
