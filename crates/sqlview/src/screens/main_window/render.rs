@@ -42,7 +42,17 @@ impl MainWindow {
                 strip.border_b_1().border_color(theme.border)
             })
             .window_control_area(WindowControlArea::Drag)
-            .children(tabs)
+            // More tabs than fit scroll sideways; + stays in reach beside them.
+            .child(
+                div()
+                    .id("tabs")
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
             .when(has_connections, |strip| {
                 strip.child(
                     Button::new("new-tab")
@@ -122,7 +132,7 @@ impl MainWindow {
             .id(("tab", index))
             .group("tab")
             .h(px(28.))
-            .min_w(px(0.))
+            .flex_none()
             .max_w(px(220.))
             .flex()
             .items_center()
