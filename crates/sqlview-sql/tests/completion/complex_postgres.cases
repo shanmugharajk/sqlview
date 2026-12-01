@@ -772,3 +772,18 @@ first: total
 # A condition inside a comment isn't written yet.
 SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id -- o.id = l.order_id\nJOIN sales.order_lines l ON |
 first: l.order_id = o.id
+
+== Which clause the cursor is in
+# A row of values comes next, not a name.
+SELECT * FROM (VALUES |(1, 'a')) AS v (num, letter)
+none
+# The next window is being named; its name takes its definition.
+SELECT sum(total) OVER w FROM sales.orders WINDOW w AS (PARTITION BY customer_id), |
+none
+SELECT sum(total) OVER w FROM sales.orders WINDOW w AS (PARTITION BY customer_id), w2 |
+exactly: AS
+# A MERGE's WHEN condition is a condition on rows, not a join's: any expression can go there.
+MERGE INTO sales.orders o USING customers c ON o.customer_id = c.id WHEN MATCHED AND |
+first: o.id
+has: o
+has: coalesce()

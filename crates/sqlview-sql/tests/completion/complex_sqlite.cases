@@ -214,3 +214,15 @@ not: DISTINCT
 SELECT `Tit| FROM Album
 first: Title
 not: DISTINCT
+
+== Which clause the cursor is in
+# After a row of values, another row or the next clause: never a table.
+INSERT INTO Play (ListenerId, TrackId, Device) VALUES (1, 2, 'web'), |
+none
+# A conflict clause doesn't hide the table: SET follows it.
+UPDATE OR IGNORE Track |
+exactly: SET
+# A trigger's WHEN is a condition on its rows.
+CREATE TRIGGER trg_price AFTER UPDATE ON Track FOR EACH ROW WHEN |
+has: NEW
+has: OLD
