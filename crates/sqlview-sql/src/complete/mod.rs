@@ -8,11 +8,49 @@
 //!
 //! # How a keystroke flows
 //!
-//! [`complete`] finds the statement around the cursor and its scope, builds a
-//! `Completer` for it, asks it for its `candidates`, and orders those best
-//! first. `candidates` asks the grammar (`next/`) which words
-//! can come next; where the grammar has no opinion, `by_context` asks the
-//! scope what kind of thing goes here (a table, a column, …) and gathers it.
+//! Take `SELECT * FROM sales.orders o JOIN |`. Each step names the function
+//! to open.
+//!
+//! 1. [`complete`] handles the places that aren't plain SQL first: inside a
+//!    string (`values::inside_string`), inside a function's SQL body
+//!    (`routine::sql_body_around`, which completes the body as a script of
+//!    its own), inside a comment, and a quoted name not yet closed.
+//! 2. `complete_in` finds the statement around the cursor
+//!    (`Statement::around`, which also steps into a trigger's body) and its
+//!    scope (`Statement::analyze`, see [`crate::scope`]): here the source
+//!    `sales.orders o` and the context `JoinedTable`.
+//! 3. `Completer::new` reads what the whole menu depends on once: the clause
+//!    the cursor is in (`next::clause`), the column a value is compared with
+//!    (`values::compared_column`), and the subqueries, CTEs and views seen
+//!    as tables (`derived_relations`).
+//! 4. `Completer::candidates` gathers: the grammar (`next::expected`) says
+//!    which words may come next; where it has no opinion, as after `JOIN`,
+//!    `by_context` maps the scope's context to generators, here
+//!    `join_clauses` and `tables_linked_first`.
+//! 5. `matching::rank` drops what doesn't match the word typed and orders
+//!    the rest, asking `Completer::preferences` what the context prefers.
+//!
+//! # Gathering, reading, ordering
+//!
+//! `Completer` is one type whose methods do one of three things:
+//!
+//! - *gather* suggestions: `tables`, `columns`, `members`, `join_clauses`,
+//!   `quoted_values`, `functions`, `keywords`, … each returning a list;
+//! - *read what's written*: `qualifier_token`, `compared_with_member`,
+//!   `enclosing_function`, `joined_sources`, `target_source`, and in
+//!   `sources.rs` what a name in `FROM` stands for;
+//! - *decide order*: the `*_first` and `order_*` functions reorder one
+//!   generator's list; `preferences.rs` and `matching.rs` order the whole
+//!   menu. `matching.rs` explains how these layers combine.
+//!
+//! # Changing a ranking rule
+//!
+//! Find the rule from a corpus case that shows it (`tests/completion/`),
+//! run the case you have in mind through the probe (`tests/corpus.rs` says
+//! how), change the rule, and run the corpus: the pass count must not drop.
+//! A rule that is a judgement call gets a line in
+//! `docs/discussions/completion-rulings.md`, and its comment says why in
+//! the terms of the person typing.
 //!
 //! # Positions
 //!
@@ -26,7 +64,7 @@
 //!
 //! # Where things live
 //!
-//! `Completer` is one type, with its methods grouped by what they suggest:
+//! `Completer`'s methods live with what they suggest:
 //!
 //! - `statement.rs`: the statement around the cursor, lexed on its own.
 //! - `next/`: the grammar: which keywords can come next (`mod.rs` for
@@ -130,7 +168,7 @@ impl Suggestion {
 }
 
 /// What a suggestion is. Declared in menu order: among equally good
-/// matches, an earlier kind comes first ([`matching::rank`]).
+/// matches, an earlier kind comes first (`matching::rank`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SuggestionKind {
     /// One of the values a column allows (an enum's, or a `CHECK`'s): only
@@ -307,9 +345,10 @@ struct Completer<'a> {
     statement: &'a str,
     /// The statement's meaningful tokens.
     tokens: Tokens<'a>,
-    /// The clause the word being typed is in.
+    /// The clause the word being typed is in, which decides how columns rank.
     clause: Clause,
-    /// The column the word being typed is compared with, if any.
+    /// The column the word being typed is compared with or assigned to, if
+    /// any: `status` in `WHERE o.status = |` and in `SET status = |`.
     compared: Option<values::ColumnRef>,
     /// The subqueries, CTEs and views in `FROM`, seen as tables: their
     /// columns, and the foreign keys those columns carry from the tables
