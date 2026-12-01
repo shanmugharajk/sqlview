@@ -310,26 +310,25 @@ pub fn complete(text: &str, cursor: usize, known: &Knowledge, dialect: Dialect) 
 }
 
 /// What the menu at byte `cursor` of `text` is made of, in gather order,
-/// read without a schema: `columns`, `members(o)`, `expected(BY)`. For
-/// tests and probes, to tell a misread position from a misordered menu.
-/// Inside a string, where only a column's allowed values go, it's empty.
+/// before any ranking: `columns`, `members(o)`, `expected(BY)`. For tests
+/// and probes, to tell a misread position from a misordered menu. Inside a
+/// string, where only a column's allowed values go, it's empty.
 #[doc(hidden)]
-pub fn wanted(text: &str, cursor: usize, dialect: Dialect) -> Vec<String> {
+pub fn wanted(text: &str, cursor: usize, known: &Knowledge, dialect: Dialect) -> Vec<String> {
     let cursor = text.floor_char_boundary(cursor);
     let lexed = crate::tokenize(text, dialect);
     if let Some(body) = routine::sql_body_around(text, &lexed, cursor) {
-        return wanted(&text[body.clone()], cursor - body.start, dialect);
+        return wanted(&text[body.clone()], cursor - body.start, known, dialect);
     }
     if crate::quoting::inside_text_or_comment(text, &lexed, cursor) {
         return Vec::new();
     }
-    let known = Knowledge::default();
     let wanted_in = |text: &str, lexed: &[Token]| {
         let statement = Statement::around(text, lexed, cursor, dialect);
         let extra = extra_relations(text, lexed, statement.range.start, dialect);
         let scope = statement.analyze(cursor, dialect);
         let completer = Completer::new(
-            &known,
+            known,
             dialect,
             &scope,
             statement.tokens.all(),

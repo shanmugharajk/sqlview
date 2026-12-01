@@ -70,7 +70,7 @@ The grammar speaks first. Where it has no opinion, the context decides.
 
 `Want` in `complete/wanted.rs` lists every kind, each with a line saying what it is.
 
-A chosen suggestion replaces the word being typed, except after a select list's `*`, where it replaces the star and its qualifier. `Completer::replaced` decides which, reading the same `star_at_cursor` that `wanted` does. `*` doesn't open the menu: it's there only when asked for (Control-Space, or Edit › Show Suggestions), so typing `SELECT *` and Return never writes a column list.
+A chosen suggestion replaces the word being typed, except after a select list's `*` with columns to write, where it replaces the star and its qualifier. `Completer::replaced` decides which, reading the same `star_at_cursor` that `wanted` does; with nothing to write (no `FROM` yet, or a table whose columns aren't known) it says there's no star, and the cursor is like any other there. `*` doesn't open the menu: it's there only when asked for (Control-Space, or Edit › Show Suggestions), so typing `SELECT *` and Return never writes a column list.
 
 ## How the menu is ordered
 

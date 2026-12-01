@@ -43,6 +43,10 @@ SELECT count(*| FROM sales.orders
 not: id, customer_id, status, total
 SELECT * |FROM sales.orders
 wants: expected(FROM | AS)
-# Nothing to expand yet: no menu, rather than a guess.
+# Nothing to write out: the menu any other cursor there has.
 SELECT *|
-none
+wants: expected(FROM | AS)
+first: FROM
+SELECT *| FROM nowhere
+wants: expected(FROM | AS)
+not: id, customer_id, status, total

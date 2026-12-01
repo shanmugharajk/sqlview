@@ -336,6 +336,16 @@ fn a_star_is_replaced_with_its_qualifier() {
 }
 
 #[test]
+fn a_star_with_nothing_to_write_is_left_alone() {
+    for text in ["SELECT *", "SELECT * FROM nowhere"] {
+        let star_end = "SELECT *".len();
+        let completions = complete(text, star_end, &shop().into(), Dialect::Postgres);
+
+        assert_eq!(completions.replace, star_end..star_end, "{text}");
+    }
+}
+
+#[test]
 fn a_built_in_function_shows_its_arguments_and_one_without_is_written_whole() {
     let sql = "SELECT |";
     let cursor = sql.find('|').expect("a | marks the cursor");

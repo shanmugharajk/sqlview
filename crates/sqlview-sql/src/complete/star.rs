@@ -20,9 +20,18 @@ pub(super) struct Star {
 }
 
 impl<'a> Completer<'a> {
+    /// The select list's `*` the cursor is right after, when it stands for
+    /// columns that can be written out. What's wanted and what's replaced
+    /// both ask this: with nothing to write, the cursor is any other.
+    pub(super) fn star_at_cursor(&self) -> Option<Star> {
+        let star = self.star_before_cursor()?;
+        let written = self.star_written(star.qualifier.as_deref());
+        (!written.is_empty()).then_some(star)
+    }
+
     /// The select list's `*` the cursor is right after, if it is: `SELECT *|`,
     /// `SELECT o.*|`, `RETURNING *|`; not the `*` of `a *|` or `count(*|`.
-    pub(super) fn star_at_cursor(&self) -> Option<Star> {
+    fn star_before_cursor(&self) -> Option<Star> {
         let place = self.scope.place;
         let in_a_select_list = place.is(Clause::Select) || place.is(Clause::Returning);
         if !in_a_select_list || !self.scope.prefix.is_empty() {
@@ -54,11 +63,29 @@ impl<'a> Completer<'a> {
         })
     }
 
-    /// The columns `*` stands for, written out: those of the source named
-    /// `qualifier`, qualified; or else those of every table of the cursor's
-    /// own query, qualified when there's more than one. Nothing when any of
-    /// them has columns that can't be known.
+    /// The columns `*` stands for, written out in its place, as one suggestion.
     pub(super) fn star_columns(&self, qualifier: Option<&str>) -> Vec<Suggestion> {
+        let written = self.star_written(qualifier);
+        if written.is_empty() {
+            return Vec::new();
+        }
+
+        let list = written.join(", ");
+        vec![Suggestion {
+            label: list.clone(),
+            insert: list,
+            kind: SuggestionKind::Column,
+            detail: format!("{} columns", written.len()),
+            names: Names::Nothing,
+            score: Score::default(),
+        }]
+    }
+
+    /// The columns `*` stands for, as written: those of the source named
+    /// `qualifier`, qualified; or else those of every table of the cursor's
+    /// own query, qualified when there's more than one. Nothing when there's
+    /// no table yet, or one has columns that can't be known.
+    fn star_written(&self, qualifier: Option<&str>) -> Vec<String> {
         let sources = match qualifier {
             Some(qualifier) => self.sources_named(qualifier),
             None => self.own_sources(),
@@ -80,19 +107,7 @@ impl<'a> Completer<'a> {
                 });
             }
         }
-        if written.is_empty() {
-            return Vec::new();
-        }
-
-        let list = written.join(", ");
-        vec![Suggestion {
-            label: list.clone(),
-            insert: list,
-            kind: SuggestionKind::Column,
-            detail: format!("{} columns", written.len()),
-            names: Names::Nothing,
-            score: Score::default(),
-        }]
+        written
     }
 
     /// The tables of the cursor's own query, not of one around it.

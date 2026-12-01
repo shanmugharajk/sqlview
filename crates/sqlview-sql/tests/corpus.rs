@@ -25,8 +25,8 @@
 //! - `not: X`     X is not offered
 //! - `exactly: A, B, C`  the whole menu, in order
 //! - `none`       no menu at all
-//! - `wants: A, B` what the menu is made of, in gather order, read without
-//!   the schema or the ranking: `columns`, `members(o)`, `expected(BY)`,
+//! - `wants: A, B` what the menu is made of, in gather order, read before
+//!   any ranking: `columns`, `members(o)`, `expected(BY)`,
 //!   `nothing`. A case failing its `wants:` misread the position; one
 //!   passing it but failing the rest misordered or misfilled the menu.
 //! - `gap: why`   a known gap: reported, but doesn't fail the run
@@ -470,7 +470,11 @@ impl Case {
     fn wanted(&self, corpus: &Corpus) -> String {
         let cursor = self.sql.find('|').expect("checked when parsing");
         let text = self.sql.replacen('|', "", 1);
-        let wanted = wanted(&text, cursor, corpus.dialect);
+        let known = Knowledge {
+            schema: corpus.schema.clone(),
+            usage: Arc::default(),
+        };
+        let wanted = wanted(&text, cursor, &known, corpus.dialect);
         if wanted.is_empty() {
             "nothing".to_string()
         } else {
