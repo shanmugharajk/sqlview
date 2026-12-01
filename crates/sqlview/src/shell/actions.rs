@@ -93,6 +93,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-y", ShowHistory, Some("QueryTab")),
         // The editor has no key of its own for asking for suggestions.
         KeyBinding::new("ctrl-space", ShowCompletions, Some("QueryTab > Input")),
+        // Control-Space switches input source for some: Option-Escape asks too.
+        KeyBinding::new("alt-escape", ShowCompletions, Some("QueryTab > Input")),
         KeyBinding::new("cmd-c", CopySelection, Some("ResultsPane > DataTable")),
         KeyBinding::new("space", ShowRow, Some("ResultsPane > DataTable")),
         // In a table's grid, ⌘S commits its edits (in the editor it saves the file).
