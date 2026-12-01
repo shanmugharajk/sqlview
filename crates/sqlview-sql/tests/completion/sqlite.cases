@@ -23,12 +23,15 @@ view main.TrackDetail: TrackId integer, Title text, AlbumTitle text, ArtistName 
 
 == SQLite statement starts
 rep|
+wants: statements
 first: replace into
 REPLACE INTO |
+wants: tables
 has: Track
 has: Listener
 # Ruling (ranking review): a generated integer key goes last in an INSERT column list.
 REPLACE INTO Track (|
+wants: target_columns
 first: AlbumId
 has: TrackId
 PRA|
@@ -38,8 +41,10 @@ first: VACUUM
 ATT|
 first: ATTACH
 ATTACH DATABASE 'old.db' |
+wants: expected(AS)
 first: AS
 DETACH DATABASE |
+wants: databases
 exactly: archive
 # main can't be detached.
 DETACH |
@@ -48,16 +53,20 @@ not: main
 not: Track
 # SQLite has EXPLAIN QUERY PLAN, not EXPLAIN ANALYZE.
 EXPLAIN |
+wants: expected(QUERY PLAN | SELECT | INSERT | UPDATE | DELETE | WITH)
 has: QUERY PLAN
 has: SELECT
 not: ANALYZE
 EXPLAIN QUERY |
+wants: expected(PLAN)
 first: PLAN
 EXPLAIN QUERY PLAN |
+wants: expected(SELECT | INSERT | UPDATE | DELETE | WITH)
 first: SELECT
 explain query plan sel|
 first: select
 BEGIN |
+wants: expected(DEFERRED | IMMEDIATE | EXCLUSIVE | TRANSACTION)
 has: IMMEDIATE
 has: EXCLUSIVE
 has: DEFERRED

@@ -22,6 +22,7 @@ first: select
 SELECT 1;\n|
 first: SELECT
 WITH x AS (SELECT 1) |
+wants: values, partners, columns, aliases, functions, expression_starts
 has: SELECT
 
 == Tables after FROM, JOIN, UPDATE, INTO
@@ -32,6 +33,7 @@ has: sales
 SELECT * FROM cus|
 first: customers
 SELECT * FROM sales.|
+wants: members(sales)
 exactly: orders, order_lines, refunds
 SELECT * FROM sales.ord|
 first: orders
@@ -50,12 +52,14 @@ first: big
 TABLE |
 has: customers
 CREATE INDEX ON |
+wants: tables_only
 has: customers
 TRUNCATE |
 has: customers
 
 == Join clauses from foreign keys
 SELECT * FROM sales.orders o JOIN |
+wants: join_clauses, linked_tables
 first: customers c ON c.id = o.customer_id
 SELECT * FROM customers c JOIN |
 first: sales.orders o ON o.customer_id = c.id
@@ -81,18 +85,21 @@ has: sales.order_lines ol ON ol.order_id = o.id
 
 == Join conditions after ON
 SELECT * FROM sales.orders o JOIN customers c ON |
+wants: join_conditions, columns
 first: c.id = o.customer_id
 SELECT * FROM customers c JOIN sales.orders o ON | JOIN sales.order_lines l ON l.order_id = o.id
 first: o.customer_id = c.id
 SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id AND |
 not: c.id = o.customer_id
 SELECT * FROM sales.orders o JOIN customers c USING (|
+wants: shared_columns
 exactly: id, created_at
 SELECT * FROM sales.orders o JOIN customers c USING (id, |
 has: created_at
 
 == Columns after a qualifier
 SELECT o.| FROM sales.orders o
+wants: members(o)
 exactly: id, customer_id, status, total, created_at
 SELECT o.cu| FROM sales.orders o
 first: customer_id

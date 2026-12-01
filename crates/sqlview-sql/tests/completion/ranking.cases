@@ -236,6 +236,7 @@ SELECT * FROM issues i JOIN users u ON i.assignee_id = |
 first: u.id
 # The keys that point at users come before the other columns of issues.
 SELECT * FROM issues i JOIN users u ON u.id = i.|
+wants: members(i)
 top: reporter_id
 top: assignee_id
 SELECT * FROM issues i JOIN milestones m ON m.id = i.|
@@ -399,6 +400,7 @@ first: now()
 SELECT * FROM issues WHERE created_at >= now() - int|
 first: interval
 UPDATE issues SET updated_at = |
+wants: expected(DEFAULT), values, partners, columns, aliases, functions, expression_starts
 top: now()
 UPDATE issues SET closed_at = n|
 first: now()
@@ -470,6 +472,7 @@ first: role
 SELECT * FROM issues WHERE status = 'open' AND nu|
 first: number
 SELECT * FROM issues WHERE closed_at IS N|
+wants: expected(NULL | NOT NULL | TRUE | FALSE | DISTINCT FROM | NOT DISTINCT FROM)
 first: NULL
 top: NOT NULL
 not: number
@@ -502,9 +505,11 @@ SELECT * FROM issues i WHERE i.status = 'open' G|
 first: GROUP BY
 # FROM is far likelier than FILTER.
 SELECT count(*) F|
+wants: expected(FROM | AS | OVER | FILTER | WITHIN GROUP)
 first: FROM
 # After a sort key, a direction; due_date is not a candidate.
 SELECT * FROM issues ORDER BY created_at D|
+wants: expected(ASC | DESC | NULLS FIRST | NULLS LAST | COLLATE | LIMIT | OFFSET)
 first: DESC
 # Only a function matches: a table can't stand in a select list.
 SELECT iss| FROM projects p
@@ -532,6 +537,7 @@ first: stale
 
 == Allowed values: the right column's, best match first
 SELECT * FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.status = '|
+wants: nothing
 first: active
 not: open
 SELECT * FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.status = '|

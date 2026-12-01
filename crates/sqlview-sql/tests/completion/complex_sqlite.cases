@@ -11,18 +11,24 @@ table main.Order: OrderId integer pk, ListenerId integer -> main.Listener(Listen
 
 == CREATE TABLE
 CREATE TABLE kv (k text primary key, v text) |
+wants: expected(WITHOUT ROWID | STRICT)
 exactly: WITHOUT ROWID, STRICT
 CREATE TABLE kv (k text primary key, v text) WITHOUT |
+wants: expected(ROWID)
 exactly: ROWID
 CREATE TABLE kv (k text primary key, v text) STRICT, |
 first: WITHOUT ROWID
 CREATE TABLE kv (k |
+wants: types
 first: INTEGER
 CREATE TABLE kv (k text PRIMARY KEY |
+wants: expected(AUTOINCREMENT | ASC | DESC | NOT NULL)
 exactly: AUTOINCREMENT, ASC, DESC, NOT NULL
 CREATE TABLE kv (k integer PRIMARY KEY AUTOINCREMENT, v text DEFAULT cur|
+wants: keywords(NULL | TRUE | FALSE | CURRENT_TIMESTAMP | CURRENT_DATE), functions
 first: current_timestamp
 CREATE TABLE kv (k integer, a integer REFERENCES Album(|
+wants: referenced_columns
 exactly: AlbumId, Title, ArtistId, ReleaseDate, Format, Price
 CREATE TABLE kv (k integer, a integer REFERENCES Album |
 exactly: ON DELETE, ON UPDATE

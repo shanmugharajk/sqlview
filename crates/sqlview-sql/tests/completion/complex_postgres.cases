@@ -23,11 +23,14 @@ exactly: order_id, amount, id
 WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') UPDATE sales.refunds r SET |
 exactly: amount, id, order_id
 WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') UPDATE sales.refunds r SET amount = 1 |
+wants: expected(WHERE | FROM | RETURNING)
 exactly: WHERE, FROM, RETURNING
 # `USING` names a table in a DELETE behind a WITH too.
 WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') DELETE FROM sales.refunds r USING paid WHERE r.order_id = |
+wants: values, partners, columns, aliases, functions(no aggregates), expression_starts
 has: paid.id
 WITH paid AS (SELECT * FROM sales.orders WHERE status = 'paid') DELETE FROM sales.refunds r |
+wants: expected(WHERE | USING | RETURNING)
 exactly: WHERE, USING, RETURNING
 EXPLAIN (ANALYZE) WITH paid AS (SELECT id, total FROM sales.orders) SELECT | FROM paid
 first: id
@@ -60,6 +63,7 @@ has: amount
 not: status
 not: o
 INSERT INTO sales.refunds (order_id, amount) SELECT o.id, o.total FROM sales.orders o ON CONFLICT (id) DO UPDATE SET amount = refunds.|
+wants: members(refunds)
 exactly: id, order_id, amount
 
 == Statements separated by blank lines, without semicolons
@@ -70,6 +74,7 @@ has: email
 not: sku
 not: customers.id
 SELECT * FROM products p\n\nSELECT p.| FROM customers p
+wants: members(p)
 exactly: id, name, email, country, created_at
 SELECT * FROM customers c\n\nWITH x AS (SELECT 1 AS n) SELECT | FROM x
 first: n
@@ -89,6 +94,7 @@ not: sku
 WITH x AS (SELECT 1 AS n)\n\nSELECT | FROM x
 first: n
 WITH x AS (SELECT 1 AS n)\n\nUPDATE sales.orders SET total = x.| FROM x
+wants: members(x)
 exactly: n
 SELECT id FROM customers\n\nUNION ALL\n\nSELECT | FROM products
 has: sku
@@ -102,6 +108,7 @@ SELECT * FROM customers WHERE id IN (\n\nSELECT | FROM sales.orders\n\n)
 first: customer_id
 # A blank line inside one statement changes nothing.
 SELECT *\n\nFROM customers c\n\nWHERE c.|
+wants: members(c)
 exactly: id, name, email, country, created_at
 
 == Editing in the middle of a finished query
@@ -133,6 +140,7 @@ first: status
 == What can follow a finished predicate
 # `ESCAPE` belongs to a LIKE's pattern, nowhere else.
 SELECT * FROM sales.orders o WHERE o.status = 'paid' |
+wants: expected(AND | OR | GROUP BY | ORDER BY | LIMIT | UNION)
 exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
 SELECT * FROM sales.orders o WHERE o.status LIKE 'p%' |
 exactly: AND, OR, ESCAPE, GROUP BY, ORDER BY, LIMIT, UNION

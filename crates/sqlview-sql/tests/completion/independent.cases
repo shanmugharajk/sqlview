@@ -32,14 +32,17 @@ first: with
 (sel|
 first: select
 EXPLAIN |
+wants: expected(ANALYZE | VERBOSE | SELECT | INSERT | UPDATE | DELETE | WITH)
 has: SELECT
 has: ANALYZE
 EXPLAIN ANALYZE |
 first: SELECT
 SELECT 1 UNION |
+wants: expected(ALL | SELECT | DISTINCT)
 has: SELECT
 has: ALL
 SELECT id FROM tags UNION ALL |
+wants: expected(SELECT)
 first: SELECT
 BEGIN;\nUPDATE employees SET salary = 0;\n|
 has: COMMIT
@@ -49,18 +52,23 @@ has: TABLE
 has: INDEX
 has: VIEW
 DELETE |
+wants: expected(FROM)
 first: FROM
 INSERT |
+wants: expected(INTO)
 first: INTO
 UPDATE employees |
+wants: expected(SET)
 first: SET
 WITH a AS (|
+wants: expected(SELECT | INSERT INTO | UPDATE | DELETE FROM | VALUES | WITH)
 first: SELECT
 
 == Tables
 SELECT * FROM emp|
 first: employees
 SELECT * FROM billing.|
+wants: members(billing)
 exactly: clients, invoices, invoice_lines, payments, overdue_invoices
 SELECT * FROM bil|
 first: billing
