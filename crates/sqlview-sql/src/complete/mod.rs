@@ -182,13 +182,20 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
     complete_in(text, &lexed, cursor, schema, dialect)
 }
 
+/// The token the cursor is in or right after, by its index. Tokens cover the
+/// text end to end, so it's found by bisection, not by reading a long script.
+fn token_around(lexed: &[Token], cursor: usize) -> Option<usize> {
+    let index = lexed.partition_point(|token| token.range.end < cursor);
+    lexed
+        .get(index)
+        .is_some_and(|token| token.range.start < cursor)
+        .then_some(index)
+}
+
 /// Where a quoted name that the cursor is in, and that was never closed, ends.
 fn open_quote_ends(text: &str, lexed: &[Token], cursor: usize) -> Option<usize> {
-    let at = lexed.iter().position(|token| {
-        token.kind == TokenKind::QuotedIdentifier
-            && token.range.start < cursor
-            && cursor <= token.range.end
-    })?;
+    let at = token_around(lexed, cursor)
+        .filter(|&index| lexed[index].kind == TokenKind::QuotedIdentifier)?;
     let name_end = cursor
         + text[cursor..]
             .chars()
@@ -496,15 +503,19 @@ impl<'a> Completer<'a> {
             Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
             Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
             Context::SharedColumns => self.shared_columns(),
-            Context::Column => [
-                self.quoted_values(),
-                self.key_partners(),
-                self.columns(),
-                self.source_names(),
-                self.functions_allowed_here(),
-                self.keywords(STARTING_KEYWORDS),
-            ]
-            .concat(),
+            Context::Column => {
+                let partners = self.key_partners();
+                let columns = self.columns_besides(&partners);
+                [
+                    self.quoted_values(),
+                    partners,
+                    columns,
+                    self.source_names(),
+                    self.functions_allowed_here(),
+                    self.keywords(STARTING_KEYWORDS),
+                ]
+                .concat()
+            }
             Context::Member { qualifier } => self.members(qualifier),
         }
     }

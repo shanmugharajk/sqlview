@@ -13,9 +13,8 @@ const PROCEDURAL_STARTS: &[&str] = &["DECLARE", "BEGIN"];
 /// The body the cursor is in, when it's a function's dollar-quoted body
 /// written in SQL: the byte range between its `$$` tags.
 pub(super) fn sql_body_around(text: &str, lexed: &[Token], cursor: usize) -> Option<Range<usize>> {
-    let index = lexed.iter().position(|token| {
-        token.kind == TokenKind::String && token.range.start < cursor && cursor <= token.range.end
-    })?;
+    let index = super::token_around(lexed, cursor)
+        .filter(|&index| lexed[index].kind == TokenKind::String)?;
     let body = between_dollar_tags(text, &lexed[index].range)?;
     if cursor < body.start || body.end < cursor {
         return None;

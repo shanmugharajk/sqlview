@@ -57,6 +57,14 @@ impl<'a> Completer<'a> {
         self.order_for_clause(suggestions)
     }
 
+    /// Every visible column but those `offered` already: a key's partner
+    /// leads the menu and isn't listed again among the columns.
+    pub(super) fn columns_besides(&self, offered: &[Suggestion]) -> Vec<Suggestion> {
+        let mut columns = self.columns();
+        columns.retain(|column| !offered.iter().any(|other| other.insert == column.insert));
+        columns
+    }
+
     /// The visible sources of the cursor's own query (its `group`), and
     /// those of the queries around it.
     fn own_and_outer_sources(

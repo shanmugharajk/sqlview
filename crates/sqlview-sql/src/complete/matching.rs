@@ -16,8 +16,6 @@
 //!    in `ORDER BY` (`order_for_clause`), a table's columns in their
 //!    declared order, the join to the awaited alias first (`joins.rs`).
 
-use std::collections::HashSet;
-
 use super::{Suggestion, SuggestionKind};
 
 /// Orders suggestions best first, dropping those that don't match what's typed.
@@ -54,9 +52,7 @@ pub(super) fn rank(
         };
         (*score, !prefers(suggestion), suggestion.kind, shortness)
     });
-    // What inserts the same text is the same suggestion: the best one stays.
-    let mut inserts = HashSet::new();
-    scored.retain(|(_, suggestion)| inserts.insert(suggestion.insert.clone()));
+    scored.dedup_by(|(_, a), (_, b)| a.insert == b.insert);
     suggestions.extend(scored.into_iter().map(|(_, suggestion)| suggestion));
 }
 
