@@ -238,6 +238,34 @@ impl<'a> Completer<'a> {
         links
     }
 
+    /// Every foreign key between `first` and `second`, in either direction,
+    /// as column pairs (first's column, second's column).
+    pub(super) fn links_between(
+        &self,
+        first_namespace: &str,
+        first: &Relation,
+        second_namespace: &str,
+        second: &Relation,
+    ) -> Vec<Link> {
+        let mut links = Vec::new();
+        // `first` references `second`.
+        for key in self.keys_to(first, second_namespace, second) {
+            let targets = referenced_columns(&key.foreign, second);
+            let pairs = key.foreign.columns.iter().cloned().zip(targets).collect();
+            links.push(Link::along(&key, pairs));
+        }
+        // `second` references `first`.
+        for key in self.keys_to(second, first_namespace, first) {
+            let targets = referenced_columns(&key.foreign, first);
+            let pairs = targets
+                .into_iter()
+                .zip(key.foreign.columns.iter().cloned())
+                .collect();
+            links.push(Link::along(&key, pairs));
+        }
+        links
+    }
+
     /// After `ON`: the foreign-key conditions between the table just joined
     /// and each table before it, nearest first. For a table joined to itself,
     /// the new copy is the one referenced (`m.id = e.manager_id`). Keys the
@@ -650,36 +678,6 @@ impl Link {
             .map(|(left, right)| format!("{first}.{} = {second}.{}", quote(left), quote(right)))
             .collect::<Vec<_>>()
             .join(" AND ")
-    }
-}
-
-impl Completer<'_> {
-    /// Every foreign key between `first` and `second`, in either direction,
-    /// as column pairs (first's column, second's column).
-    pub(super) fn links_between(
-        &self,
-        first_namespace: &str,
-        first: &Relation,
-        second_namespace: &str,
-        second: &Relation,
-    ) -> Vec<Link> {
-        let mut links = Vec::new();
-        // `first` references `second`.
-        for key in self.keys_to(first, second_namespace, second) {
-            let targets = referenced_columns(&key.foreign, second);
-            let pairs = key.foreign.columns.iter().cloned().zip(targets).collect();
-            links.push(Link::along(&key, pairs));
-        }
-        // `second` references `first`.
-        for key in self.keys_to(second, first_namespace, first) {
-            let targets = referenced_columns(&key.foreign, first);
-            let pairs = targets
-                .into_iter()
-                .zip(key.foreign.columns.iter().cloned())
-                .collect();
-            links.push(Link::along(&key, pairs));
-        }
-        links
     }
 }
 
