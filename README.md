@@ -19,6 +19,8 @@ sqlview aims to be quick to open, light on memory, and still have the features y
 
 Built in Rust with [GPUI](https://www.gpui.rs). Early development.
 
+**[Using sqlview](docs/guide/using-sqlview.md)** walks through everything above, with every keyboard shortcut. The rest of the documentation, for people reading or changing the code, starts at [docs/](docs/README.md).
+
 ## How it was built
 
 sqlview was written by AI agents. What has been checked, and how, is listed in [How sqlview is verified](docs/design/verification.md): automated tests, offscreen runs of the real app, and an independent review of every milestone. Nobody has yet used it by hand end to end. **Anything beyond that list is use at your own risk**, so keep backups of databases you edit with it.

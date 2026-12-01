@@ -4,10 +4,11 @@ A native macOS client for SQLite and Postgres, written in Rust with GPUI and gpu
 
 ## Docs
 
-`docs/` has one level of category folders. Every file goes in exactly one, named after its topic (`row-editing.md`, no date prefix). Docs that record a point in time put `*Date: YYYY-MM-DD*` right under the title.
+`docs/` has one level of category folders, and `docs/README.md` maps them for a newcomer. Every file goes in exactly one, named after its topic (`row-editing.md`, no date prefix). Docs that record a point in time put `*Date: YYYY-MM-DD*` right under the title.
 
 | Folder | Holds |
 |---|---|
+| `docs/guide/` | How to use sqlview, for the people using it. Changes with every user-visible feature |
 | `docs/roadmap/` | Milestones and their status (`milestones.md`) |
 | `docs/design/` | How sqlview is built (`architecture.md`) and how it should look and behave |
 | `docs/discovery/` | Research into the platform and libraries we build on |
