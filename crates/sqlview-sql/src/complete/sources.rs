@@ -8,6 +8,7 @@
 
 use std::ops::Range;
 
+use super::keys::declared_keys;
 use super::{ColumnOf, Completer};
 use crate::schema::{ColumnInfo, ForeignKey, Relation, Schema};
 use crate::scope::{Cte, Source, SourceRelation};
@@ -215,7 +216,7 @@ impl<'a> Completer<'a> {
     /// through the tables its definition reads.
     pub(super) fn view_relation(&self, view: &Relation) -> Option<(String, Relation)> {
         let definition = view.definition.as_deref()?;
-        if view.kind == crate::schema::RelationKind::Table || !view.foreign_keys.is_empty() {
+        if view.kind == crate::schema::RelationKind::Table || !declared_keys(view).is_empty() {
             return None;
         }
         let scope = crate::scope::analyze(definition, definition.len(), self.dialect);
@@ -235,7 +236,7 @@ impl<'a> Completer<'a> {
             .map(|column| column.name.clone())
             .collect();
         let (namespace, relation) = self.lineage(&view.name, &columns, &[], readers);
-        let carries_keys = !relation.foreign_keys.is_empty() || !relation.primary_key.is_empty();
+        let carries_keys = !declared_keys(&relation).is_empty() || !relation.primary_key.is_empty();
         carries_keys.then_some((namespace, relation))
     }
 
@@ -383,8 +384,7 @@ impl Outputs<'_> {
 
     /// The foreign keys of `relation` the outputs carry whole, renamed to them.
     fn carried_foreign_keys(&self, relation: &Relation) -> Vec<ForeignKey> {
-        relation
-            .foreign_keys
+        declared_keys(relation)
             .iter()
             .filter_map(|key| {
                 Some(ForeignKey {

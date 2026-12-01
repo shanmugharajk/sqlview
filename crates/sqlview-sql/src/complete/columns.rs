@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use super::keys::Key;
 use super::preferences::Family;
 use super::sources::innermost_group;
 use super::tables::relation_kind;
@@ -171,17 +172,8 @@ impl<'a> Completer<'a> {
         inner
             .iter()
             .filter_map(|source| self.resolve_in_schema(source))
-            .flat_map(|(_, relation)| &relation.foreign_keys)
-            .filter(|foreign| {
-                foreign.columns.len() == 1
-                    && foreign
-                        .referenced_namespace
-                        .eq_ignore_ascii_case(outer_namespace)
-                    && foreign
-                        .referenced_relation
-                        .eq_ignore_ascii_case(&outer_relation.name)
-            })
-            .map(|foreign| foreign.columns[0].clone())
+            .flat_map(|(_, relation)| self.keys_to(relation, outer_namespace, outer_relation))
+            .filter_map(|key| key.single_column().map(str::to_string))
             .collect()
     }
 
@@ -200,23 +192,24 @@ impl<'a> Completer<'a> {
         let Some(previous) = self.previous_argument() else {
             return;
         };
-        let keys: Vec<&crate::schema::ForeignKey> = own
+        let keys: Vec<Key> = own
             .iter()
             .filter_map(|source| self.resolve_in_schema(source))
-            .flat_map(|(_, relation)| &relation.foreign_keys)
-            .filter(|key| key.columns.len() == 1)
+            .flat_map(|(_, relation)| self.keys_of(relation))
+            .filter(|key| key.single_column().is_some())
             .collect();
-        let Some(target) = keys
-            .iter()
-            .find(|key| key.columns[0].eq_ignore_ascii_case(&previous))
-        else {
+        let is_column = |key: &Key, name: &str| {
+            key.single_column()
+                .is_some_and(|column| column.eq_ignore_ascii_case(name))
+        };
+        let Some(target) = keys.iter().find(|key| is_column(key, &previous)) else {
             return;
         };
         for suggestion in suggestions {
             let name = suggestion.column().unwrap_or_default();
             let falls_back = keys.iter().any(|key| {
-                key.referenced_relation == target.referenced_relation
-                    && key.columns[0].eq_ignore_ascii_case(name)
+                key.shares_target(target)
+                    && is_column(key, name)
                     && !name.eq_ignore_ascii_case(&previous)
             });
             if falls_back {
@@ -382,7 +375,9 @@ impl<'a> Completer<'a> {
         }
         if self.tokens.statement_is_any(&["UPDATE"]) {
             return TargetOrder::Update {
-                keys: relation.map(key_columns).unwrap_or_default(),
+                keys: relation
+                    .map(|relation| self.key_columns(relation))
+                    .unwrap_or_default(),
             };
         }
         TargetOrder::AsDeclared
@@ -415,6 +410,21 @@ impl<'a> Completer<'a> {
             }
         }
         suggestions
+    }
+
+    /// The columns of a relation's keys, primary and foreign, in lowercase.
+    fn key_columns(&self, relation: &Relation) -> Vec<String> {
+        let foreign: Vec<String> = self
+            .keys_of(relation)
+            .into_iter()
+            .flat_map(|key| key.foreign.into_owned().columns)
+            .collect();
+        relation
+            .primary_key
+            .iter()
+            .chain(&foreign)
+            .map(|column| column.to_lowercase())
+            .collect()
     }
 
     /// The table the statement changes (`INSERT INTO t`, `UPDATE t`): the
@@ -491,7 +501,7 @@ impl<'a> Completer<'a> {
             .as_ref()
             .filter(|compared| compared.is_of(qualifier));
         if let (Some(compared), Some(relation)) = (same_row, relation) {
-            tag_sibling_keys(suggestions, relation, &compared.name);
+            tag_sibling_keys(suggestions, &self.keys_of(relation), &compared.name);
         }
     }
 
@@ -833,33 +843,18 @@ fn generated_key(relation: &Relation) -> Option<String> {
     (Family::of(&column.type_name) == Some(Family::Number)).then(|| key.to_lowercase())
 }
 
-/// The columns of a relation's keys, primary and foreign, in lowercase.
-fn key_columns(relation: &Relation) -> Vec<String> {
-    relation
-        .primary_key
+/// After `x.reporter_id = x.|`: the other single-column `keys` of the row
+/// to the same table (`assignee_id`), and the compared column itself.
+fn tag_sibling_keys(suggestions: &mut [Suggestion], keys: &[Key], compared: &str) {
+    let is_compared = |column: &str| column.eq_ignore_ascii_case(compared);
+    let target = keys
         .iter()
-        .chain(relation.foreign_keys.iter().flat_map(|key| &key.columns))
-        .map(|column| column.to_lowercase())
-        .collect()
-}
-
-/// After `x.reporter_id = x.|`: the other single-column keys to the same
-/// table (`assignee_id`), and the compared column itself.
-fn tag_sibling_keys(suggestions: &mut [Suggestion], relation: &Relation, compared: &str) {
-    let target = relation
-        .foreign_keys
+        .find(|key| key.single_column().is_some_and(is_compared));
+    let siblings: Vec<&str> = keys
         .iter()
-        .find(|key| key.columns.len() == 1 && key.columns[0].eq_ignore_ascii_case(compared));
-    let siblings: Vec<&str> = relation
-        .foreign_keys
-        .iter()
-        .filter(|key| {
-            key.columns.len() == 1
-                && target
-                    .is_some_and(|target| target.referenced_relation == key.referenced_relation)
-                && !key.columns[0].eq_ignore_ascii_case(compared)
-        })
-        .map(|key| key.columns[0].as_str())
+        .filter(|key| target.is_some_and(|target| key.shares_target(target)))
+        .filter_map(Key::single_column)
+        .filter(|column| !is_compared(column))
         .collect();
     for suggestion in suggestions {
         let name = suggestion.column().unwrap_or_default();

@@ -34,6 +34,23 @@ not: TrackDetail td2 ON td2.TrackId = td.TrackId
 SELECT * FROM Track t JOIN |
 not: TrackDetail td ON td.TrackId = t.TrackId
 
+== Through CTEs and subqueries
+# A CTE or subquery over keyless tables joins by the same guesses.
+WITH inv AS (SELECT InvoiceId, CustomerId, Total FROM Invoice) SELECT * FROM inv JOIN |
+first: Customer c ON c.CustomerId = inv.CustomerId
+has: InvoiceLine il ON il.InvoiceId = inv.InvoiceId
+SELECT * FROM (SELECT CustomerId, count(*) AS n FROM Invoice GROUP BY CustomerId) t JOIN |
+first: Customer c ON c.CustomerId = t.CustomerId
+WITH inv AS (SELECT InvoiceId, CustomerId FROM Invoice) SELECT * FROM inv i JOIN Customer c ON |
+first: c.CustomerId = i.CustomerId
+
+== Hints about key columns
+# A guessed key rarely changes, like a declared one: last in `SET`.
+UPDATE Invoice SET |
+first: Total
+SELECT * FROM Customer c WHERE c.CustomerId IN (SELECT | FROM Invoice)
+first: CustomerId
+
 == Conditions and partners
 SELECT * FROM Invoice i JOIN Customer c ON |
 first: c.CustomerId = i.CustomerId

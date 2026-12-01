@@ -1,5 +1,7 @@
 //! The foreign keys joins follow: those the schema declares, and those a
-//! column's name makes plain where none is declared.
+//! column's name makes plain where none is declared. Everything that reads
+//! a relation's keys reads them here: joins, and the hints that rank a key
+//! column (`UPDATE t SET |` puts keys last).
 //!
 //! Many databases, SQLite ones especially, declare no keys at all. There,
 //! `customer_id`, `customerId` and `CustomerId` name the table `customer`
@@ -45,6 +47,31 @@ impl<'k> Key<'k> {
             basis: Basis::DeclaredKey,
         }
     }
+
+    /// Its column, when it's made of one.
+    pub(super) fn single_column(&self) -> Option<&str> {
+        match self.foreign.columns.as_slice() {
+            [column] => Some(column),
+            _ => None,
+        }
+    }
+
+    /// Whether it points at the same table as `other`.
+    pub(super) fn shares_target(&self, other: &Key) -> bool {
+        let (mine, theirs) = (&self.foreign, &other.foreign);
+        mine.referenced_namespace
+            .eq_ignore_ascii_case(&theirs.referenced_namespace)
+            && mine
+                .referenced_relation
+                .eq_ignore_ascii_case(&theirs.referenced_relation)
+    }
+}
+
+/// The keys `relation` declares. A CTE, subquery or view carries these on
+/// from the tables it reads, renamed; guesses aren't carried, but made again
+/// from its own columns' names.
+pub(super) fn declared_keys(relation: &Relation) -> &[ForeignKey] {
+    &relation.foreign_keys
 }
 
 impl Completer<'_> {

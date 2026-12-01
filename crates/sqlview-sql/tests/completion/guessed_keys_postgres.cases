@@ -73,6 +73,13 @@ SELECT * FROM customers c JOIN audit_events a ON |
 not: a.tenant_id = c.tenant_id
 SELECT * FROM sales.orders o JOIN sales.shipments s ON |
 first: s.order_id = o.id
+# The key back to the outer table leads, named however it is.
+SELECT * FROM customers c WHERE c.id IN (SELECT | FROM sales.orders)
+first: customer_id
+# Guessed keys go last in `SET`; `user_id`, which names two tables, isn't one.
+UPDATE sales.orders SET |
+first: user_id
+top: status
 
 == Declared keys first
 # The refund's declared key leads; the guessed one follows.
