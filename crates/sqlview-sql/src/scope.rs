@@ -908,6 +908,12 @@ impl<'a> ScopeReader<'a> {
         if self.introduces_table(previous) || self.tokens.is(previous, "TABLE") {
             return Context::Table;
         }
+        // `FROM ONLY |`
+        let only_a_table =
+            self.tokens.is(previous, "ONLY") && previous > 0 && self.introduces_table(previous - 1);
+        if only_a_table {
+            return Context::Table;
+        }
         if self.tokens.is(previous, "ON")
             || (self.tokens.is(previous, "AND") && self.in_join_condition(previous))
         {

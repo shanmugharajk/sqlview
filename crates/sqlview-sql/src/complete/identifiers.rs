@@ -8,19 +8,22 @@ use crate::Dialect;
 impl Completer<'_> {
     /// `name` as it must be written: bare when SQL reads it back the same,
     /// quoted otherwise. Reserved words and spaces always need quotes;
-    /// capitals do in Postgres, which folds unquoted names to lowercase.
+    /// capitals do in Postgres, which folds unquoted ASCII letters to
+    /// lowercase. Letters beyond ASCII (`événements`) are read back as written.
     pub(super) fn identifier(&self, name: &str) -> String {
         let folds_case = self.dialect == Dialect::Postgres;
+        let beyond_ascii = |c: char| !c.is_ascii() && c.is_alphanumeric();
         let allowed = |c: char| {
             c == '_'
                 || c.is_ascii_digit()
                 || c.is_ascii_lowercase()
                 || (!folds_case && c.is_ascii_uppercase())
+                || beyond_ascii(c)
         };
         let plain = name
             .chars()
             .next()
-            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+            .is_some_and(|c| allowed(c) && !c.is_ascii_digit())
             && name.chars().all(allowed)
             && !RESERVED_WORDS
                 .iter()

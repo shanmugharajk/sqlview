@@ -11,6 +11,7 @@ table sales.refunds: id int pk, order_id int -> sales.orders(id), amount numeric
 table public.UserAccounts: userId int pk, displayName text
 table public.sessions: id int pk, userId int -> public.UserAccounts(userId), order int
 table public.events: id int pk, payload jsonb, tags text[], kind text
+table public.événements: id int pk, libellé text, client_id int -> public.customers(id)
 view public.recent_orders: id int, customer_id int, total numeric
 function sales.order_total(order_id bigint) -> numeric
 function public.slugify(text text) -> text
@@ -691,3 +692,30 @@ first: id
 SELECT id, name FROM customers UNION ALL SELECT | FROM products
 first: id
 gap: the first side's select list counts as already selected on every side; existing cases rely on it for a recursive CTE's second side
+
+== Names beyond ASCII
+SELECT * FROM év|
+first: événements
+SELECT * FROM événements é WHERE é.|
+exactly: id, libellé, client_id
+SELECT é.lib| FROM événements é
+exactly: libellé
+# The alias is written as the user wrote it: such letters need no quotes.
+SELECT * FROM événements é JOIN |
+first: customers c ON c.id = é.client_id
+SELECT * FROM customers c JOIN événements é ON |
+first: é.client_id = c.id
+
+== More Postgres words
+SELECT * FROM ONLY |
+has: customers
+has: orders
+SELECT NOW() AT |
+exactly: TIME ZONE
+SELECT c.created_at AT TIME ZONE | FROM customers c
+none
+SELECT * FROM customers c WHERE c.name SIMILAR |
+exactly: TO
+SELECT * FROM customers c WHERE c.name SIMILAR TO 'a' |
+first: AND
+not: IS NULL

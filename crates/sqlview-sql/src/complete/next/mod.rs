@@ -352,6 +352,10 @@ impl<'a> Before<'a> {
         let follows = |keyword| self.tokens.preceded_by(last, keyword);
         let next = match word {
             "WITHIN" => Next::Only(&["GROUP"]),
+            "SIMILAR" => Next::Only(&["TO"]),
+            "AT" => Next::Only(&["TIME ZONE"]),
+            // A zone's name follows, as a string.
+            "ZONE" if follows("TIME") => Next::Nothing,
             "FETCH" => Next::Only(&["FIRST", "NEXT"]),
             "DISTINCT" if follows("SELECT") => Next::Also(&["ON"]),
             "BY" if follows("GROUP") => Next::Also(&["GROUPING SETS", "ROLLUP", "CUBE"]),
@@ -846,7 +850,7 @@ impl<'a> Before<'a> {
         } else if comparison
             || self
                 .tokens
-                .is_any(before, &["IS", "GLOB", "REGEXP", "NOT", "ESCAPE"])
+                .is_any(before, &["IS", "GLOB", "REGEXP", "NOT", "ESCAPE", "TO"])
             || self.is_between_and(before)
         {
             Finishes::Predicate
