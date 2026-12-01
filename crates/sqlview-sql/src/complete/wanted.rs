@@ -65,8 +65,11 @@ pub(super) enum Want {
     /// Right after a select list's `*` (or `qualifier.*`): the columns it
     /// stands for, written out in its place.
     StarColumns(Option<String>),
-    /// The changed table's columns, but those `listed` already.
+    /// The changed table's columns, but those `listed` already, in a list
+    /// written in the table's order: `INSERT INTO t (|`.
     TargetColumns(Vec<String>),
+    /// The changed table's columns, but those `listed` already, to assign: `SET |`.
+    AssignedColumns(Vec<String>),
     /// The columns of the table a `REFERENCES` names.
     ReferencedColumns,
     Types,
@@ -78,8 +81,8 @@ pub(super) enum Want {
 
 impl Want {
     /// Whether the names it offers are ranked by how often they were used.
-    /// The changed table's columns aren't: `INSERT INTO t (|` lists them in
-    /// the table's own order, the order its values are written in.
+    /// A list written in the table's order keeps it: `INSERT INTO t (|`
+    /// lists the columns in the order its values are written in.
     pub(super) fn ranks_by_use(&self) -> bool {
         !matches!(self, Want::TargetColumns(_))
     }
@@ -125,6 +128,10 @@ impl fmt::Display for Want {
             Want::TargetColumns(listed) if listed.is_empty() => f.write_str("target_columns"),
             Want::TargetColumns(listed) => {
                 write!(f, "target_columns(besides {})", listed.join(" | "))
+            }
+            Want::AssignedColumns(listed) if listed.is_empty() => f.write_str("assigned_columns"),
+            Want::AssignedColumns(listed) => {
+                write!(f, "assigned_columns(besides {})", listed.join(" | "))
             }
             Want::ReferencedColumns => f.write_str("referenced_columns"),
             Want::Types => f.write_str("types"),
@@ -182,6 +189,7 @@ impl Completer<'_> {
             }
             Next::Sources => vec![Want::Aliases],
             Next::TargetColumns { listed } => vec![Want::TargetColumns(listed)],
+            Next::AssignedColumns { listed } => vec![Want::AssignedColumns(listed)],
             Next::Types => vec![Want::Types],
             Next::Windows => vec![Want::Windows],
             Next::Literal(words) => vec![Want::Literal(words)],
@@ -277,7 +285,9 @@ impl Completer<'_> {
             Want::Functions { aggregates: false } => self.functions_but_aggregates(),
             Want::Members(qualifier) => self.members(qualifier),
             Want::StarColumns(qualifier) => self.star_columns(qualifier.as_deref()),
-            Want::TargetColumns(listed) => self.target_columns(listed),
+            Want::TargetColumns(listed) | Want::AssignedColumns(listed) => {
+                self.target_columns(listed)
+            }
             Want::ReferencedColumns => self.referenced_table_columns(),
             Want::Types => self.types(),
             Want::Windows => self.windows(),

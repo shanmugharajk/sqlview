@@ -60,8 +60,11 @@ pub(super) enum Next {
     Also(&'static [&'static str]),
     /// A table of the query, by the name it goes by there: `FOR UPDATE OF |`.
     Sources,
-    /// Columns of the statement's target table not listed yet: `INSERT INTO t (|`, `SET |`.
+    /// Columns of the statement's target table not listed yet, in a list
+    /// written in the table's order: `INSERT INTO t (|`, `ON CONFLICT (|`.
     TargetColumns { listed: Vec<String> },
+    /// Columns of the statement's target table not assigned yet: `SET |`.
+    AssignedColumns { listed: Vec<String> },
     /// A type name: `CAST(x AS |`, `x::|`.
     Types,
     /// A window named in the statement's `WINDOW` clause: `OVER |`.
@@ -457,7 +460,7 @@ impl<'a> Before<'a> {
                 Next::Only(&["CONFLICT"])
             }
             "CONFLICT" => Next::Only(AFTER_CONFLICT),
-            "SET" if self.assigns_target_columns() => Next::TargetColumns { listed: Vec::new() },
+            "SET" if self.assigns_target_columns() => Next::AssignedColumns { listed: Vec::new() },
             "DEFAULT" if self.statement_is("INSERT") && !self.mentions("VALUES") => {
                 Next::Only(&["VALUES"])
             }
@@ -596,7 +599,7 @@ impl<'a> Before<'a> {
             && keyword == "SET"
             && (self.statement_is("UPDATE") || self.statement_is("MERGE"))
         {
-            return Some(Next::TargetColumns {
+            return Some(Next::AssignedColumns {
                 listed: self.assigned_columns(clause),
             });
         }

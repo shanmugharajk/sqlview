@@ -52,3 +52,34 @@ first: id
 INSERT INTO orders (|
 ran: SELECT note FROM orders
 first: customer_id
+
+== Assigned columns rank by use; ordered lists keep the table's order
+# Ruling: the columns `SET` assigns are picked one by one, so the used ones lead.
+UPDATE orders SET |
+ran: UPDATE orders SET note = 'x'
+wants: assigned_columns
+first: note
+# Behind their reasons: a key still goes last, however often it's set.
+UPDATE orders SET |
+ran: UPDATE orders SET customer_id = 1
+first: status
+UPDATE orders SET status = 'paid', |
+ran: UPDATE orders SET total = 1
+wants: assigned_columns(besides status)
+first: total
+# An upsert's inserted columns still lead; among them, the used one first.
+INSERT INTO orders (id, note) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET |
+ran: UPDATE orders SET total = 1
+first: note
+INSERT INTO orders (id, note, total) VALUES (1, 'a', 2) ON CONFLICT (id) DO UPDATE SET |
+ran: UPDATE orders SET total = 1
+first: total
+# A conflict target and an index list keep the table's order.
+INSERT INTO orders (id, note) VALUES (1, 'a') ON CONFLICT (|
+ran: SELECT note FROM orders
+wants: target_columns
+first: id
+CREATE INDEX ON orders (|
+ran: SELECT note FROM orders
+wants: target_columns
+first: id

@@ -52,7 +52,8 @@ Three blind reviewers wrote 884 completion cases ([how](../experiments/testing-c
 | Two columns matching equally with nothing to choose between them (`or` → `organization_id`, `order_index`) | Schema order. | No signal; guessing would be arbitrary. |
 | A view in the corpus | Given the definition a real database would have. | Joins through a view follow its definition; the corpus format needed a way to say it. |
 | Names you've run queries with | First among otherwise equal tables, views, columns and functions, behind everything the position says (an allowed value, a join from a key, a column already selected). Ahead of fewer words. | It's evidence about names in general, not about the cursor. Learned only from runs that succeeded: a failed one may misspell a name. Clearing the history forgets it. |
-| The changed table's column list (`INSERT INTO t (|`, `SET |`, `ON CONFLICT (|`) | The table's own order, whatever is used most. | An insert's values are written in that order; the list is one table's, already named. |
+| The changed table's column list written in its order (`INSERT INTO t (|`, `ON CONFLICT (|`, an index's columns) | The table's own order, whatever is used most. | An insert's values are written in that order; the list is one table's, already named. |
+| The columns `UPDATE t SET |` and `DO UPDATE SET |` assign | Ranked by use, behind their reasons (keys last, inserted columns first). (Was: the table's order.) | Assignments are picked one at a time, in no set order: the column you usually change is the likely one. |
 
 ## Open questions
 
