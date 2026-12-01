@@ -8,7 +8,7 @@ sqlview was written by AI agents. This page lists what has been checked, and how
 
 | Area | How it's checked |
 |---|---|
-| **Completion** | A corpus of 1,373 cases, much of it written blind (by agents that hadn't seen the code) and the rest from probing long, nested SQL, in `crates/sqlview-sql/tests/completion/`; 1,370 pass, and the three that don't are recorded as declined. A fuzz test types awkward text (multibyte characters, unclosed quotes and brackets) at every case's cursor and checks completion never crashes. |
+| **Completion** | A corpus of 1,439 cases, much of it written blind (by agents that hadn't seen the code) and the rest from probing long, nested SQL, in `crates/sqlview-sql/tests/completion/`; 1,437 pass, and the two that don't are recorded as declined. A fuzz test types awkward text (multibyte characters, unclosed quotes and brackets) at every case's cursor and checks completion never crashes. |
 | **SQLite and Postgres drivers** | Tests against real databases: types, cancelling, results cut off by size, transactions, a lost connection, the schema each one loads. The Postgres tests run against a local development server and are skipped without one. |
 | **Row editing** | The SQL a commit runs is tested statement by statement; the commit itself runs against real SQLite and Postgres databases, including a stale row (everything rolls back), a commit inside the user's own transaction, typed keys in untyped SQLite columns, JSON columns, and backslashes with `standard_conforming_strings` off. |
 | **Destructive-statement detection** | Tests of what counts as destroying data and what doesn't, including CTEs, `EXPLAIN ANALYZE`, quoted names and SQL that only looks dangerous. |
