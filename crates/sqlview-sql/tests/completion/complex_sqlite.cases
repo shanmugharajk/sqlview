@@ -1,0 +1,86 @@
+# Completion cases for SQLite on complex, real-world statements, run by tests/corpus.rs:
+# definitions, upserts, table-valued functions, triggers and half-written SQL.
+
+dialect sqlite
+table main.Artist: ArtistId integer pk, Name text, Country text, FormedYear integer
+table main.Album: AlbumId integer pk, Title text, ArtistId integer -> main.Artist(ArtistId), ReleaseDate text, Format text in(vinyl|cd|digital|cassette), Price real
+table main.Track: TrackId integer pk, AlbumId integer -> main.Album(AlbumId), Title text, Milliseconds integer, UnitPrice real, Meta text
+table main.Listener: ListenerId integer pk, Email text, DisplayName text, Plan text in(free|premium|family), JoinedAt text
+table main.Play: PlayId integer pk, ListenerId integer -> main.Listener(ListenerId), TrackId integer -> main.Track(TrackId), PlayedAt text, Device text in(phone|desktop|web|speaker), Seconds integer
+table main.Order: OrderId integer pk, ListenerId integer -> main.Listener(ListenerId), Total real, Status text in(open|paid|void), PlacedAt text
+
+== CREATE TABLE
+CREATE TABLE kv (k text primary key, v text) |
+exactly: WITHOUT ROWID, STRICT
+CREATE TABLE kv (k text primary key, v text) WITHOUT |
+exactly: ROWID
+CREATE TABLE kv (k text primary key, v text) STRICT, |
+first: WITHOUT ROWID
+CREATE TABLE kv (k |
+first: INTEGER
+CREATE TABLE kv (k text PRIMARY KEY |
+exactly: AUTOINCREMENT, ASC, DESC, NOT NULL
+CREATE TABLE kv (k integer PRIMARY KEY AUTOINCREMENT, v text DEFAULT cur|
+first: current_timestamp
+CREATE TABLE kv (k integer, a integer REFERENCES Album(|
+exactly: AlbumId, Title, ArtistId, ReleaseDate, Format, Price
+CREATE TABLE kv (k integer, a integer REFERENCES Album |
+exactly: ON DELETE, ON UPDATE
+# Table constraints name the columns the statement has defined so far.
+CREATE TABLE kv (k integer, a integer, FOREIGN KEY (|
+exactly: k, a
+CREATE TABLE kv (k integer, a integer, FOREIGN KEY (a) |
+exactly: REFERENCES
+CREATE TABLE kv (k integer, a integer, FOREIGN KEY (a) REFERENCES Album(|
+first: AlbumId
+not: k
+CREATE TABLE kv (k integer, a integer, PRIMARY KEY (k, |
+exactly: a
+CREATE TABLE kv (k integer, a integer, PRIMARY KEY (k, a) |
+none
+CREATE TABLE IF NOT EXISTS kv (k integer, a integer, UNIQUE (|
+exactly: k, a
+CREATE TEMP TABLE kv (k integer, a integer CHECK (a > |
+first: k
+has: a
+CREATE TABLE kv (k integer, a text GENERATED ALWAYS AS (|
+first: k
+CREATE TABLE kv (k integer, a text COLLATE |
+exactly: NOCASE, BINARY, RTRIM
+CREATE TABLE kv (k integer, a text ON |
+exactly: DELETE, UPDATE
+CREATE VIRTUAL TABLE ft |
+exactly: USING
+CREATE VIRTUAL TABLE ft USING fts5(|
+none
+
+== ALTER TABLE, CREATE INDEX and DROP
+ALTER |
+exactly: TABLE
+# SQLite's own actions only.
+ALTER TABLE Track |
+exactly: ADD COLUMN, RENAME TO, RENAME COLUMN, DROP COLUMN
+ALTER TABLE Track ADD COLUMN x |
+first: INTEGER
+ALTER TABLE Track ADD x |
+first: INTEGER
+ALTER TABLE Track ADD COLUMN x text |
+first: PRIMARY KEY
+has: DEFAULT
+ALTER TABLE Track ADD COLUMN x integer REFERENCES Album(|
+first: AlbumId
+not: TrackId
+ALTER TABLE Track RENAME COLUMN Title |
+exactly: TO
+ALTER TABLE Track RENAME Title |
+exactly: TO
+ALTER TABLE Track DROP COLUMN Title |
+none
+ALTER TABLE Track ALTER |
+none
+CREATE INDEX i ON Track |
+none
+CREATE INDEX i ON Track (Title) |
+exactly: WHERE
+DROP TABLE Track |
+none

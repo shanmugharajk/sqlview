@@ -286,3 +286,195 @@ SELECT v.| FROM (VALUES (1, 'a'), (2, 'b')) AS v(num, letter)
 exactly: num, letter
 SELECT x.| FROM (SELECT id, total FROM sales.orders) AS x(a, b)
 exactly: a, b
+
+== ALTER TABLE
+ALTER TABLE sales.orders |
+first: ADD COLUMN
+has: ALTER COLUMN
+has: ADD CONSTRAINT
+has: DROP CONSTRAINT
+has: OWNER TO
+has: SET SCHEMA
+has: ENABLE ROW LEVEL SECURITY
+ALTER TABLE IF EXISTS |
+has: customers
+has: orders
+not: recent_orders
+ALTER TABLE IF EXISTS sales.orders ALTER COLUMN |
+exactly: id, customer_id, status, total, created_at
+ALTER TABLE sales.orders ALTER COLUMN status |
+exactly: TYPE, SET DEFAULT, DROP DEFAULT, SET NOT NULL, DROP NOT NULL, SET DATA TYPE
+ALTER TABLE sales.orders ALTER status |
+first: TYPE
+ALTER TABLE sales.orders ALTER COLUMN status SET |
+exactly: DEFAULT, NOT NULL, DATA TYPE
+ALTER TABLE sales.orders ALTER COLUMN status DROP |
+exactly: DEFAULT, NOT NULL, IDENTITY
+ALTER TABLE sales.orders ALTER COLUMN status TYPE |
+first: integer
+has: text
+ALTER TABLE sales.orders ALTER COLUMN status TYPE text |
+exactly: USING, COLLATE
+ALTER TABLE sales.orders ALTER COLUMN status TYPE text USING |
+first: id
+has: status
+not: ALTER
+# A new column: its name is the user's, then a type, then constraints.
+ALTER TABLE sales.orders ADD COLUMN |
+none
+ALTER TABLE sales.orders ADD COLUMN note |
+first: integer
+has: text
+ALTER TABLE sales.orders ADD COLUMN IF NOT EXISTS note |
+first: integer
+ALTER TABLE sales.orders ADD COLUMN note text |
+exactly: PRIMARY KEY, NOT NULL, UNIQUE, DEFAULT, REFERENCES, CHECK, COLLATE, GENERATED ALWAYS AS
+ALTER TABLE sales.orders ADD COLUMN note text NOT |
+exactly: NULL
+ALTER TABLE sales.orders ADD COLUMN note text DEFAULT n|
+has: null
+has: now()
+not: not null
+ALTER TABLE sales.orders ADD COLUMN cust int REFERENCES customers (|
+exactly: id, name, email, country, created_at
+ALTER TABLE sales.orders ADD COLUMN cust int REFERENCES customers (id) |
+exactly: ON DELETE, ON UPDATE
+ALTER TABLE sales.orders ADD COLUMN cust int REFERENCES customers (id) ON DELETE |
+first: CASCADE
+# Another action after the comma.
+ALTER TABLE sales.orders ADD COLUMN note text NOT NULL DEFAULT '', |
+first: ADD COLUMN
+ALTER TABLE sales.orders ADD COLUMN note text NOT NULL DEFAULT '', ADD COLUMN x |
+first: integer
+ALTER TABLE sales.orders ADD CONSTRAINT |
+none
+ALTER TABLE sales.orders ADD CONSTRAINT fk |
+exactly: PRIMARY KEY, FOREIGN KEY, UNIQUE, CHECK
+ALTER TABLE sales.orders ADD CONSTRAINT fk FOREIGN KEY (|
+exactly: id, customer_id, status, total, created_at
+ALTER TABLE sales.orders ADD CONSTRAINT fk FOREIGN KEY (customer_id) |
+exactly: REFERENCES
+# The referenced table's columns, not the altered table's.
+ALTER TABLE sales.orders ADD CONSTRAINT fk FOREIGN KEY (customer_id) REFERENCES public.customers (|
+exactly: id, name, email, country, created_at
+ALTER TABLE sales.orders ADD CONSTRAINT ck CHECK (status = |
+top: pending
+ALTER TABLE sales.orders ADD CONSTRAINT uq UNIQUE (customer_id, |
+exactly: id, status, total, created_at
+ALTER TABLE sales.orders DROP |
+exactly: COLUMN, CONSTRAINT
+ALTER TABLE sales.orders DROP COLUMN IF EXISTS |
+first: id
+ALTER TABLE sales.orders DROP COLUMN status |
+exactly: CASCADE, RESTRICT
+ALTER TABLE sales.orders DROP CONSTRAINT |
+none
+ALTER TABLE sales.orders RENAME COLUMN status |
+exactly: TO
+ALTER TABLE sales.orders RENAME COLUMN status TO |
+none
+ALTER TABLE sales.orders OWNER |
+exactly: TO
+ALTER TABLE sales.orders SET SCHEMA |
+exactly: public, sales
+ALTER TABLE sales.orders ENABLE |
+first: ROW LEVEL SECURITY
+
+== CREATE TABLE
+CREATE TABLE archive (id int primary key, customer_id int REFERENCES customers(|
+exactly: id, name, email, country, created_at
+# Table constraints name the columns the statement has defined so far.
+CREATE TABLE archive (id int primary key, customer_id int, FOREIGN KEY (|
+exactly: id, customer_id
+CREATE TABLE archive (id int primary key, customer_id int, FOREIGN KEY (customer_id) |
+exactly: REFERENCES
+CREATE TABLE archive (id int, status text, PRIMARY KEY (|
+exactly: id, status
+CREATE TABLE archive (id int, status text, UNIQUE (id, |
+exactly: status
+CREATE TABLE archive (id int, status text, CHECK (|
+first: id
+has: status
+CREATE TABLE sales.archive (id int, status text CHECK (status IN ('a') AND |
+first: id
+# A new item is a column's name, or a constraint once typing shows it.
+CREATE TABLE archive (id int primary key, customer_id int, |
+none
+CREATE TABLE archive (id int primary key, customer_id int, fo|
+exactly: foreign key
+CREATE TABLE archive (id int primary key, customer_id int, CONSTRAINT |
+none
+CREATE TABLE archive (id int primary key, customer_id int, CONSTRAINT fk |
+exactly: PRIMARY KEY, FOREIGN KEY, UNIQUE, CHECK
+CREATE TABLE archive (id int, created timestamptz DEFAULT n|
+has: now()
+not: not null
+CREATE TABLE archive (id int NOT |
+exactly: NULL
+CREATE TABLE archive (id int GENERATED |
+first: ALWAYS AS IDENTITY
+CREATE TABLE archive (id int, name text COLLATE |
+exactly: C, POSIX
+# A type's size is a number: nothing to offer.
+CREATE TABLE archive (id numeric(|
+none
+CREATE TABLE archive (id int, total numeric(10, 2) |
+first: PRIMARY KEY
+CREATE TEMP TABLE x (id int) |
+none
+CREATE TABLE archive AS SELECT | FROM sales.orders
+first: id
+
+== CREATE INDEX, VIEW, FUNCTION and DROP
+CREATE OR REPLACE |
+exactly: VIEW, FUNCTION, PROCEDURE
+CREATE MATERIALIZED |
+exactly: VIEW
+CREATE MATERIALIZED VIEW mv AS SELECT * FROM sales.orders WHERE |
+first: id
+CREATE INDEX idx ON sales.orders |
+exactly: USING
+CREATE INDEX idx ON sales.orders USING |
+first: btree
+has: gin
+CREATE INDEX idx ON sales.orders USING btree (|
+exactly: id, customer_id, status, total, created_at
+CREATE INDEX idx ON sales.orders (customer_id) |
+exactly: WHERE, INCLUDE
+CREATE INDEX idx ON sales.orders (customer_id) INCLUDE (|
+exactly: id, customer_id, status, total, created_at
+CREATE INDEX idx ON sales.orders (customer_id) WHERE status = |
+top: pending
+CREATE FUNCTION f(a |
+first: integer
+CREATE FUNCTION f(a int, |
+none
+CREATE FUNCTION f(a int) |
+exactly: RETURNS
+CREATE FUNCTION f(a int) RETURNS |
+first: integer
+CREATE FUNCTION f(a int) RETURNS int |
+first: AS
+has: LANGUAGE
+CREATE FUNCTION f(a int) RETURNS int LANGUAGE |
+exactly: sql, plpgsql
+CREATE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ |
+first: LANGUAGE
+DROP |
+has: SCHEMA
+has: MATERIALIZED VIEW
+DROP TABLE sales.orders |
+exactly: CASCADE, RESTRICT
+DROP TABLE sales.orders, |
+has: customers
+DROP SCHEMA |
+exactly: public, sales
+DROP MATERIALIZED |
+exactly: VIEW
+DROP MATERIALIZED VIEW |
+exactly: recent_orders
+DROP FUNCTION |
+none
+ALTER |
+first: TABLE
+has: SEQUENCE

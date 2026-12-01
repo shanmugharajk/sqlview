@@ -32,6 +32,21 @@ impl Completer<'_> {
         }
     }
 
+    /// Every schema, for `SET SCHEMA |` and `DROP SCHEMA |`.
+    pub(super) fn schemas(&self) -> Vec<Suggestion> {
+        self.schema
+            .namespaces
+            .iter()
+            .map(|namespace| Suggestion {
+                label: namespace.name.clone(),
+                insert: self.identifier(&namespace.name),
+                kind: SuggestionKind::Schema,
+                detail: String::new(),
+                names: Names::Nothing,
+            })
+            .collect()
+    }
+
     /// The attached databases (SQLite) or schemas other than the default.
     pub(super) fn databases(&self) -> Vec<Suggestion> {
         let default = self.dialect.default_namespace();

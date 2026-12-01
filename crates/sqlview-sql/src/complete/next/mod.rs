@@ -7,10 +7,13 @@
 //! - the second word of a pair: `GROUP |` → `BY`, `LEFT |` → `JOIN`, `IS |` → `NULL`;
 //! - what follows a finished clause: `FROM employees e |` → `WHERE`, `JOIN`;
 //!   `ORDER BY due_on |` → `ASC`, `DESC`; `LIMIT 5 |` → `OFFSET`;
+//! - the statements that define things (`ddl.rs`) and the rest that aren't
+//!   queries (`other_statements.rs`);
 //! - the parts of `CASE`, window specs and `INSERT … ON CONFLICT`;
 //! - places where something new is being named (`WITH |`, `CREATE TABLE |`),
 //!   where the best menu is none at all.
 
+mod ddl;
 mod other_statements;
 
 pub(super) use other_statements::PRAGMAS;
@@ -40,6 +43,12 @@ pub(super) enum Next {
     Windows,
     /// A value in a `VALUES` row: `DEFAULT`, `NULL` or a function, not a column.
     Values,
+    /// An expression that can't read a column: a column's `DEFAULT`.
+    Expression,
+    /// Columns of the table a `REFERENCES table (|` names.
+    ReferencedColumns,
+    /// A schema.
+    Schemas,
     /// These words exactly as written (pragmas and their values: `journal_mode`, `WAL`).
     Literal(&'static [&'static str]),
     /// A table, in `namespace` when given; views too when `views`.
@@ -254,7 +263,7 @@ impl<'a> Before<'a> {
         let Some(last) = self.tokens.len().checked_sub(1) else {
             return None; // The statement's first word: the context offers statements.
         };
-        self.statement_words(last)
+        self.statement_words(last, typed)
             .or_else(|| self.after_word(last, typed))
             .or_else(|| self.after_count(last))
             .or_else(|| self.after_conflict_target(last))
@@ -442,9 +451,7 @@ impl<'a> Before<'a> {
             "SET" if self.statement_is("UPDATE") || self.mentions("CONFLICT") => {
                 Next::TargetColumns { listed: Vec::new() }
             }
-            "COLUMN" if self.statement_is("ALTER") && !self.tokens.preceded_by(last, "ADD") => {
-                Next::TargetColumns { listed: Vec::new() }
-            }
+
             "AS" if self.in_cast() => Next::Types,
             "AS" if self.statement_is("CREATE") => Next::Only(&["SELECT", "WITH", "VALUES"]),
             // Naming an alias.
@@ -465,13 +472,11 @@ impl<'a> Before<'a> {
             );
         let renaming = self.tokens.is(last, "TO") && self.mentions("RENAME");
         let naming_window = self.tokens.is(last, "WINDOW");
-        let adding_column = self.statement_is("ALTER") && self.tokens.is(last, "ADD");
         // `WITH a AS (…), |`: the next CTE's name.
         let next_cte = self.tokens.kind(last) == Some(TokenKind::Comma)
             && self.tokens.depth(last) == 0
             && self.in_with_clause();
-        (creating || renaming || adding_column || next_cte || naming_window)
-            .then_some(Next::Nothing)
+        (creating || renaming || next_cte || naming_window).then_some(Next::Nothing)
     }
 
     /// Right inside `(` or after a `,` in a list: what the parentheses hold.

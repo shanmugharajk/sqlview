@@ -322,6 +322,8 @@ const CLAUSE_KEYWORDS: &[&str] = &[
     "ADD",
     "RENAME",
     "DROP",
+    "ALTER",
+    "INCLUDE",
     "WHERE",
     "GROUP",
     "ORDER",
@@ -626,10 +628,39 @@ impl<'a> ScopeReader<'a> {
         is_plain_reference.then_some(name)
     }
 
+    /// The table a `CREATE TABLE name (…)` defines, with the columns written
+    /// so far: its constraints can name them.
+    fn created_table(&self) -> Option<Source> {
+        if !self.tokens.is(0, "CREATE") {
+            return None;
+        }
+        let table = (1..3).find(|&index| self.tokens.is(index, "TABLE"))?;
+        let mut name_at = table + 1;
+        if self.tokens.is(name_at, "IF") {
+            name_at += 3; // IF NOT EXISTS
+        }
+        let qualified = self.tokens.kind(name_at + 1) == Some(TokenKind::Dot);
+        let table_at = if qualified { name_at + 2 } else { name_at };
+        let open = table_at + 1;
+        if self.tokens.kind(open) != Some(TokenKind::OpenParen) {
+            return None;
+        }
+        Some(Source {
+            alias: None,
+            relation: SourceRelation::Renamed {
+                namespace: qualified.then(|| self.tokens.name(name_at)).flatten(),
+                name: self.tokens.name(table_at)?,
+                columns: defined_columns(self.tokens, open),
+            },
+            position: self.tokens.get(name_at)?.range.start,
+            group: 0..self.text.len(),
+        })
+    }
+
     /// Every table reference in the statement, with the parenthesis group it
     /// belongs to.
     fn sources(&self) -> Vec<Source> {
-        let mut sources = Vec::new();
+        let mut sources: Vec<Source> = self.created_table().into_iter().collect();
         // The group whose `FROM` list we're in, so commas there start a new table.
         let mut from_list_group: Option<Range<usize>> = None;
         for index in 0..self.tokens.len() {
@@ -790,6 +821,9 @@ impl<'a> ScopeReader<'a> {
             lateral |= self.tokens.is(index, "LATERAL");
             index += 1;
         }
+        if self.tokens.is(index, "IF") && self.tokens.is(index + 1, "EXISTS") {
+            index += 2;
+        }
         if self.tokens.is(index, "OR")
             && self.tokens.is_any(
                 index + 1,
@@ -943,6 +977,30 @@ const TAKE_COLUMNS: &[&str] = &[
     "RETURNING",
     "NOT",
 ];
+
+/// The columns `CREATE TABLE t (…)` defines, its `(` at token `open`: each
+/// item's first name, but for table constraints.
+pub(crate) fn defined_columns(tokens: Tokens, open: usize) -> Vec<String> {
+    const CONSTRAINTS: &[&str] = &["PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"];
+    let close = tokens.matching(open).unwrap_or(tokens.len());
+    let in_list = tokens.depth(open) + 1;
+    let mut columns = Vec::new();
+    let mut item_start = true;
+    for index in open + 1..close {
+        let at_top = tokens.depth(index) == in_list;
+        if at_top && tokens.kind(index) == Some(TokenKind::Comma) {
+            item_start = true;
+            continue;
+        }
+        if at_top && item_start && !tokens.is_any(index, CONSTRAINTS) {
+            columns.extend(tokens.name(index));
+        }
+        if tokens.kind(index) != Some(TokenKind::OpenParen) {
+            item_start = false;
+        }
+    }
+    columns
+}
 
 /// For each token, the byte range of the innermost parenthesis group around it.
 /// The whole statement is the outermost group.

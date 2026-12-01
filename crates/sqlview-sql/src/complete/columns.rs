@@ -373,6 +373,32 @@ impl<'a> Completer<'a> {
         TargetOrder::AsDeclared
     }
 
+    /// The columns of the table a `REFERENCES table (|` names, the last
+    /// table named before the cursor: its key first.
+    pub(super) fn referenced_table_columns(&self) -> Vec<Suggestion> {
+        let referenced = self
+            .scope
+            .all_sources
+            .iter()
+            .filter(|source| source.position < self.scope.prefix_start)
+            .max_by_key(|source| source.position);
+        let Some(referenced) = referenced else {
+            return Vec::new();
+        };
+        let key = self
+            .resolve_in_schema(referenced)
+            .map(|(_, relation)| relation.primary_key.as_slice())
+            .unwrap_or_default();
+        let mut suggestions = self.bare_columns(&self.columns_of(referenced));
+        suggestions.sort_by_key(|suggestion| {
+            let in_key = suggestion
+                .column()
+                .is_some_and(|column| key.iter().any(|name| name == column));
+            !in_key
+        });
+        suggestions
+    }
+
     /// The table the statement changes (`INSERT INTO t`, `UPDATE t`): the
     /// first it names after its verb, so not one a CTE before it reads.
     pub(super) fn target_source(&self) -> Option<&'a Source> {

@@ -20,7 +20,8 @@
 //!
 //! - `statement.rs`: the statement around the cursor, lexed on its own.
 //! - `next/`: the grammar: which keywords can come next (`mod.rs` for
-//!   queries, `other_statements.rs` for DDL, `PRAGMA`, transactions and the like).
+//!   queries, `ddl.rs` for `CREATE`, `ALTER` and `DROP`, `other_statements.rs`
+//!   for `PRAGMA`, transactions and the like).
 //! - `tables.rs`: tables, views, CTEs and schemas.
 //! - `columns.rs`: columns, of everything in scope or of one alias (`members`).
 //! - `sources.rs`: what a name in `FROM` stands for and which columns it
@@ -427,6 +428,13 @@ impl<'a> Completer<'a> {
                 .filter(|suggestion| suggestion.kind == SuggestionKind::View)
                 .collect(),
             Some(Next::Databases) => self.databases(),
+            Some(Next::Schemas) => self.schemas(),
+            Some(Next::ReferencedColumns) => self.referenced_table_columns(),
+            Some(Next::Expression) => [
+                self.keywords(&["NULL", "TRUE", "FALSE", "CURRENT_TIMESTAMP", "CURRENT_DATE"]),
+                self.functions(),
+            ]
+            .concat(),
             Some(Next::Values) => [
                 self.quoted_values(),
                 self.expected_keywords(&["DEFAULT", "NULL"]),

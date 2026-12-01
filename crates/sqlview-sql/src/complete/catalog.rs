@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use crate::schema::{ColumnInfo, Relation, RelationKind};
 use crate::statements::split_lexed;
-use crate::tokens::{TokenList, Tokens};
+use crate::tokens::TokenList;
 use crate::{Dialect, Token, TokenKind};
 
 /// The built-in tables and table-valued functions of `dialect`, by namespace.
@@ -170,36 +170,12 @@ fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
     // `CREATE TABLE t (…)` defines its columns; `CREATE … t AS SELECT …` takes the query's.
     let defines = kind == RelationKind::Table && tokens.kind(after) == Some(TokenKind::OpenParen);
     let columns = if defines {
-        defined_columns(tokens, after)
+        crate::scope::defined_columns(tokens, after)
     } else {
         query_columns(statement, dialect)
     };
     let names: Vec<&str> = columns.iter().map(String::as_str).collect();
     Some((namespace, relation(&table, kind, &names)))
-}
-
-/// The columns `CREATE TABLE t (…)` defines, its `(` at token `open`: each
-/// item's first name, but for table constraints.
-fn defined_columns(tokens: Tokens, open: usize) -> Vec<String> {
-    const CONSTRAINTS: &[&str] = &["PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"];
-    let close = tokens.matching(open).unwrap_or(tokens.len());
-    let in_list = tokens.depth(open) + 1;
-    let mut columns = Vec::new();
-    let mut item_start = true;
-    for index in open + 1..close {
-        let at_top = tokens.depth(index) == in_list;
-        if at_top && tokens.kind(index) == Some(TokenKind::Comma) {
-            item_start = true;
-            continue;
-        }
-        if at_top && item_start && !tokens.is_any(index, CONSTRAINTS) {
-            columns.extend(tokens.name(index));
-        }
-        if tokens.kind(index) != Some(TokenKind::OpenParen) {
-            item_start = false;
-        }
-    }
-    columns
 }
 
 /// The output columns of the query in `CREATE … AS SELECT …`.
