@@ -5,6 +5,35 @@
 //! SQL an editor holds. Parentheses decide visibility: a table named in a
 //! subquery's `FROM` is visible only inside that subquery, while the outer
 //! query's tables are visible everywhere inside it.
+//!
+//! Every position here is a byte offset from the statement's start.
+//!
+//! # Groups
+//!
+//! A *group* is the byte range inside a pair of parentheses, or the whole
+//! statement at the top level: the query written there. Each [`Source`]
+//! records the group whose `FROM` names it. A CTE's or subquery's `body` is
+//! a group too, so the tables a body reads are the sources whose `group`
+//! equals that `body`.
+//!
+//! # An example
+//!
+//! ```text
+//! WITH paid AS (SELECT customer_id, sum(total) AS spent FROM sales.orders GROUP BY 1)
+//! SELECT p.| FROM paid p
+//! ```
+//!
+//! - `ctes`: `paid`, with the columns `customer_id` and `spent`, its `body`
+//!   the group inside its parentheses, and `origins` saying `customer_id`
+//!   plainly reads `customer_id` while `spent` reads no one column.
+//! - `all_sources`: `sales.orders`, in the group of `paid`'s body, and
+//!   `paid p`, in the whole statement's group.
+//! - `sources`: only `paid p`. The cursor is in the outer query, which can't
+//!   see inside the CTE.
+//! - `cursor_group`: the whole statement.
+//! - `context`: `Member { qualifier: "p" }`, with an empty `prefix` that
+//!   starts at the cursor.
+//! - `selected` and `output_names`: nothing yet, since `p.` names no column.
 
 use std::ops::Range;
 
@@ -40,8 +69,9 @@ pub struct Scope {
     pub sources: Vec<Source>,
     /// CTEs defined by the statement's `WITH` clause, usable as table names.
     pub ctes: Vec<Cte>,
-    /// Every table reference in the statement, visible or not, for expanding
-    /// `*` in CTEs and subqueries.
+    /// Every table reference in the statement, visible or not: what CTE and
+    /// subquery bodies read (to expand their `*` and carry their keys), and
+    /// the table a data change writes to.
     pub all_sources: Vec<Source>,
     /// Whether the statement writes its keywords in lowercase, so suggestions can match.
     pub lowercase_keywords: bool,
@@ -199,6 +229,8 @@ pub(crate) fn analyze_lexed(
     let reader = ScopeReader::new(tokens, dialect);
 
     let (prefix, prefix_start, word_end) = word_being_typed(statement, lexed, cursor);
+
+    // Every table the statement names, then those the cursor's query can see.
     let ctes = reader.ctes();
     let all_sources = reader.sources();
     let cursor_group = reader.group_containing(prefix_start);
@@ -218,21 +250,25 @@ pub(crate) fn analyze_lexed(
                 .any(|operation| operation.separates(source, prefix_start))
         })
         .collect();
+
+    // What the cursor's query selects so far.
     let output_names = reader.output_names(&cursor_group);
     let selected = reader.selected(&cursor_group, &set_operations, prefix_start);
-    let recursive = reader.is_recursive();
-    let context = if inside_text_or_comment(statement, lexed, cursor)
+
+    let quiet = inside_text_or_comment(statement, lexed, cursor)
         || ends_a_number(tokens, cursor)
-        || (!prefix.is_empty() && ends_a_number(tokens, prefix_start))
-    {
+        || (!prefix.is_empty() && ends_a_number(tokens, prefix_start));
+    let context = if quiet {
         Context::Nothing
     } else {
         reader.context_at(prefix_start)
     };
+
     let lowercase_keywords = (0..tokens.len())
         .map(|index| tokens.text_of(index))
         .find(|word| crate::is_keyword(word, dialect))
         .is_some_and(|keyword| !keyword.chars().any(|c| c.is_ascii_uppercase()));
+    let recursive = reader.is_recursive();
     Scope {
         sources,
         ctes,
@@ -1225,6 +1261,36 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn the_module_docs_example_holds() {
+        let sql = "WITH paid AS (SELECT customer_id, sum(total) AS spent FROM sales.orders GROUP BY 1)\nSELECT p.| FROM paid p";
+        let scope = at(sql);
+        let statement = 0..sql.len() - 1;
+
+        let [paid] = scope.ctes.as_slice() else {
+            panic!("one CTE");
+        };
+        assert_eq!(paid.columns, ["customer_id", "spent"]);
+        assert_eq!(paid.origins, [Some("customer_id".to_string()), None]);
+
+        let groups: Vec<_> = scope
+            .all_sources
+            .iter()
+            .map(|source| &source.group)
+            .collect();
+        assert_eq!(groups, [&paid.body, &statement]);
+        assert_eq!(names(&scope), ["paid p"]);
+        assert_eq!(scope.cursor_group, statement);
+        assert_eq!(
+            scope.context,
+            Context::Member {
+                qualifier: "p".into()
+            }
+        );
+        assert_eq!(scope.prefix_start, sql.find('|').unwrap());
+        assert!(scope.selected.is_empty() && scope.output_names.is_empty());
     }
 
     #[test]
