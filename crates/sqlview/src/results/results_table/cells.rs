@@ -4,7 +4,7 @@
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::table::{Column as TableColumn, TableDelegate, TableState};
+use gpui_kit::component::table::{Column as TableColumn, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::theme::{ActiveTheme, Theme};
 use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
@@ -96,7 +96,7 @@ impl TableDelegate for ResultsTable {
     fn perform_sort(
         &mut self,
         column: usize,
-        sort: gpui_kit::component::table::ColumnSort,
+        sort: ColumnSort,
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {

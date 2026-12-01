@@ -7,7 +7,7 @@ use gpui_kit::*;
 use sqlview_sql::row_edits::Value;
 
 use crate::results::grid_edits::{GridEdits, Shown, typed_value, value_of, value_text};
-use crate::results::result_set::copy_text;
+use crate::results::result_set::{ResultSet, copy_text};
 
 use super::ResultsTable;
 
@@ -47,6 +47,12 @@ impl ResultsTable {
             Some(edits) => edits.rows(self.result()),
             None => self.result().row_count(),
         }
+    }
+
+    /// The staged edits, to change, with the result they're staged over.
+    fn edits_and_result(&mut self) -> Option<(&mut GridEdits, &ResultSet)> {
+        let result = &self.results.get(self.active)?.result;
+        Some((self.edits.as_mut()?, result))
     }
 
     /// The staged edits' row for the grid's row `row`.
@@ -89,11 +95,8 @@ impl ResultsTable {
     /// database has unstages it.
     pub fn stage(&mut self, row: usize, column: usize, value: Value) {
         let row = self.edit_row(row);
-        let Some(shown) = self.results.get(self.active) else {
-            return;
-        };
-        if let Some(edits) = &mut self.edits {
-            edits.set(&shown.result, row, column, value);
+        if let Some((edits, result)) = self.edits_and_result() {
+            edits.set(result, row, column, value);
         }
     }
 
@@ -116,30 +119,24 @@ impl ResultsTable {
     /// Leaves a new row's cell to its column's default again.
     pub fn leave_to_default(&mut self, row: usize, column: usize) {
         let row = self.edit_row(row);
-        let Some(shown) = self.results.get(self.active) else {
-            return;
-        };
-        if let Some(edits) = &mut self.edits {
-            edits.leave_to_default(&shown.result, row, column);
+        if let Some((edits, result)) = self.edits_and_result() {
+            edits.leave_to_default(result, row, column);
         }
     }
 
     /// Marks a row to be deleted, or drops a new one; again, undoes it.
     pub fn delete_row(&mut self, row: usize) {
         let row = self.edit_row(row);
-        let Some(shown) = self.results.get(self.active) else {
-            return;
-        };
-        if let Some(edits) = &mut self.edits {
-            edits.delete_row(&shown.result, row);
+        if let Some((edits, result)) = self.edits_and_result() {
+            edits.delete_row(result, row);
         }
     }
 
     /// Adds an empty new row, and returns its row: new rows follow the
     /// result's, in the grid as in the edits.
     pub fn add_row(&mut self) -> Option<usize> {
-        let shown = self.results.get(self.active)?;
-        Some(self.edits.as_mut()?.add_row(&shown.result))
+        let (edits, result) = self.edits_and_result()?;
+        Some(edits.add_row(result))
     }
 
     /// Unstages every edit.
