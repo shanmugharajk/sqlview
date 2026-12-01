@@ -8,18 +8,14 @@ use crate::schema::Function;
 
 impl Completer<'_> {
     pub(super) fn functions(&self) -> Vec<Suggestion> {
-        let dialect_only = match self.dialect {
-            Dialect::Sqlite => SQLITE_FUNCTIONS,
-            Dialect::Postgres => POSTGRES_FUNCTIONS,
-        };
         let lowercase = !self.scope.prefix.chars().any(char::is_uppercase);
-        let built_in = COMMON_FUNCTIONS.iter().chain(dialect_only).map(|function| {
+        let built_in = built_in_functions(self.dialect).map(|(name, arguments)| {
             let name = if lowercase {
-                function.name.to_string()
+                name.to_string()
             } else {
-                function.name.to_uppercase()
+                name.to_uppercase()
             };
-            let insert = if function.arguments.is_empty() {
+            let insert = if arguments.is_empty() {
                 format!("{name}()")
             } else {
                 format!("{name}(")
@@ -28,7 +24,7 @@ impl Completer<'_> {
                 label: format!("{name}()"),
                 insert,
                 kind: SuggestionKind::Function,
-                detail: format!("({})", function.arguments),
+                detail: format!("({arguments})"),
                 names: Names::Nothing,
                 score: Score::default(),
             }
@@ -185,7 +181,7 @@ pub(super) const SQLITE_FUNCTIONS: &[BuiltIn] = &[
 
 pub(super) const POSTGRES_FUNCTIONS: &[BuiltIn] = &[
     built_in("now", ""),
-    built_in("date_trunc", "unit, timestamp"),
+    built_in("date_trunc", "unit, timestamp [, time_zone]"),
     built_in("extract", "field FROM source"),
     built_in("to_char", "value, format"),
     built_in("string_agg", "value, delimiter"),
@@ -199,6 +195,20 @@ pub(super) const POSTGRES_FUNCTIONS: &[BuiltIn] = &[
     built_in("split_part", "string, delimiter, n"),
     built_in("age", "timestamp [, timestamp]"),
 ];
+
+/// The functions built into `dialect`'s database, as their names and
+/// arguments, for checking them against a real one.
+#[doc(hidden)]
+pub fn built_in_functions(dialect: Dialect) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let dialect_only = match dialect {
+        Dialect::Sqlite => SQLITE_FUNCTIONS,
+        Dialect::Postgres => POSTGRES_FUNCTIONS,
+    };
+    COMMON_FUNCTIONS
+        .iter()
+        .chain(dialect_only)
+        .map(|function| (function.name, function.arguments))
+}
 
 /// Whether a function returns rows, so it can stand where a table does.
 fn returns_rows(function: &Function) -> bool {

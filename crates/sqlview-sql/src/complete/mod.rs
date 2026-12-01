@@ -144,6 +144,9 @@ use crate::{Dialect, Token, TokenKind};
 use matching::{Reason, Score, rank};
 use statement::Statement;
 
+#[doc(hidden)]
+pub use functions::built_in_functions;
+
 /// One suggestion in the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {

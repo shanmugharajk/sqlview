@@ -361,7 +361,7 @@ fn a_built_in_function_shows_its_arguments_and_one_without_is_written_whole() {
 
     assert_eq!(
         function("date_trunc()"),
-        Some(("date_trunc(", "(unit, timestamp)"))
+        Some(("date_trunc(", "(unit, timestamp [, time_zone])"))
     );
     assert_eq!(function("now()"), Some(("now()", "()")));
 }
