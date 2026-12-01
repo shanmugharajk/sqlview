@@ -23,6 +23,9 @@ actions!(
         ShowHistory,
         /// Copy the selected cell, row or column of the results.
         CopySelection,
+        /// Show the row under the context menu or the selection as a form
+        /// beside the grid, or put the form away.
+        ShowRow,
         /// Copy the row under the context menu, tab-separated.
         CopyRow,
         /// Mark the row under the context menu to be deleted (or undo that).
@@ -51,6 +54,8 @@ actions!(
         SaveFile,
         /// Save the tab showing to a `.sql` file of the user's choosing.
         SaveFileAs,
+        /// Show the sidebar, or hide it.
+        ToggleSidebar,
         /// Show the tab to the right.
         NextTab,
         /// Show the tab to the left.
@@ -71,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveFile, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-shift-s", SaveFileAs, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
@@ -85,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-alt-f", FormatSql, Some("QueryTab")),
         KeyBinding::new("cmd-y", ShowHistory, Some("QueryTab")),
         KeyBinding::new("cmd-c", CopySelection, Some("ResultsPane > DataTable")),
+        KeyBinding::new("space", ShowRow, Some("ResultsPane > DataTable")),
         // In a table's grid, ⌘S commits its edits (in the editor it saves the file).
         KeyBinding::new("cmd-s", CommitEdits, Some("TableTab")),
         KeyBinding::new("cmd-s", CommitEdits, Some("CellEditor")),

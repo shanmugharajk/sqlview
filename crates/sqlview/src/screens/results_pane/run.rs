@@ -193,6 +193,7 @@ impl ResultsPane {
         self.note = None;
         self.cover = None;
         self.reviewing = false;
+        self.row_panel = None;
         self.update_results(cx, |table| table.clear());
 
         cx.spawn(async move |this, cx| {

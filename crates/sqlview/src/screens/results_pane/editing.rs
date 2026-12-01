@@ -69,11 +69,10 @@ impl ResultsPane {
             }
             table.editable_text(row, column)
         };
-        // The grid's field holds one line: editing in it would flatten the value.
+        // The grid's field holds one line, which would flatten the value:
+        // the row panel's fields hold as many as it has.
         if text.contains(['\n', '\r', '\t']) {
-            self.note =
-                Some("Values with line breaks or tabs can't be edited in the grid yet.".into());
-            cx.notify();
+            self.show_row(row, window, cx);
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text.clone()));
@@ -84,9 +83,13 @@ impl ResultsPane {
                         // ↩ keeps the value and goes back to the grid, where ⌘S commits.
                         InputEvent::PressEnter { .. } => {
                             this.finish_cell_edit(true, cx);
+                            this.refresh_row_panel(window, cx);
                             this.focus_grid(window, cx);
                         }
-                        InputEvent::Blur => this.finish_cell_edit(true, cx),
+                        InputEvent::Blur => {
+                            this.finish_cell_edit(true, cx);
+                            this.refresh_row_panel(window, cx);
+                        }
                         _ => {}
                     }
                 }),
@@ -144,6 +147,18 @@ impl ResultsPane {
         self.finish_cell_edit(false, cx);
     }
 
+    /// Changes the staged edits from a menu or a button, then shows the row
+    /// panel's row as it now is.
+    fn edit_from_a_command(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut GridEdits, &crate::results::result_set::ResultSet),
+    ) {
+        self.change_edits(cx, change);
+        self.refresh_row_panel(window, cx);
+    }
+
     /// The row and column the context menu (or the selection) points at.
     fn menu_target(&mut self, cx: &mut Context<Self>) -> Option<(usize, Option<usize>)> {
         // The cell right-clicked, not whatever happens to be selected.
@@ -160,20 +175,25 @@ impl ResultsPane {
         })
     }
 
-    pub(super) fn set_null(&mut self, _: &SetNull, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_null(&mut self, _: &SetNull, window: &mut Window, cx: &mut Context<Self>) {
         let Some((row, Some(column))) = self.menu_target(cx) else {
             return;
         };
-        self.change_edits(cx, |edits, result| {
+        self.edit_from_a_command(window, cx, |edits, result| {
             edits.set(result, row, column, Value::Null)
         });
     }
 
-    pub(super) fn delete_row(&mut self, _: &DeleteRow, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_row(
+        &mut self,
+        _: &DeleteRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((row, _)) = self.menu_target(cx) else {
             return;
         };
-        self.change_edits(cx, |edits, result| edits.delete_row(result, row));
+        self.edit_from_a_command(window, cx, |edits, result| edits.delete_row(result, row));
     }
 
     /// Adds a row and starts typing in its first column that isn't part of
@@ -192,6 +212,10 @@ impl ResultsPane {
             added = Some((row, column));
         });
         if let Some((row, column)) = added {
+            // An open row panel moves to the new row, where every field is at hand.
+            if self.panel_row().is_some() {
+                self.show_row(row, window, cx);
+            }
             self.begin_cell_edit(row, column, window, cx);
         }
     }
@@ -199,12 +223,14 @@ impl ResultsPane {
     pub(super) fn discard_edits(
         &mut self,
         _: &DiscardEdits,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.finish_cell_edit(false, cx);
         self.reviewing = false;
-        self.change_edits(cx, |edits, _| *edits = GridEdits::new(edits.target.clone()));
+        self.edit_from_a_command(window, cx, |edits, _| {
+            *edits = GridEdits::new(edits.target.clone())
+        });
     }
 
     fn change_edits(
@@ -298,7 +324,7 @@ impl ResultsPane {
         let count = self.grid.read(cx).delegate().edits()?.count();
         let theme = cx.theme();
         let summary = match count {
-            0 => "Double-click a cell to edit it.".to_string(),
+            0 => "Double-click a cell to edit it, or press Space for the whole row.".to_string(),
             1 => "1 change".to_string(),
             count => format!("{count} changes"),
         };

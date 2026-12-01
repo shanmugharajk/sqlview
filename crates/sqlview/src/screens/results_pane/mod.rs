@@ -8,10 +8,12 @@
 //!
 //! - `run`: from a request to a finished run in the history.
 //! - `editing`: editing a table's rows in the grid and committing them.
+//! - `row_panel`: one row as a form beside the grid, to read or edit whole.
 //! - `render`: drawing the grid, or what stands in for it, and the status line.
 
 mod editing;
 mod render;
+mod row_panel;
 mod run;
 
 use std::time::{Duration, Instant};
@@ -62,6 +64,8 @@ pub struct ResultsPane {
     committing: bool,
     /// The grid cell last right-clicked, which its menu acts on.
     menu_cell: Option<(usize, usize)>,
+    /// One row as a form beside the grid, while it's open.
+    row_panel: Option<row_panel::RowPanel>,
 }
 
 /// What the tab around the pane may want to act on.
@@ -189,6 +193,7 @@ impl ResultsPane {
             reviewing: false,
             committing: false,
             menu_cell: None,
+            row_panel: None,
         }
     }
 
@@ -205,6 +210,12 @@ impl ResultsPane {
                 self.begin_cell_edit(*row, *column, window, cx)
             }
             TableEvent::RightClickedCell(row, column) => self.menu_cell = Some((*row, *column)),
+            // An open row panel follows the selection.
+            TableEvent::SelectCell(row, _) | TableEvent::SelectRow(row)
+                if self.panel_row().is_some_and(|shown| shown != *row) =>
+            {
+                self.show_row(*row, window, cx)
+            }
             _ => {}
         }
     }
@@ -226,6 +237,7 @@ impl ResultsPane {
         self.held = None;
         self.note = None;
         self.reviewing = false;
+        self.row_panel = None;
         self.update_results(cx, |table| table.clear());
         cx.notify();
     }

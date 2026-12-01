@@ -148,6 +148,12 @@ impl TableTab {
             .update(cx, |pane, cx| pane.begin_cell_edit(row, column, window, cx));
     }
 
+    /// Shows `row` as a form beside the grid, as Space on it does.
+    pub fn show_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane
+            .update(cx, |pane, cx| pane.show_row(row, window, cx));
+    }
+
     /// Changes what's shown (the page, the order, the filter as typed) and
     /// reads it, unless staged edits would be lost: those come first.
     fn show(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {

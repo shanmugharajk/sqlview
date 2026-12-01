@@ -133,6 +133,16 @@ impl GridEdits {
         }
     }
 
+    /// Leaves a new row's cell to its column's default again.
+    pub fn leave_to_default(&mut self, result: &ResultSet, row: usize, column: usize) {
+        let new_row = row
+            .checked_sub(result.row_count())
+            .and_then(|index| self.inserted.get_mut(index));
+        if let Some(cell) = new_row.and_then(|new_row| new_row.get_mut(column)) {
+            *cell = None;
+        }
+    }
+
     /// Adds an empty new row (every column its default). Returns its row.
     pub fn add_row(&mut self, result: &ResultSet) -> usize {
         self.inserted.push(vec![None; result.columns.len()]);

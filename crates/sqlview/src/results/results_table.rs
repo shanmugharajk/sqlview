@@ -13,7 +13,7 @@ use sqlview_driver::{Cell, TypeKind};
 use crate::results::grid_edits::{GridEdits, Shown, value_text};
 use crate::results::result_set::{ResultSet, copy_text, display_text};
 use crate::results::table_query::Sort;
-use crate::shell::actions::{CopyRow, DeleteRow, SetNull};
+use crate::shell::actions::{CopyRow, DeleteRow, SetNull, ShowRow};
 use sqlview_sql::row_edits::Value;
 
 /// Column width limits, and the rough width of one character in the grid's font.
@@ -121,6 +121,14 @@ impl ResultsTable {
 
     pub fn set_editing(&mut self, editing: Option<CellEditing>) {
         self.editing = editing;
+    }
+
+    /// How many rows the grid shows: the result's, and any new ones staged.
+    pub fn row_count_with_edits(&self) -> usize {
+        match &self.edits {
+            Some(edits) => edits.rows(self.result()),
+            None => self.result().row_count(),
+        }
     }
 
     /// The row the context menu was opened on, or else the selection's row.
@@ -314,10 +322,7 @@ impl TableDelegate for ResultsTable {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        match &self.edits {
-            Some(edits) => edits.rows(self.result()),
-            None => self.result().row_count(),
-        }
+        self.row_count_with_edits()
     }
 
     fn column(&self, index: usize, _: &App) -> TableColumn {
@@ -451,7 +456,9 @@ impl TableDelegate for ResultsTable {
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         self.context_menu_row = Some(row);
-        let menu = menu.menu("Copy Row", Box::new(CopyRow));
+        let menu = menu
+            .menu("Show Row", Box::new(ShowRow))
+            .menu("Copy Row", Box::new(CopyRow));
         if self.edits.is_some() {
             menu.separator()
                 .menu("Set to NULL", Box::new(SetNull))

@@ -30,6 +30,7 @@ impl Render for ResultsPane {
             .on_action(cx.listener(Self::cancel_cell_edit))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::copy_row))
+            .on_action(cx.listener(Self::toggle_row_panel))
             .size_full()
             .flex()
             .flex_col()
@@ -64,16 +65,20 @@ impl ResultsPane {
             if self.reviewing {
                 return area.child(self.render_review(cx).into_any_element());
             }
+            // The selected cell shows where focus is; a ring around the
+            // whole grid only reads as a stray line.
+            let grid = DataTable::new(&self.grid)
+                .focus_ring(false)
+                .bordered(false)
+                .with_size(px(GRID_ROW_HEIGHT))
+                .header_row_height(px(GRID_HEADER_HEIGHT));
             return area.child(
-                div().flex_1().min_h_0().child(
-                    // The selected cell shows where focus is; a ring around
-                    // the whole grid only reads as a stray line.
-                    DataTable::new(&self.grid)
-                        .focus_ring(false)
-                        .bordered(false)
-                        .with_size(px(GRID_ROW_HEIGHT))
-                        .header_row_height(px(GRID_HEADER_HEIGHT)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(div().flex_1().min_w_0().h_full().child(grid))
+                    .children(self.render_row_panel(cx)),
             );
         }
         // An error reads as a message to act on: at the top, with where it happened.
