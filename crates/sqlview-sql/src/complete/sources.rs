@@ -123,15 +123,15 @@ impl<'a> Completer<'a> {
             .find(|cte| cte.name.eq_ignore_ascii_case(name))
     }
 
-    /// The relation a source reads: a table or view in the schema, or a
-    /// subquery or CTE seen as one (in no namespace).
-    pub(super) fn resolve_named(&self, source: &Source) -> Option<(&str, &Relation)> {
-        if let Some((_, namespace, derived)) = self
+    /// The table a source joins as: a subquery, CTE or view seen as a table
+    /// (`derived_relations`), or else the schema table it names.
+    pub(super) fn joinable_table(&self, source: &Source) -> Option<(&str, &Relation)> {
+        if let Some(derived) = self
             .derived
             .iter()
-            .find(|(position, _, _)| *position == source.position)
+            .find(|derived| derived.source_at == source.position)
         {
-            return Some((namespace.as_str(), derived));
+            return Some((derived.namespace.as_str(), &derived.relation));
         }
         self.resolve_in_schema(source)
     }
@@ -153,7 +153,7 @@ impl<'a> Completer<'a> {
     /// reads, and standing for a table whose primary key it carries.
     /// `(SELECT assignee_id … FROM tasks) j` joins to employees as `tasks`
     /// would; a CTE that selects `GenreId` from `Genre` joins as `Genre` does.
-    pub(super) fn derived_relations(&self) -> Vec<(usize, String, Relation)> {
+    pub(super) fn derived_relations(&self) -> Vec<DerivedTable> {
         self.scope
             .all_sources
             .iter()
@@ -182,7 +182,11 @@ impl<'a> Completer<'a> {
                         self.view_relation(view)?
                     }
                 };
-                Some((source.position, namespace, relation))
+                Some(DerivedTable {
+                    source_at: source.position,
+                    namespace,
+                    relation,
+                })
             })
             .collect()
     }
@@ -318,6 +322,15 @@ impl<'a> Completer<'a> {
                     .map(|(relation_namespace, relation)| (relation_namespace.as_str(), relation))
             })
     }
+}
+
+/// A subquery, CTE or view the query reads, seen as a table for joining.
+pub(super) struct DerivedTable {
+    /// The `Source::position` of the source it is.
+    source_at: usize,
+    /// The namespace of the table it stands for, or empty.
+    namespace: String,
+    relation: Relation,
 }
 
 /// A derived table's output columns, with the column of its tables each

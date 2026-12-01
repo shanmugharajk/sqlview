@@ -9,7 +9,7 @@ impl Completer<'_> {
     pub(super) fn tables_linked_first(&self) -> Vec<Suggestion> {
         let mut linked: Vec<(&str, &str)> = Vec::new();
         for source in self.joined_sources().iter().rev() {
-            if let Some((namespace, relation)) = self.resolve_named(source) {
+            if let Some((namespace, relation)) = self.joinable_table(source) {
                 for (candidate_namespace, candidate, _) in self.links_from(namespace, relation) {
                     linked.push((candidate_namespace, &candidate.name));
                 }

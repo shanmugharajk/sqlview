@@ -308,10 +308,10 @@ struct Completer<'a> {
     clause: Clause,
     /// The column the word being typed is compared with, if any.
     compared: Option<values::ColumnRef>,
-    /// The subqueries and CTEs in `FROM`, seen as tables: their columns, and
-    /// the foreign keys those columns carry from the tables they come from.
-    /// Keyed by where the source is named.
-    derived: Vec<(usize, String, Relation)>,
+    /// The subqueries, CTEs and views in `FROM`, seen as tables: their
+    /// columns, and the foreign keys those columns carry from the tables
+    /// they come from.
+    derived: Vec<sources::DerivedTable>,
     /// Tables the schema doesn't have: created earlier in the script, or
     /// built into the database. By namespace.
     extra: &'a [(String, Relation)],

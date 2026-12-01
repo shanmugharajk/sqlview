@@ -213,14 +213,9 @@ pub(crate) fn analyze_lexed(
         })
         // `A UNION B`: each side is its own query, blind to the other's tables.
         .filter(|source| {
-            let (from, to) = if source.position < prefix_start {
-                (source.position, prefix_start)
-            } else {
-                (prefix_start, source.position)
-            };
             !set_operations
                 .iter()
-                .any(|(group, at)| *group == source.group && from < *at && *at < to)
+                .any(|operation| operation.separates(source, prefix_start))
         })
         .collect();
     let output_names = reader.output_names(&cursor_group);
@@ -291,6 +286,27 @@ fn visible_sources(
         })
         .cloned()
         .collect()
+}
+
+/// A `UNION`, `INTERSECT` or `EXCEPT`, which splits its group into two queries.
+struct SetOperation {
+    /// The parenthesis group whose queries it joins.
+    group: Range<usize>,
+    /// Where its keyword is.
+    at: usize,
+}
+
+impl SetOperation {
+    /// Whether it stands between `source` and the word typed at `cursor`, in
+    /// the source's own group: then the source is the other side's.
+    fn separates(&self, source: &Source, cursor: usize) -> bool {
+        let (from, to) = if source.position < cursor {
+            (source.position, cursor)
+        } else {
+            (cursor, source.position)
+        };
+        self.group == source.group && from < self.at && self.at < to
+    }
 }
 
 /// An `INSERT … SELECT` with the cursor in the query or after it.
@@ -442,11 +458,14 @@ impl<'a> ScopeReader<'a> {
             .unwrap_or(self.tokens.len().saturating_sub(1))
     }
 
-    /// Every `UNION`, `INTERSECT` and `EXCEPT`: the group it joins queries in, and where.
-    fn set_operations(&self) -> Vec<(Range<usize>, usize)> {
+    /// Every `UNION`, `INTERSECT` and `EXCEPT` of the statement.
+    fn set_operations(&self) -> Vec<SetOperation> {
         (0..self.tokens.len())
             .filter(|&index| self.tokens.is_any(index, &["UNION", "INTERSECT", "EXCEPT"]))
-            .map(|index| (self.groups[index].clone(), self.tokens[index].range.start))
+            .map(|index| SetOperation {
+                group: self.groups[index].clone(),
+                at: self.tokens[index].range.start,
+            })
             .collect()
     }
 
@@ -477,14 +496,14 @@ impl<'a> ScopeReader<'a> {
     fn selected(
         &self,
         group: &Range<usize>,
-        set_operations: &[(Range<usize>, usize)],
+        set_operations: &[SetOperation],
         cursor: usize,
     ) -> Vec<Selected> {
         let operations = || {
             set_operations
                 .iter()
-                .filter(|(joined, _)| joined == group)
-                .map(|(_, at)| *at)
+                .filter(|operation| operation.group == *group)
+                .map(|operation| operation.at)
         };
         let side_start = operations().filter(|at| *at < cursor).max();
         let side_end = operations().find(|at| *at >= cursor);

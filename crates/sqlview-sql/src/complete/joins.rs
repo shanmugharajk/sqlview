@@ -35,7 +35,7 @@ impl<'a> Completer<'a> {
 
     /// A source as a table to join to: its name in the query and its relation.
     fn joined_table<'s>(&'s self, source: &'s Source) -> Option<JoinedTable<'s>> {
-        let (namespace, relation) = self.resolve_named(source)?;
+        let (namespace, relation) = self.joinable_table(source)?;
         Some(JoinedTable {
             reference: source.reference_name()?,
             namespace,
@@ -83,7 +83,7 @@ impl<'a> Completer<'a> {
         {
             let already_joined = joined.iter().any(|other| {
                 other.reference_name().is_some_and(|other_name| {
-                    self.resolve_named(other)
+                    self.joinable_table(other)
                         .is_some_and(|(other_namespace, other_relation)| {
                             other_namespace == candidate_namespace
                                 && other_relation.name == candidate.name
@@ -323,7 +323,7 @@ impl<'a> Completer<'a> {
                     .any(|column| column.name.eq_ignore_ascii_case(&compared.name)),
             });
         let Some((owner_namespace, owner_relation)) =
-            owner.and_then(|owner| self.resolve_named(owner))
+            owner.and_then(|owner| self.joinable_table(owner))
         else {
             return Vec::new();
         };
@@ -333,7 +333,7 @@ impl<'a> Completer<'a> {
                 continue;
             }
             let (Some(reference), Some((namespace, relation))) =
-                (source.reference_name(), self.resolve_named(source))
+                (source.reference_name(), self.joinable_table(source))
             else {
                 continue;
             };
@@ -363,7 +363,7 @@ impl<'a> Completer<'a> {
     /// condition: after `ON d.id = e.|`, `department_id`; after `ON pay.|`,
     /// the keys between `pay` and the other tables. Empty outside a condition.
     pub(super) fn linking_columns(&self, member: &Source) -> Vec<String> {
-        let Some((member_namespace, member_relation)) = self.resolve_named(member) else {
+        let Some((member_namespace, member_relation)) = self.joinable_table(member) else {
             return Vec::new();
         };
         let others: Vec<&Source> = self
@@ -380,7 +380,7 @@ impl<'a> Completer<'a> {
                         .reference_name()
                         .is_some_and(|name| name.eq_ignore_ascii_case(qualifier))
                 });
-                let Some((namespace, relation)) = self.resolve_named(other).filter(|_| names_it)
+                let Some((namespace, relation)) = self.joinable_table(other).filter(|_| names_it)
                 else {
                     continue;
                 };
@@ -398,7 +398,7 @@ impl<'a> Completer<'a> {
             return linking;
         }
         for other in others {
-            if let Some((namespace, relation)) = self.resolve_named(other) {
+            if let Some((namespace, relation)) = self.joinable_table(other) {
                 for link in links_between(member_namespace, member_relation, namespace, relation) {
                     linking.extend(link.pairs.into_iter().map(|(mine, _)| mine));
                 }
