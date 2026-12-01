@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
 use sqlview_driver::Dialect;
+use sqlview_sql::row_edits::Value;
 
 use crate::database::connection::Connection;
 use crate::database::session_worker::{RequestId, SessionHandle};
@@ -32,6 +33,8 @@ use crate::shell::actions::{CopyRow, CopySelection};
 
 /// A run stops loading rows once its results hold this much; the status line says so.
 const RUN_BYTE_CAP: usize = 256 * 1024 * 1024;
+/// A query beside the grid returns one small value.
+const ASIDE_BYTE_CAP: usize = 64 * 1024;
 /// Dense enough for data, roomy enough to read.
 const GRID_ROW_HEIGHT: f32 = 24.;
 const GRID_HEADER_HEIGHT: f32 = 28.;
@@ -66,6 +69,9 @@ pub struct ResultsPane {
     menu_cell: Option<(usize, usize)>,
     /// One row as a form beside the grid, while it's open.
     row_panel: Option<row_panel::RowPanel>,
+    /// A query running beside the grid (a row count), which the next run
+    /// cancels rather than wait behind.
+    aside: Option<RequestId>,
 }
 
 /// What the tab around the pane may want to act on.
@@ -170,14 +176,7 @@ impl ResultsPane {
                 .row_header(false)
         });
         cx.subscribe_in(&grid, window, Self::on_grid_event).detach();
-        // A click on a column's sort arrow leaves a request with the grid.
-        cx.observe(&grid, |_, grid, cx| {
-            let request = grid.update(cx, |grid, _| grid.delegate_mut().take_sort_request());
-            if let Some(sort) = request {
-                cx.emit(PaneEvent::SortRequested(sort));
-            }
-        })
-        .detach();
+        cx.observe_in(&grid, window, Self::follow_sorting).detach();
         Self {
             connection,
             dialect,
@@ -194,6 +193,28 @@ impl ResultsPane {
             committing: false,
             menu_cell: None,
             row_panel: None,
+            aside: None,
+        }
+    }
+
+    /// A click on a column's sort arrow either leaves a request with the
+    /// grid, for the tab to answer with a new query, or reorders the rows
+    /// the grid holds, and then the row panel's row is another row.
+    fn follow_sorting(
+        &mut self,
+        grid: Entity<TableState<ResultsTable>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (request, reordered) = grid.update(cx, |grid, _| {
+            let table = grid.delegate_mut();
+            (table.take_sort_request(), table.take_reordered())
+        });
+        if let Some(sort) = request {
+            cx.emit(PaneEvent::SortRequested(sort));
+        }
+        if reordered {
+            self.refresh_row_panel(window, cx);
         }
     }
 
@@ -231,6 +252,7 @@ impl ResultsPane {
         self.dialect = connection.read(cx).config().dialect();
         self.connection = connection;
         self.session = None;
+        self.aside = None;
         self.session_failed = false;
         self.in_transaction = false;
         self.run = RunState::Idle;
@@ -247,6 +269,7 @@ impl ResultsPane {
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         self.cancel();
         self.session = None;
+        self.aside = None;
         self.session_failed = false;
         self.in_transaction = false;
         cx.notify();
@@ -254,6 +277,14 @@ impl ResultsPane {
 
     pub fn is_running(&self) -> bool {
         matches!(self.run, RunState::Running(_))
+    }
+
+    /// Whether the last run finished without an error.
+    pub fn succeeded(&self) -> bool {
+        matches!(
+            self.run,
+            RunState::Finished(_, RunOutcome::Succeeded { .. })
+        )
     }
 
     pub fn in_transaction(&self) -> bool {
@@ -268,6 +299,14 @@ impl ResultsPane {
     /// How many rows the grid's result holds.
     pub fn row_count(&self, cx: &App) -> usize {
         self.grid.read(cx).delegate().result().row_count()
+    }
+
+    /// The values the last row showing holds in the columns named `names`:
+    /// the key the next page of a table starts after.
+    pub fn last_row_values(&self, names: &[String], cx: &App) -> Option<Vec<Value>> {
+        let table = self.grid.read(cx).delegate();
+        let last = table.result().row_count().checked_sub(1)?;
+        table.row_values(last, names)
     }
 
     /// Shows `note` in the status line until the next run.

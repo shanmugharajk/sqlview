@@ -1,5 +1,7 @@
 //! A table's tab: its rows a page at a time, narrowed by a filter, ordered
 //! by a click on a column, and edited in place when the table has a key.
+//! It says how many rows there are when that's free to know (they fit one
+//! page) or when asked: counting a large table is the database's work.
 //!
 //! The tab writes the query for the page it shows
 //! ([`crate::results::table_query`]); its [`ResultsPane`] runs it and holds
@@ -10,11 +12,12 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sqlview_driver::{Dialect, Relation, RelationKind};
 
 use crate::database::connection::Connection;
-use crate::results::table_query::{PAGE_ROWS, ReadOnly, ShownTable, Sort};
+use crate::results::table_query::{PAGE_ROWS, Position, ReadOnly, ShownTable, Sort};
 use crate::screens::connection_badge::connection_badge;
 use crate::screens::format::{count_of, format_count};
 use crate::screens::results_pane::{Origin, PaneEvent, Request, ResultsPane};
@@ -28,16 +31,25 @@ pub struct TableTab {
     dialect: Dialect,
     table: ShownTable,
     kind: RelationKind,
-    /// Why the rows can't be edited, when they can't.
-    read_only: Option<ReadOnly>,
     /// A condition as it would follow `WHERE`; ↩ applies it.
     filter: Entity<InputState>,
     sort: Option<Sort>,
-    /// The page showing, from 0.
-    page: usize,
+    /// Where the page showing starts.
+    position: Position,
+    /// How many rows pass the filter, as far as that's known.
+    total: Total,
+    /// Waits for the count under way; replacing or dropping it stops waiting.
+    counting: Option<Task<()>>,
     pane: Entity<ResultsPane>,
     /// Holds focus until the grid has rows to take it, so shortcuts work.
     focus_handle: FocusHandle,
+}
+
+/// What's known of how many rows pass the filter.
+enum Total {
+    Unknown,
+    Counting,
+    Known(u64),
 }
 
 impl TableTab {
@@ -54,33 +66,36 @@ impl TableTab {
             let connection = connection.read(cx);
             (connection.config().dialect(), connection.read_only())
         };
-        let (table, read_only) =
-            ShownTable::of(namespace, relation, dialect, connection_is_read_only);
+        let table = ShownTable::of(namespace, relation, dialect, connection_is_read_only);
 
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter rows: status = 'paid' and total > 100")
         });
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.show(cx, |this| this.page = 0);
+                this.show(cx, |this| {
+                    this.position = Position::default();
+                    // Another filter passes another number of rows.
+                    this.total = Total::Unknown;
+                });
             }
         })
         .detach();
 
         let pane = cx.new(|cx| ResultsPane::new(connection.clone(), window, cx));
         cx.subscribe(&pane, Self::on_pane_event).detach();
-        // The pager follows the run: how many rows came, whether more may follow.
-        cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+        cx.observe(&pane, Self::follow_run).detach();
 
         let mut tab = Self {
             connection,
             dialect,
             table,
             kind: relation.kind,
-            read_only,
             filter,
             sort: None,
-            page: 0,
+            position: Position::default(),
+            total: Total::Unknown,
+            counting: None,
             pane,
             focus_handle: cx.focus_handle(),
         };
@@ -92,16 +107,46 @@ impl TableTab {
         match event {
             PaneEvent::Committed { changes } => {
                 let note = format!("Committed {}.", count_of(*changes, "change"));
+                // Rows may have come or gone.
+                self.total = Total::Unknown;
                 self.load(Some(note), cx);
             }
             PaneEvent::SortRequested(sort) => {
                 let sort = sort.clone();
                 self.show(cx, |this| {
                     this.sort = sort;
-                    this.page = 0;
+                    this.position = Position::default();
                 });
             }
         }
+    }
+
+    /// The pager follows the run: how many rows came, whether more may
+    /// follow. A first page that isn't full is the whole table, counted.
+    fn follow_run(&mut self, pane: Entity<ResultsPane>, cx: &mut Context<Self>) {
+        let pane = pane.read(cx);
+        let rows = pane.row_count(cx);
+        let is_everything = self.position.is_first() && rows < PAGE_ROWS && pane.succeeded();
+        if is_everything && !matches!(self.total, Total::Known(_)) {
+            self.total = Total::Known(rows as u64);
+        }
+        cx.notify();
+    }
+
+    /// Asks the database how many rows pass the filter.
+    fn count_rows(&mut self, cx: &mut Context<Self>) {
+        let filter = self.filter.read(cx).value().to_string();
+        let sql = self.table.count_sql(&filter, self.dialect);
+        let counted = self.pane.update(cx, |pane, cx| pane.first_value(sql, cx));
+        self.total = Total::Counting;
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let count = counted.await.and_then(|text| text.parse().ok());
+            let _ = this.update(cx, |this, cx| {
+                this.total = count.map_or(Total::Unknown, Total::Known);
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     pub fn connection(&self) -> &Entity<Connection> {
@@ -172,9 +217,14 @@ impl TableTab {
     /// goes in the status line.
     fn load(&mut self, note: Option<String>, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value().to_string();
+        // A count still under way would hold the page up: the page comes first.
+        if matches!(self.total, Total::Counting) {
+            self.total = Total::Unknown;
+            self.counting = None;
+        }
         let sql = self
             .table
-            .page_sql(&filter, self.sort.as_ref(), self.page, self.dialect);
+            .page_sql(&filter, self.sort.as_ref(), &self.position, self.dialect);
         let request = Request {
             sql,
             origin: Origin::Table(self.table.clone()),
@@ -190,7 +240,7 @@ impl TableTab {
     }
 
     fn read_only_note(&self) -> Option<String> {
-        match self.read_only? {
+        match self.table.read_only? {
             // A view isn't expected to be edited: nothing to explain.
             ReadOnly::NotATable => None,
             ReadOnly::Connection => Some("Read-only: the connection was opened read-only.".into()),
@@ -199,6 +249,17 @@ impl TableTab {
                 self.table.name
             )),
         }
+    }
+
+    /// The next page starts after the last row showing: by its key, where
+    /// the rows have one.
+    fn next_page(&mut self, cx: &mut Context<Self>) {
+        let last_key = self.pane.read(cx).last_row_values(&self.table.key, cx);
+        self.show(cx, |this| this.position.forward(last_key));
+    }
+
+    fn previous_page(&mut self, cx: &mut Context<Self>) {
+        self.show(cx, |this| this.position.back());
     }
 
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
@@ -211,14 +272,24 @@ impl TableTab {
         !pane.is_running() && pane.row_count(cx) >= PAGE_ROWS
     }
 
-    /// "1–1,000", the rows of the table the page shows.
+    /// "1–1,000", the rows of the table the page shows; with "of 48,210"
+    /// once the total is known.
     fn shown_rows(&self, cx: &App) -> String {
         let rows = self.pane.read(cx).row_count(cx);
-        let first = self.page * PAGE_ROWS;
-        if rows == 0 {
-            return format_count(first);
+        let first = self.position.rows_before();
+        let range = if rows == 0 {
+            format_count(first)
+        } else {
+            format!("{}–{}", format_count(first + 1), format_count(first + rows))
+        };
+        match self.total {
+            Total::Known(total) => {
+                let total = usize::try_from(total).unwrap_or(usize::MAX);
+                format!("{range} of {}", format_count(total))
+            }
+            Total::Counting => format!("{range} of …"),
+            Total::Unknown => range,
         }
-        format!("{}–{}", format_count(first + 1), format_count(first + rows))
     }
 }
 
@@ -339,9 +410,9 @@ impl TableTab {
                     "previous-page",
                     IconName::ChevronLeft,
                     "Previous page",
-                    self.page > 0,
+                    !self.position.is_first(),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.show(cx, |this| this.page -= 1))),
+                .on_click(cx.listener(|this, _, _, cx| this.previous_page(cx))),
             )
             .child(
                 div()
@@ -357,7 +428,18 @@ impl TableTab {
                     "Next page",
                     self.may_have_more(cx),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.show(cx, |this| this.page += 1))),
+                .on_click(cx.listener(|this, _, _, cx| this.next_page(cx))),
             )
+            .when(matches!(self.total, Total::Unknown), |pager| {
+                pager.child(
+                    Button::new("count-rows")
+                        .label("Count")
+                        .ghost()
+                        .xsmall()
+                        .text_color(theme.muted_foreground)
+                        .tooltip("Count the rows that pass the filter")
+                        .on_click(cx.listener(|this, _, _, cx| this.count_rows(cx))),
+                )
+            })
     }
 }

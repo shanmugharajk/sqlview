@@ -386,7 +386,7 @@ fn opened_cell(table: &ResultsTable, row: usize, column: usize) -> (String, Open
         None => Shown::Original,
     };
     match shown {
-        Shown::Original => (copy_text(result.cell(row, column)), Opened::Original),
+        Shown::Original => (copy_text(table.cell(row, column)), Opened::Original),
         Shown::Changed(value) | Shown::New(Some(value)) => {
             let text = value_text(&value).unwrap_or_default();
             (text, Opened::Staged(value))

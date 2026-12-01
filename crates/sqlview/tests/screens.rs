@@ -35,6 +35,9 @@ const SAMPLE_DATABASE: &str = "
     CREATE INDEX orders_by_customer ON orders (customer_id);
     CREATE INDEX orders_by_status ON orders (status, placed_at);
     CREATE TRIGGER orders_stamp AFTER INSERT ON orders BEGIN SELECT 1; END;
+    CREATE TABLE events (id INTEGER PRIMARY KEY, kind TEXT);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 2500)
+    INSERT INTO events SELECT i * 2, 'kind ' || (i % 7) FROM n;
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 60)
     INSERT INTO customers
     SELECT i, 'Customer ' || i, 'customer' || i || '@example.com',
@@ -110,6 +113,17 @@ fn main() {
         screen.type_text("country = 'India'");
         screen.press("enter");
         screen.save(&output_dir.join(format!("table-filter-{theme_name}.png")));
+        // Counting is asked for; a first page that isn't full is counted already.
+        screen.save(&output_dir.join(format!("table-counted-{theme_name}.png")));
+        // A table larger than a page: the third page is sought by key, and
+        // Count asks the database how many rows there are.
+        screen.click("relation:0:main.events");
+        screen.click("next-page");
+        screen.click("next-page");
+        screen.click("count-rows");
+        screen.save(&output_dir.join(format!("table-pages-{theme_name}.png")));
+        screen.click("previous-page");
+        screen.press("cmd-w");
         // The indexes, in a group that opens; one's definition in a new tab.
         screen.click("expand:0:main.orders");
         screen.click("group:0:main:Indexes");
@@ -178,6 +192,15 @@ fn main() {
         screen.type_text("SELECT * FROM orders o WHERE o.status = ");
         screen.save(&output_dir.join(format!("complete-quoted-values-{theme_name}.png")));
         screen.press("escape");
+
+        // A click on a header's arrow sorts the rows the grid holds. (It
+        // takes the cursor out of the editor; the new tab below takes it back.)
+        screen.press("cmd-a");
+        screen.type_text("SELECT name, country FROM customers;");
+        screen.press("cmd-enter");
+        screen.click_id(("icon-sort", 1usize));
+        screen.click_id(("icon-sort", 1usize));
+        screen.save(&output_dir.join(format!("query-sorted-{theme_name}.png")));
 
         // ⌘T opens a second tab on the same database; ⌘W closes it.
         screen.press("cmd-t");

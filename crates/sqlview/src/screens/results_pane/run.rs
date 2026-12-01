@@ -12,12 +12,12 @@ use sqlview_sql::{TokenKind, dangers, tokenize};
 use crate::database::connection::State;
 use crate::database::query_history;
 use crate::database::session_worker::{ExecutionUpdate, RequestId, SessionHandle};
-use crate::results::result_set::ResultSet;
+use crate::results::result_set::{ResultSet, copy_text};
 use crate::screens::format::line_and_column;
 
 use super::{
-    Held, Origin, READ_BEFORE_CONFIRMING, RUN_BYTE_CAP, Request, ResultsPane, Run, RunOutcome,
-    RunState, editing,
+    ASIDE_BYTE_CAP, Held, Origin, READ_BEFORE_CONFIRMING, RUN_BYTE_CAP, Request, ResultsPane, Run,
+    RunOutcome, RunState, editing,
 };
 
 impl ResultsPane {
@@ -174,6 +174,9 @@ impl ResultsPane {
         if let RunState::Running(run) = &self.run {
             session.cancel(run.id);
         }
+        if let Some(aside) = self.aside.take() {
+            session.cancel(aside);
+        }
         let Request { sql, origin } = request;
         let execution = session.execute(sql.clone(), RUN_BYTE_CAP);
         let id = execution.id;
@@ -215,6 +218,41 @@ impl ResultsPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Runs `sql` beside what the grid shows, and gives its first value as
+    /// text: a table's row count. It takes its turn on the pane's session,
+    /// and the next run cancels it rather than wait behind it. `None` when
+    /// there's no session to ask, or it failed or was cancelled.
+    pub fn first_value(&mut self, sql: String, cx: &mut Context<Self>) -> Task<Option<String>> {
+        let Some(session) = &mut self.session else {
+            return Task::ready(None);
+        };
+        if let Some(earlier) = self.aside.take() {
+            session.cancel(earlier);
+        }
+        let execution = session.execute(sql, ASIDE_BYTE_CAP);
+        let id = execution.id;
+        self.aside = Some(id);
+        cx.spawn(async move |this, cx| {
+            let mut value = None;
+            let mut succeeded = false;
+            while let Ok(update) = execution.updates.recv_async().await {
+                match update {
+                    ExecutionUpdate::Event(ExecutionEvent::Rows(batch)) if value.is_none() => {
+                        value = Some(copy_text(batch.cell(0, 0)));
+                    }
+                    ExecutionUpdate::Finished(outcome) => succeeded = outcome.is_ok(),
+                    _ => {}
+                }
+            }
+            let _ = this.update(cx, |this, _| {
+                if this.aside == Some(id) {
+                    this.aside = None;
+                }
+            });
+            value.filter(|_| succeeded)
+        })
     }
 
     /// Stops the run under way, if there is one.

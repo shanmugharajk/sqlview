@@ -67,6 +67,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Every cell of `column`, from the first row to the last.
+    pub fn column(&self, column: usize) -> Vec<Cell<'_>> {
+        let cells = self.batches.iter().flat_map(|batch| {
+            let rows = 0..batch.row_count();
+            rows.map(move |row| batch.cell(row, column))
+        });
+        cells.collect()
+    }
+
     /// Every row, in order, as its cells.
     pub fn rows(&self) -> impl Iterator<Item = Vec<Cell<'_>>> + '_ {
         let width = self.columns.len();

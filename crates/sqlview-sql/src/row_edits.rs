@@ -28,7 +28,8 @@ pub enum Value {
 }
 
 impl Value {
-    fn literal(&self, dialect: Dialect) -> String {
+    /// The value as SQL reads it: a number bare, text quoted, bytes as hex.
+    pub fn literal(&self, dialect: Dialect) -> String {
         match self {
             Value::Null => "NULL".to_string(),
             Value::Integer(value) => value.to_string(),

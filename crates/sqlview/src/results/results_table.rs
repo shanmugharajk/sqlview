@@ -10,8 +10,9 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
 use sqlview_driver::{Cell, TypeKind};
 
-use crate::results::grid_edits::{GridEdits, Shown, value_text};
+use crate::results::grid_edits::{GridEdits, Shown, value_of, value_text};
 use crate::results::result_set::{ResultSet, copy_text, display_text};
+use crate::results::row_order::RowOrder;
 use crate::results::table_query::Sort;
 use crate::shell::actions::{CopyRow, DeleteRow, SetNull, ShowRow};
 use sqlview_sql::row_edits::Value;
@@ -44,19 +45,27 @@ pub struct ResultsTable {
     edits: Option<GridEdits>,
     /// The cell being typed in, and its field.
     editing: Option<CellEditing>,
-    /// How column headers sort, when the grid's owner orders the rows.
-    sorting: Option<Sorting>,
+    /// Who sorts the rows when a column's header is clicked.
+    sorting: Sorting,
+    /// Whether the rows were put in another order since the owner last
+    /// asked: what it shows of one row (the row panel) is then stale.
+    reordered: bool,
 }
 
-/// Sorting done by the grid's owner (a table's tab orders its own query):
-/// headers offer it, and a click leaves a request for the owner to take.
+/// Who sorts the rows when a column's header is clicked.
 #[derive(Default)]
-struct Sorting {
-    /// The order the rows came in, shown on its column's header.
-    current: Option<Sort>,
-    /// The order a header click asked for (`None` for the table's own),
-    /// until the owner takes it.
-    requested: Option<Option<Sort>>,
+enum Sorting {
+    /// The grid: it orders the rows it holds, which are all there are.
+    #[default]
+    ByTheGrid,
+    /// The grid's owner, which holds only a page of them and so asks the
+    /// database: a click leaves a request for the owner to take.
+    ByTheOwner {
+        /// The order the rows came in, shown on its column's header.
+        current: Option<Sort>,
+        /// The order a click asked for (`None` for the table's own).
+        requested: Option<Option<Sort>>,
+    },
 }
 
 /// A cell being edited in place.
@@ -73,6 +82,20 @@ struct ShownResult {
     result: ResultSet,
     /// Sized once the first rows arrive; empty until then.
     column_widths: Vec<Pixels>,
+    /// The order its rows show in, once a header was clicked. Only ever set
+    /// while the grid sorts for itself, so staged edits, which a table's
+    /// tab has and name rows by position, never meet a reordered grid.
+    order: Option<RowOrder>,
+}
+
+impl ShownResult {
+    /// The result's row that shows in the grid's row `row`.
+    fn source_row(&self, row: usize) -> usize {
+        match &self.order {
+            Some(order) => order.rows.get(row).map_or(row, |&source| source as usize),
+            None => row,
+        }
+    }
 }
 
 impl ResultsTable {
@@ -85,18 +108,58 @@ impl ResultsTable {
         self.editing = None;
     }
 
-    /// Lets headers ask for an order, and shows `current` as the one in
-    /// force. It outlives `clear`: every page of a table sorts the same way.
+    /// Leaves sorting to the grid's owner, and shows `current` as the order
+    /// in force. It outlives `clear`: every page of a table sorts the same way.
     pub fn sort_by_owner(&mut self, current: Option<Sort>) {
-        self.sorting = Some(Sorting {
+        self.sorting = Sorting::ByTheOwner {
             current,
             requested: None,
-        });
+        };
     }
 
-    /// The order a header click asked for since the last call, if one did.
+    /// The order a header click asked the owner for since the last call.
     pub fn take_sort_request(&mut self) -> Option<Option<Sort>> {
-        self.sorting.as_mut()?.requested.take()
+        match &mut self.sorting {
+            Sorting::ByTheOwner { requested, .. } => requested.take(),
+            Sorting::ByTheGrid => None,
+        }
+    }
+
+    /// Whether the rows changed places since the last call.
+    pub fn take_reordered(&mut self) -> bool {
+        std::mem::take(&mut self.reordered)
+    }
+
+    /// Shows result `index`'s rows in `order`, unless rows arrived (or the
+    /// result went) while it was being worked out.
+    fn show_in_order(&mut self, index: usize, order: RowOrder) {
+        let grid_sorts = matches!(self.sorting, Sorting::ByTheGrid);
+        let Some(shown) = self.results.get_mut(index) else {
+            return;
+        };
+        if grid_sorts && order.rows.len() == shown.result.row_count() {
+            shown.order = Some(order);
+            self.reordered = true;
+        }
+    }
+
+    /// The cell showing at `row` and `column` of the grid.
+    pub fn cell(&self, row: usize, column: usize) -> Cell<'_> {
+        let shown = self.shown();
+        shown.result.cell(shown.source_row(row), column)
+    }
+
+    /// The values row `row` holds in the columns named `names`, typed as
+    /// the database gave them; `None` if a column isn't in the result.
+    pub fn row_values(&self, row: usize, names: &[String]) -> Option<Vec<Value>> {
+        let columns = &self.result().columns;
+        names
+            .iter()
+            .map(|name| {
+                let column = columns.iter().position(|column| &column.name == name)?;
+                Some(value_of(self.cell(row, column)))
+            })
+            .collect()
     }
 
     /// Makes the grid editable with `edits`, or read-only with `None`.
@@ -147,7 +210,7 @@ impl ResultsTable {
             .as_ref()
             .map_or(Shown::Original, |edits| edits.shown(result, row, column));
         match shown {
-            Shown::Original => copy_text(result.cell(row, column)),
+            Shown::Original => copy_text(self.cell(row, column)),
             Shown::Changed(value) | Shown::New(Some(value)) => {
                 value_text(&value).unwrap_or_default()
             }
@@ -160,6 +223,7 @@ impl ResultsTable {
         self.results.push(ShownResult {
             result,
             column_widths: Vec::new(),
+            order: None,
         });
         self.active = self.results.len() - 1;
         self.context_menu_row = None;
@@ -173,11 +237,15 @@ impl ResultsTable {
             return false;
         };
         shown.result.append(batch);
-        if shown.column_widths.is_empty() && shown.result.row_count() > 0 {
+        // An order worked out for fewer rows no longer covers them: the
+        // rows go back to arrival order, and the header's arrow with them.
+        let lost_its_order = shown.order.take().is_some();
+        let sized_now = shown.column_widths.is_empty() && shown.result.row_count() > 0;
+        if sized_now {
             shown.column_widths = measure_column_widths(&shown.result);
-            return newest == self.active;
         }
-        false
+        self.reordered |= lost_its_order;
+        (sized_now || lost_its_order) && newest == self.active
     }
 
     /// Shows result set `index`.
@@ -219,7 +287,7 @@ impl ResultsTable {
         let result = self.result();
         match selection {
             TableSelection::None => None,
-            TableSelection::Cell(row, column) => Some(copy_text(result.cell(row, column))),
+            TableSelection::Cell(row, column) => Some(copy_text(self.cell(row, column))),
             TableSelection::Row(row) => Some(self.row_text(row)),
             TableSelection::Column(column) => {
                 let mut text = String::new();
@@ -227,7 +295,7 @@ impl ResultsTable {
                     if row > 0 {
                         text.push('\n');
                     }
-                    text.push_str(&copy_text(result.cell(row, column)));
+                    text.push_str(&copy_text(self.cell(row, column)));
                 }
                 Some(text)
             }
@@ -251,20 +319,43 @@ impl ResultsTable {
             if column > 0 {
                 text.push('\t');
             }
-            text.push_str(&copy_text(result.cell(row, column)));
+            text.push_str(&copy_text(self.cell(row, column)));
         }
         text
     }
 }
 
-impl Sorting {
-    /// The arrow column `name`'s header shows.
-    fn shown_on(&self, name: &str) -> ColumnSort {
-        match &self.current {
-            Some(sort) if sort.column == name && sort.descending => ColumnSort::Descending,
-            Some(sort) if sort.column == name => ColumnSort::Ascending,
-            _ => ColumnSort::Default,
-        }
+/// The arrow a header shows: up or down on the sorted column, and the
+/// offer to sort on the others.
+fn arrow(sorted: bool, descending: bool) -> ColumnSort {
+    match (sorted, descending) {
+        (true, true) => ColumnSort::Descending,
+        (true, false) => ColumnSort::Ascending,
+        (false, _) => ColumnSort::Default,
+    }
+}
+
+impl ResultsTable {
+    /// Sorts the result showing by `column`, off the UI thread: a million
+    /// rows take a moment, and the grid stays live meanwhile.
+    fn sort_shown_rows(
+        &mut self,
+        column: usize,
+        descending: bool,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let index = self.active;
+        let snapshot = self.result().snapshot();
+        cx.spawn(async move |grid, cx| {
+            let order = cx
+                .background_spawn(async move { RowOrder::sorting(&snapshot, column, descending) })
+                .await;
+            let _ = grid.update(cx, |grid, cx| {
+                grid.delegate_mut().show_in_order(index, order);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -335,10 +426,14 @@ impl TableDelegate for ResultsTable {
             .unwrap_or(px(MIN_COLUMN_WIDTH * 2.));
         let column =
             TableColumn::new(SharedString::from(index.to_string()), info.name.clone()).width(width);
-        let column = match &self.sorting {
-            Some(sorting) => column.sort(sorting.shown_on(&info.name)),
-            None => column,
-        };
+        let column = column.sort(match (&self.sorting, &shown.order) {
+            (Sorting::ByTheOwner { current, .. }, _) => {
+                let sort = current.as_ref().filter(|sort| sort.column == info.name);
+                arrow(sort.is_some(), sort.is_some_and(|sort| sort.descending))
+            }
+            (Sorting::ByTheGrid, Some(order)) => arrow(order.column == index, order.descending),
+            (Sorting::ByTheGrid, None) => ColumnSort::Default,
+        });
         if info.kind == TypeKind::Numeric {
             column.text_right()
         } else {
@@ -351,7 +446,7 @@ impl TableDelegate for ResultsTable {
         column: usize,
         sort: ColumnSort,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) {
         let Some(name) = self
             .result()
@@ -361,16 +456,22 @@ impl TableDelegate for ResultsTable {
         else {
             return;
         };
-        let Some(sorting) = &mut self.sorting else {
-            return;
-        };
-        sorting.requested = Some(match sort {
-            ColumnSort::Default => None,
-            ColumnSort::Ascending | ColumnSort::Descending => Some(Sort {
-                column: name,
-                descending: sort == ColumnSort::Descending,
-            }),
-        });
+        let descending = sort == ColumnSort::Descending;
+        match &mut self.sorting {
+            Sorting::ByTheOwner { requested, .. } => {
+                *requested = Some((sort != ColumnSort::Default).then_some(Sort {
+                    column: name,
+                    descending,
+                }));
+            }
+            Sorting::ByTheGrid if sort == ColumnSort::Default => {
+                if let Some(shown) = self.results.get_mut(self.active) {
+                    shown.order = None;
+                    self.reordered = true;
+                }
+            }
+            Sorting::ByTheGrid => self.sort_shown_rows(column, descending, cx),
+        }
     }
 
     fn render_td(
@@ -421,7 +522,7 @@ impl TableDelegate for ResultsTable {
                 }
             }
         }
-        let cell = result.cell(row, column);
+        let cell = self.cell(row, column);
         if cell == Cell::Null {
             return div()
                 .text_size(px(NULL_TEXT_SIZE))
@@ -469,7 +570,7 @@ impl TableDelegate for ResultsTable {
     }
 
     fn cell_text(&self, row: usize, column: usize, _: &App) -> String {
-        display_text(self.result().cell(row, column))
+        display_text(self.cell(row, column))
     }
 }
 
