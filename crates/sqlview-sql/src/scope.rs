@@ -12,6 +12,26 @@ use crate::quoting::{inside_text_or_comment, is_closed};
 use crate::tokens::{TokenList, Tokens};
 use crate::{Dialect, Token, TokenKind, tokenize};
 
+/// One item of a select list, as far as it names a column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selected {
+    /// The alias or table it's read from, when written: `e.id` → `e`.
+    pub qualifier: Option<String>,
+    pub name: String,
+}
+
+impl Selected {
+    /// Whether this is the column `name` of `qualifier`. A name written
+    /// bare on either side could be any source's, so it counts.
+    pub fn is(&self, qualifier: Option<&str>, name: &str) -> bool {
+        let same_source = match (&self.qualifier, qualifier) {
+            (Some(selected), Some(asked)) => selected.eq_ignore_ascii_case(asked),
+            _ => true,
+        };
+        same_source && self.name.eq_ignore_ascii_case(name)
+    }
+}
+
 /// What the cursor sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
@@ -30,6 +50,9 @@ pub struct Scope {
     /// The names the cursor's own query outputs (its select list), which
     /// `ORDER BY` can use: `count(*) AS headcount` → `headcount`.
     pub output_names: Vec<String>,
+    /// What the query the cursor is in selects so far: each side of a set
+    /// operation is its own query, with its own select list.
+    pub selected: Vec<Selected>,
     pub context: Context,
     /// The parenthesis group the cursor is in (the whole statement at the top level).
     pub cursor_group: Range<usize>,
@@ -201,6 +224,7 @@ pub(crate) fn analyze_lexed(
         })
         .collect();
     let output_names = reader.output_names(&cursor_group);
+    let selected = reader.selected(&cursor_group, &set_operations, prefix_start);
     let recursive = reader.is_recursive();
     let context = if inside_text_or_comment(statement, lexed, cursor)
         || ends_a_number(tokens, cursor)
@@ -221,6 +245,7 @@ pub(crate) fn analyze_lexed(
         lowercase_keywords,
         recursive,
         output_names,
+        selected,
         context,
         cursor_group,
         prefix,
@@ -447,6 +472,44 @@ impl<'a> ScopeReader<'a> {
             .collect()
     }
 
+    /// The select list of the query around byte `cursor` in `group`: the
+    /// side of the group's set operations that the cursor is on.
+    fn selected(
+        &self,
+        group: &Range<usize>,
+        set_operations: &[(Range<usize>, usize)],
+        cursor: usize,
+    ) -> Vec<Selected> {
+        let operations = || {
+            set_operations
+                .iter()
+                .filter(|(joined, _)| joined == group)
+                .map(|(_, at)| *at)
+        };
+        let side_start = operations().filter(|at| *at < cursor).max();
+        let side_end = operations().find(|at| *at >= cursor);
+        let on_side = |index: usize| {
+            let at = self.tokens[index].range.start;
+            side_start.is_none_or(|start| at > start) && side_end.is_none_or(|end| at < end)
+        };
+
+        let in_group = |index: &usize| self.groups[*index] == *group && on_side(*index);
+        let Some(first) = (0..self.tokens.len()).find(in_group) else {
+            return Vec::new();
+        };
+        let last = (first..self.tokens.len()).rev().find(in_group);
+        let end = last.map_or(first, |last| last + 1);
+
+        self.select_items(first, end)
+            .iter()
+            .filter_map(|item| {
+                let name = self.item_name(item)?;
+                let qualifier = self.item_qualifier(item);
+                (!name.ends_with('*')).then_some(Selected { qualifier, name })
+            })
+            .collect()
+    }
+
     /// The parenthesis group around byte `offset`.
     fn group_containing(&self, offset: usize) -> Range<usize> {
         let index = self.tokens.starting_before(offset);
@@ -514,6 +577,14 @@ impl<'a> ScopeReader<'a> {
     /// last part of a column reference (`t.id` → `id`). `*` and `t.*` are kept
     /// as written, for the caller to expand.
     fn select_list_items(&self, start: usize, end: usize) -> Vec<(String, Option<String>)> {
+        self.select_items(start, end)
+            .iter()
+            .filter_map(|item| Some((self.item_name(item)?, self.item_origin(item))))
+            .collect()
+    }
+
+    /// The token indexes of each item of that same list.
+    fn select_items(&self, start: usize, end: usize) -> Vec<Vec<usize>> {
         // The query's own select list, or what a data change returns.
         let group = self.groups.get(start).cloned();
         let at_top = |index: usize| self.groups.get(index).cloned() == group;
@@ -525,7 +596,7 @@ impl<'a> ScopeReader<'a> {
         else {
             return Vec::new();
         };
-        let mut names = Vec::new();
+        let mut items = Vec::new();
         let mut item: Vec<usize> = Vec::new();
         let level = self.tokens.depth(select);
         for index in select + 1..=end {
@@ -535,10 +606,7 @@ impl<'a> ScopeReader<'a> {
                     && (self.tokens.kind(index) == Some(TokenKind::Comma)
                         || self.tokens.is(index, "FROM")));
             if ends_item {
-                if let Some(name) = self.item_name(&item) {
-                    names.push((name, self.item_origin(&item)));
-                }
-                item.clear();
+                items.push(std::mem::take(&mut item));
                 if at_end || self.tokens.is(index, "FROM") {
                     break;
                 }
@@ -546,7 +614,18 @@ impl<'a> ScopeReader<'a> {
             }
             item.push(index);
         }
-        names
+        items
+    }
+
+    /// The alias or table a select-list item reads its column from, when
+    /// it's just `qualifier.column`.
+    fn item_qualifier(&self, item: &[usize]) -> Option<String> {
+        match item {
+            [qualifier, dot, _] if self.tokens.kind(*dot) == Some(TokenKind::Dot) => {
+                self.tokens.name(*qualifier)
+            }
+            _ => None,
+        }
     }
 
     /// The column a select-list item reads, when it's just a column reference,

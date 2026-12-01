@@ -691,7 +691,52 @@ first: id
 # Each side of a set operation ranks by its own select list.
 SELECT id, name FROM customers UNION ALL SELECT | FROM products
 first: id
-gap: the first side's select list counts as already selected on every side; existing cases rely on it for a recursive CTE's second side
+top: sku
+top: name
+SELECT id, name FROM customers INTERSECT SELECT | FROM products
+first: id
+top: sku
+top: name
+# What this side has selected goes last, as in any query.
+SELECT id, name FROM customers UNION ALL SELECT id, | FROM products
+first: sku
+top: name
+top: price
+SELECT id, | FROM customers UNION SELECT id, name, sku FROM products
+first: name
+top: email
+top: country
+SELECT id, name FROM customers EXCEPT SELECT n| FROM products
+first: name
+# Every side of a longer chain, the middle one too.
+SELECT id, name FROM customers UNION SELECT id, name FROM products UNION SELECT | FROM sales.refunds
+first: id
+top: order_id
+top: amount
+SELECT id, name FROM customers UNION SELECT | FROM products UNION SELECT id, amount FROM sales.refunds
+first: id
+top: sku
+top: name
+WITH everyone AS (SELECT id, name FROM customers UNION ALL SELECT | FROM products) SELECT * FROM everyone
+first: id
+top: sku
+top: name
+SELECT c.id, c.name FROM customers c UNION ALL SELECT p.| FROM products p
+exactly: id, sku, name, price
+# `GROUP BY` leads with what its own side selects.
+SELECT id, total FROM sales.orders UNION ALL SELECT status, count(*) FROM sales.orders GROUP BY |
+first: status
+# A union's `ORDER BY` still sorts by the first side's names.
+SELECT id AS key, name FROM customers UNION SELECT id, sku FROM products ORDER BY |
+first: key
+# A column selected from one table isn't selected from another.
+SELECT o.id, c.| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+exactly: id, name, email, country, created_at
+SELECT c.id, c.| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+exactly: name, email, country, created_at, id
+# A bare name could be either table's, so it still counts.
+SELECT id, c.| FROM sales.orders o JOIN customers c ON c.id = o.customer_id
+exactly: name, email, country, created_at, id
 
 == Names beyond ASCII
 SELECT * FROM év|

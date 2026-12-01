@@ -264,9 +264,9 @@ impl<'a> Completer<'a> {
     fn is_selected(&self, suggestion: &Suggestion) -> bool {
         let name = suggestion.column().unwrap_or_default();
         self.scope
-            .output_names
+            .selected
             .iter()
-            .any(|output| output.eq_ignore_ascii_case(name))
+            .any(|selected| selected.is(None, name))
     }
 
     /// What people sort a query by: an explicit sort key, then a timestamp.
@@ -473,7 +473,7 @@ impl<'a> Completer<'a> {
     fn order_members(&self, suggestions: &mut [Suggestion], source: &Source, qualifier: &str) {
         let compared = self.compared_with_member();
         let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
-        self.order_members_for_clause(suggestions, relation, compared.as_ref());
+        self.order_members_for_clause(suggestions, relation, qualifier, compared.as_ref());
         // Comparing a key of this same row: its siblings, never itself.
         let same_row = compared.as_ref().filter(|compared| {
             compared
@@ -486,24 +486,25 @@ impl<'a> Completer<'a> {
         }
     }
 
-    /// The clause's own order for an alias's columns: unselected ones in a
+    /// The clause's own order for the columns of `qualifier`: unselected ones in a
     /// select list, sort keys first in `ORDER BY`, the key then status-like
     /// columns in `WHERE`.
     fn order_members_for_clause(
         &self,
         suggestions: &mut [Suggestion],
         relation: Option<&Relation>,
+        qualifier: &str,
         compared: Option<&ColumnRef>,
     ) {
         let before = &self.statement[..self.qualifier_start()];
         match self.clause {
             Clause::Select => {
-                let selected = &self.scope.output_names;
+                let selected = &self.scope.selected;
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
                     selected
                         .iter()
-                        .any(|output| output.eq_ignore_ascii_case(name))
+                        .any(|selected| selected.is(Some(qualifier), name))
                 });
             }
             Clause::OrderBy if before.trim_end().to_ascii_uppercase().ends_with("ORDER BY") => {

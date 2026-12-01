@@ -113,6 +113,24 @@ SELECT * FROM Track t WHERE EXISTS (SELECT 1 FROM Play p WHERE p.TrackId = |)
 first: t.TrackId
 SELECT * FROM Listener l JOIN "Order" o ON o.ListenerId = |
 first: l.ListenerId
+# Each side of a set operation ranks by its own select list.
+SELECT AlbumId, Title FROM Album UNION ALL SELECT | FROM Track
+first: TrackId
+top: AlbumId
+top: Title
+SELECT AlbumId, Title FROM Album UNION ALL SELECT TrackId, | FROM Track
+first: AlbumId
+top: Title
+top: Milliseconds
+SELECT ArtistId, Name FROM Artist INTERSECT SELECT a.| FROM Album a
+exactly: AlbumId, Title, ArtistId, ReleaseDate, Format, Price
+WITH names AS (SELECT Title FROM Album UNION SELECT | FROM Track) SELECT * FROM names
+first: TrackId
+top: AlbumId
+top: Title
+# A column selected from one table isn't selected from another.
+SELECT a.ArtistId, b.| FROM Artist a JOIN Album b ON b.ArtistId = a.ArtistId
+exactly: AlbumId, Title, ArtistId, ReleaseDate, Format, Price
 
 == Upserts and row values
 INSERT INTO Album (Title, ArtistId) VALUES ('x', 1) ON CONFLICT (AlbumId) |
