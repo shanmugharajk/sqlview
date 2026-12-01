@@ -764,3 +764,11 @@ exactly: TO
 SELECT * FROM customers c WHERE c.name SIMILAR TO 'a' |
 first: AND
 not: IS NULL
+
+== Keywords inside strings and comments
+# A keyword in a string isn't the statement's: an UPDATE, not an upsert, so its keys go last.
+UPDATE sales.orders SET status = 'ON CONFLICT DO NOTHING', |
+first: total
+# A condition inside a comment isn't written yet.
+SELECT * FROM sales.orders o JOIN customers c ON c.id = o.customer_id -- o.id = l.order_id\nJOIN sales.order_lines l ON |
+first: l.order_id = o.id

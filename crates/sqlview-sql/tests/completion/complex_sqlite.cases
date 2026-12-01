@@ -205,3 +205,12 @@ SELECT * FROM sqlite_master WHERE type = |
 top: table
 SELECT t.ro| FROM Track t
 exactly: rowid
+
+== Names quoted with brackets and backticks
+# A name being typed in brackets is a name, as in double quotes: no functions or keywords.
+SELECT [Tit| FROM Album
+first: Title
+not: DISTINCT
+SELECT `Tit| FROM Album
+first: Title
+not: DISTINCT
