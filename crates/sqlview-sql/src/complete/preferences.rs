@@ -11,8 +11,8 @@
 //!   at all, since they aren't allowed there;
 //! - after `timestamp - `, `INTERVAL`.
 
-use super::next::Clause;
 use super::{Completer, Suggestion, SuggestionKind};
+use crate::clause::Clause;
 
 /// The broad kind of value a column holds, read from its type's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,9 +172,9 @@ impl Completer<'_> {
     pub(super) fn preferences(&self) -> Preferences {
         let at = self.scope.prefix_start;
         let before = self.before();
-        let clause = self.clause;
+        let clause = self.clause();
         let mut preferences = Preferences {
-            aggregates: clause == Clause::Having,
+            aggregates: clause == Some(Clause::Having),
             tables: self.tables_with_written_columns(),
             ctes_first: self.scope.context == crate::scope::Context::Table,
             ..Preferences::default()
@@ -189,7 +189,7 @@ impl Completer<'_> {
         }
         // A value compared with, or assigned to, a column.
         if let Some(compared) = &self.compared {
-            preferences.assigning = clause == Clause::Other && self.in_assignment();
+            preferences.assigning = self.in_assignment();
             // Against a key, the key's partner leads (offered as a join), not
             // any number of the same type.
             // A column with allowed values gets those first, not other columns.
@@ -208,7 +208,7 @@ impl Completer<'_> {
         // An argument of a function that takes one family (not its `ORDER BY`).
         if let Some(function) = self
             .enclosing_function()
-            .filter(|_| clause != Clause::OrderBy)
+            .filter(|_| clause != Some(Clause::OrderBy))
         {
             let takes = |list: &[&str]| list.iter().any(|name| name.eq_ignore_ascii_case(function));
             preferences.family = if takes(TAKES_TEMPORAL) {
@@ -266,7 +266,10 @@ impl Completer<'_> {
     /// Whether aggregates are allowed at the cursor: not in `WHERE`, `ON`
     /// or `GROUP BY`.
     pub(super) fn aggregates_allowed(&self) -> bool {
-        !matches!(self.clause, Clause::Where | Clause::GroupBy)
+        !matches!(
+            self.clause(),
+            Some(Clause::Where | Clause::On | Clause::GroupBy)
+        )
     }
 
     /// Whether `name` is an aggregate or window function.
@@ -300,15 +303,5 @@ impl Completer<'_> {
     /// The family of the column a `VALUES` slot fills.
     fn inserted_type(&self, position: usize, column: Option<&str>) -> Option<Family> {
         Family::of(self.inserted_into(position, column)?.type_name)
-    }
-
-    /// Whether the cursor is on the right of `column = ` in a `SET` list:
-    /// the nearest `SET` or `WHERE` before it is a `SET`.
-    fn in_assignment(&self) -> bool {
-        let before = self.before();
-        (0..before.len())
-            .rev()
-            .find(|&index| before.is_any(index, &["SET", "WHERE"]))
-            .is_some_and(|clause| before.is(clause, "SET"))
     }
 }

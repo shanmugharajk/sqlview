@@ -18,9 +18,10 @@
 //! 2. `complete_in` finds the statement around the cursor
 //!    (`Statement::around`, which also steps into a trigger's body) and its
 //!    scope (`Statement::analyze`, see [`crate::scope`]): here the source
-//!    `sales.orders o` and the context `JoinedTable`.
-//! 3. `Completer::new` reads what the whole menu depends on once: the clause
-//!    the cursor is in (`next::clause`), the column a value is compared with
+//!    `sales.orders o`, the place `Tables` (from [`crate::clause::Place`],
+//!    the one answer to "which clause is the cursor in") and the context
+//!    `JoinedTable`.
+//! 3. `Completer::new` reads what the whole menu depends on once: the column a value is compared with
 //!    (`values::compared_column`), and the subqueries, CTEs and views seen
 //!    as tables (`derived_relations`).
 //! 4. `Completer::candidates` gathers: the grammar (`next::expected`) says
@@ -111,13 +112,14 @@ mod values;
 
 use std::ops::Range;
 
+use crate::clause::Clause;
 use crate::schema::{Relation, Schema};
 use crate::scope::{Context, Scope};
 use crate::tokens::Tokens;
 use crate::{Dialect, Token, TokenKind};
 use keyword_suggestions::{AFTER_TABLE_KEYWORDS, STARTING_KEYWORDS};
 use matching::rank;
-use next::{Clause, Next};
+use next::Next;
 use statement::Statement;
 
 /// One suggestion in the menu.
@@ -346,8 +348,6 @@ struct Completer<'a> {
     scope: &'a Scope,
     /// The statement's meaningful tokens: everything reads what's written through them.
     tokens: Tokens<'a>,
-    /// The clause the word being typed is in, which decides how columns rank.
-    clause: Clause,
     /// The column the word being typed is compared with or assigned to, if
     /// any: `status` in `WHERE o.status = |` and in `SET status = |`.
     compared: Option<values::ColumnRef>,
@@ -377,7 +377,6 @@ impl<'a> Completer<'a> {
             dialect,
             scope,
             tokens,
-            clause: next::clause(tokens, scope.prefix_start, dialect),
             compared: values::compared_column(tokens, scope.prefix_start),
             derived: Vec::new(),
             extra,
@@ -406,6 +405,7 @@ impl Completer<'_> {
         }
         let expected = next::expected(
             self.tokens,
+            self.scope.place,
             self.scope.prefix_start,
             &self.scope.prefix,
             self.dialect,
@@ -484,6 +484,7 @@ impl Completer<'_> {
             // clause only once two letters make the intent clear.
             Context::AfterTable if self.scope.prefix.chars().count() < 2 => Vec::new(),
             Context::AfterTable => self.keywords(AFTER_TABLE_KEYWORDS),
+            Context::Keyword => Vec::new(),
             Context::JoinCondition => [self.join_conditions(), self.columns()].concat(),
             Context::SharedColumns => self.shared_columns(),
             // A value the compared column allows, then its key's other end,
@@ -508,6 +509,11 @@ impl Completer<'_> {
 
 /// Reading what's written before the cursor.
 impl<'a> Completer<'a> {
+    /// The clause the word being typed is in.
+    fn clause(&self) -> Option<Clause> {
+        self.scope.place.clause()
+    }
+
     /// The statement's tokens before the word being typed.
     fn before(&self) -> Tokens<'a> {
         self.tokens.before(self.scope.prefix_start)
@@ -528,14 +534,27 @@ impl<'a> Completer<'a> {
         before.word(open.checked_sub(1)?)
     }
 
-    /// Whether the cursor starts a query's first sort key: right after its
-    /// `ORDER BY`, not in a window's or a call's.
-    fn starts_sort_keys(&self, before: Tokens) -> bool {
-        let follows_order_by = before
-            .len()
-            .checked_sub(1)
-            .is_some_and(|by| before.is(by, "BY") && before.preceded_by(by, "ORDER"));
+    /// Whether a word starting at byte `start` is a query's first sort key:
+    /// right after its `ORDER BY`, not a window's or a call's.
+    fn starts_sort_keys(&self, start: usize) -> bool {
+        let place = self.scope.place;
+        let follows_order_by =
+            place.is(Clause::OrderBy) && place.keyword() == self.tokens.last_before(start);
         follows_order_by && self.enclosing_function().is_none()
+    }
+
+    /// Whether a value at the cursor is assigned to a column, not compared
+    /// with one: `SET a = |`, not `SET a = CASE WHEN b = |`.
+    fn in_assignment(&self) -> bool {
+        let place = self.scope.place;
+        let Some(set) = place.keyword().filter(|_| place.is(Clause::Set)) else {
+            return false;
+        };
+        let before = self.before();
+        !before
+            .same_level_before(before.len())
+            .take_while(|&index| index > set)
+            .any(|index| before.is_any(index, &["WHEN", "AND", "OR"]))
     }
 
     /// In `qualifier.|`, the qualifier's token index.

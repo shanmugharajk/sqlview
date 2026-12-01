@@ -6,6 +6,7 @@
 
 pub mod checks;
 mod classify;
+mod clause;
 pub mod complete;
 mod danger;
 mod dialect;

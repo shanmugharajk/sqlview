@@ -37,6 +37,7 @@
 
 use std::ops::Range;
 
+use crate::clause::{Clause, Place, introduces_table};
 use crate::quoting::{inside_text_or_comment, is_closed};
 use crate::tokens::{TokenList, Tokens};
 use crate::{Dialect, Token, TokenKind, tokenize};
@@ -84,6 +85,8 @@ pub struct Scope {
     /// operation is its own query, with its own select list.
     pub selected: Vec<Selected>,
     pub context: Context,
+    /// Where the cursor is: the statement's verb and the clause around the cursor.
+    pub(crate) place: Place,
     /// The parenthesis group the cursor is in (the whole statement at the top level).
     pub cursor_group: Range<usize>,
     /// The part of the word being typed before the cursor, which suggestions are matched against.
@@ -205,6 +208,9 @@ pub enum Context {
     /// After `qualifier.`: the columns of that alias or table, or the
     /// tables of that schema.
     Member { qualifier: String },
+    /// Only a keyword the grammar expects, no name: after `VALUES`, `LIMIT`
+    /// or `WINDOW`.
+    Keyword,
     /// Inside a string or a comment: nothing to suggest.
     Nothing,
 }
@@ -258,10 +264,11 @@ pub(crate) fn analyze_lexed(
     let quiet = inside_text_or_comment(statement, lexed, cursor)
         || ends_a_number(tokens, cursor)
         || (!prefix.is_empty() && ends_a_number(tokens, prefix_start));
+    let place = Place::at(tokens, prefix_start);
     let context = if quiet {
         Context::Nothing
     } else {
-        reader.context_at(prefix_start)
+        reader.context_at(prefix_start, &place)
     };
 
     let lowercase_keywords = (0..tokens.len())
@@ -278,6 +285,7 @@ pub(crate) fn analyze_lexed(
         output_names,
         selected,
         context,
+        place,
         cursor_group,
         prefix,
         prefix_start,
@@ -822,71 +830,9 @@ impl<'a> ScopeReader<'a> {
         sources
     }
 
-    /// Whether the keyword at `index` is followed by a table: `FROM`, `JOIN`,
-    /// `UPDATE`, `INTO`, or `USING` in a `DELETE` or `MERGE`. Not `IS DISTINCT FROM`,
-    /// `ON CONFLICT DO UPDATE` or `FOR UPDATE`, which only look like it.
+    /// Whether the keyword at `index` is followed by a table.
     fn introduces_table(&self, index: usize) -> bool {
-        let previous_is = |keyword| self.tokens.preceded_by(index, keyword);
-        if self.tokens.is(index, "FROM") {
-            // `IS [NOT] DISTINCT FROM`, but not `SELECT DISTINCT FROM t`.
-            let is_distinct_from = previous_is("DISTINCT")
-                && index >= 2
-                && self.tokens.is_any(index - 2, &["IS", "NOT"]);
-            // Nor the `FROM` of `extract(year FROM …)`, `substring(… FROM …)`, …
-            let in_a_call = self.opener_of(index).is_some_and(|opener| {
-                self.tokens.is_any(
-                    opener,
-                    &["EXTRACT", "SUBSTRING", "TRIM", "OVERLAY", "POSITION"],
-                )
-            });
-            !is_distinct_from && !in_a_call
-        } else if self.tokens.is(index, "UPDATE") {
-            // Not `DO UPDATE`, `FOR UPDATE`, a `MERGE`'s `THEN UPDATE`, or a
-            // trigger's event (`AFTER UPDATE OF …`).
-            !previous_is("DO")
-                && !previous_is("THEN")
-                && !previous_is("FOR")
-                && !previous_is("BEFORE")
-                && !previous_is("AFTER")
-                && !previous_is("OF")
-                && !self.tokens.is(index + 1, "OF")
-                && !self.tokens.is(index + 1, "ON")
-        } else if self.tokens.is(index, "USING") {
-            // Not a join's `USING (shared columns)`.
-            let lists_columns = self.tokens.kind(index + 1) == Some(TokenKind::OpenParen)
-                && !self.tokens.is_any(index + 2, &["SELECT", "WITH", "VALUES"]);
-            self.statement_is_any(&["DELETE", "MERGE"]) && !lists_columns
-        } else if self.tokens.is(index, "ON") {
-            self.names_indexed_table(index) || self.names_granted_table(index)
-        } else if self.tokens.is(index, "TABLE") {
-            previous_is("ALTER") || previous_is("LOCK")
-        } else if self.tokens.is_any(index, MAINTENANCE) {
-            // `VACUUM [FULL] [ANALYZE] t`: the last of the leading words.
-            self.tokens.is_any(0, &["VACUUM", "ANALYZE"])
-                && !self.tokens.is_any(index + 1, MAINTENANCE)
-        } else {
-            self.tokens
-                .is_any(index, &["JOIN", "INTO", "TRUNCATE", "REFERENCES", "COPY"])
-        }
-    }
-
-    /// The word just before the `(` whose group holds token `index`, if any.
-    fn opener_of(&self, index: usize) -> Option<usize> {
-        self.tokens.enclosing_open(index)?.checked_sub(1)
-    }
-
-    /// Whether the `ON` at `index` names what a `GRANT` or `REVOKE` is about.
-    fn names_granted_table(&self, index: usize) -> bool {
-        self.tokens.is_any(0, &["GRANT", "REVOKE"])
-            && !(0..index).any(|before| self.tokens.is(before, "ON"))
-    }
-
-    /// Whether the `ON` at `index` names the table of a `CREATE INDEX` or
-    /// `CREATE TRIGGER`: the statement's first `ON`, not one in a trigger's body.
-    fn names_indexed_table(&self, index: usize) -> bool {
-        self.tokens.is(0, "CREATE")
-            && (0..index).any(|before| self.tokens.is_any(before, &["INDEX", "TRIGGER"]))
-            && !(0..index).any(|before| self.tokens.is(before, "ON"))
+        introduces_table(self.tokens, index, self.verb)
     }
 
     /// The byte range between the `(` at `open` and the `)` at `close`.
@@ -1020,8 +966,9 @@ impl<'a> ScopeReader<'a> {
         }
     }
 
-    /// What the cursor at byte `offset` (the start of the word being typed) is about to type.
-    fn context_at(&self, offset: usize) -> Context {
+    /// What the cursor at byte `offset` (the start of the word being typed),
+    /// in the clause `place` says, is about to type.
+    fn context_at(&self, offset: usize, place: &Place) -> Context {
         let Some(previous) = self.tokens.last_before(offset) else {
             return Context::Statement;
         };
@@ -1047,79 +994,37 @@ impl<'a> ScopeReader<'a> {
         if only_a_table {
             return Context::Table;
         }
-        if self.tokens.is(previous, "ON")
-            || (self.tokens.is(previous, "AND") && self.in_join_condition(previous))
-        {
+        let starts_a_condition = self.tokens.is(previous, "ON")
+            || (self.tokens.is(previous, "AND") && place.is(Clause::On));
+        if starts_a_condition {
             return Context::JoinCondition;
         }
 
-        self.clause_context(previous)
+        self.clause_context(previous, place)
     }
 
-    /// What the clause the cursor is in takes, looking back through its
-    /// parenthesis group from token `previous`, the last before the cursor.
-    fn clause_context(&self, previous: usize) -> Context {
-        let mut since_clause = 0usize;
-        for index in self.tokens.same_level_before(previous + 1) {
-            if self.introduces_table(index) {
-                // `FROM a, |` wants a table; `FROM orders o |` wants a keyword.
-                return if self.tokens.kind(previous) == Some(TokenKind::Comma) {
-                    Context::Table
-                } else {
-                    Context::AfterTable
-                };
+    /// What the cursor's clause takes, `previous` being the token before the cursor.
+    fn clause_context(&self, previous: usize, place: &Place) -> Context {
+        match place.clause() {
+            // `FROM a, |` wants a table; `FROM orders o |` wants a keyword.
+            Some(Clause::Tables) if self.tokens.kind(previous) == Some(TokenKind::Comma) => {
+                Context::Table
             }
-            if self.tokens.is_any(index, TAKE_COLUMNS) {
-                return Context::Column;
-            }
-            since_clause += 1;
+            Some(Clause::Tables) => Context::AfterTable,
+            Some(Clause::Values | Clause::Count | Clause::Window) => Context::Keyword,
+            Some(_) => Context::Column,
+            None => match self.tokens.enclosing_open(previous + 1) {
+                Some(open) if self.tokens.preceded_by(open, "USING") => Context::SharedColumns,
+                Some(_) => Context::Column,
+                // Nothing written at this level yet: a new statement.
+                None if self.tokens.same_level_before(previous + 1).next().is_none() => {
+                    Context::Statement
+                }
+                None => Context::Column,
+            },
         }
-        if let Some(open) = self.tokens.enclosing_open(previous + 1) {
-            return if self.tokens.preceded_by(open, "USING") {
-                Context::SharedColumns
-            } else {
-                Context::Column
-            };
-        }
-        if since_clause == 0 {
-            Context::Statement
-        } else {
-            Context::Column
-        }
-    }
-
-    /// Whether the token at `index` is part of a join's `ON` condition: the
-    /// nearest clause keyword before it, at the same nesting, is `ON`.
-    fn in_join_condition(&self, index: usize) -> bool {
-        self.tokens
-            .same_level_before(index)
-            .find(|&previous| {
-                self.tokens.is_any(
-                    previous,
-                    &["ON", "WHERE", "SELECT", "JOIN", "FROM", "HAVING", "SET"],
-                )
-            })
-            .is_some_and(|clause| self.tokens.is(clause, "ON"))
     }
 }
-
-/// Keywords whose clause takes columns, read back from the cursor.
-const TAKE_COLUMNS: &[&str] = &[
-    "ON",
-    "SELECT",
-    "WHERE",
-    "AND",
-    "OR",
-    "BY",
-    "HAVING",
-    "SET",
-    "WHEN",
-    "THEN",
-    "ELSE",
-    "USING",
-    "RETURNING",
-    "NOT",
-];
 
 /// The columns `CREATE TABLE t (…)` defines, its `(` at token `open`: each
 /// item's first name, but for table constraints.
@@ -1218,9 +1123,6 @@ fn ends_a_number(tokens: Tokens, cursor: usize) -> bool {
                 && token.range.end == cursor
         })
 }
-
-/// The words that can lead a `VACUUM` or `ANALYZE` before its table.
-const MAINTENANCE: &[&str] = &["VACUUM", "ANALYZE", "FULL", "FREEZE", "VERBOSE"];
 
 #[cfg(test)]
 mod tests {

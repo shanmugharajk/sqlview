@@ -5,13 +5,13 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::next::Clause;
 use super::preferences::Family;
 use super::sources::innermost_group;
 use super::tables::relation_kind;
 use super::values::ColumnRef;
 use super::{ColumnOf, Completer, Names, Suggestion, SuggestionKind};
 use crate::TokenKind;
+use crate::clause::Clause;
 use crate::schema::Relation;
 use crate::scope::{Source, SourceRelation};
 use crate::tokens::Tokens;
@@ -240,11 +240,13 @@ impl<'a> Completer<'a> {
     /// already selected go last; in `GROUP BY`, the selected ones come first;
     /// `ORDER BY` can also use the select list's own names (`headcount`).
     fn order_for_clause(&self, mut suggestions: Vec<Suggestion>) -> Vec<Suggestion> {
-        match self.clause {
+        match self.clause() {
             // A column is rarely selected twice.
-            Clause::Select => suggestions.sort_by_key(|suggestion| self.is_selected(suggestion)),
+            Some(Clause::Select) => {
+                suggestions.sort_by_key(|suggestion| self.is_selected(suggestion))
+            }
             // `GROUP BY` needs the selected columns; one grouped by already isn't wanted again.
-            Clause::GroupBy => {
+            Some(Clause::GroupBy) => {
                 let grouped = self.listed_since_by();
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
@@ -252,18 +254,18 @@ impl<'a> Completer<'a> {
                     (is_grouped, !self.is_selected(suggestion))
                 });
             }
-            Clause::OrderBy if self.starts_sort_keys(self.before()) => {
+            Some(Clause::OrderBy) if self.starts_sort_keys(self.scope.prefix_start) => {
                 self.order_first_sort_key(&mut suggestions);
             }
             // Those already sorted by last.
-            Clause::OrderBy => {
+            Some(Clause::OrderBy) => {
                 let sorted = self.listed_since_by();
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
                     sorted.iter().any(|done| done.eq_ignore_ascii_case(name))
                 });
             }
-            Clause::Where | Clause::Having | Clause::Other => {}
+            _ => {}
         }
         suggestions
     }
@@ -303,14 +305,11 @@ impl<'a> Completer<'a> {
         suggestions.splice(0..0, output_only);
     }
 
-    /// The columns already listed since the `BY` the cursor follows:
-    /// `GROUP BY status, |` → `status`.
+    /// The columns already listed in the clause the cursor is in, since its
+    /// keyword: `GROUP BY status, |` → `status`.
     fn listed_since_by(&self) -> Vec<String> {
         let before = self.before();
-        let Some(by) = before
-            .same_level_before(before.len())
-            .find(|&index| before.is(index, "BY"))
-        else {
+        let Some(by) = self.scope.place.keyword() else {
             return Vec::new();
         };
         before
@@ -490,9 +489,8 @@ impl<'a> Completer<'a> {
         qualifier: &str,
         compared: Option<&ColumnRef>,
     ) {
-        let before = self.tokens.before(self.qualifier_start());
-        match self.clause {
-            Clause::Select => {
+        match self.clause() {
+            Some(Clause::Select) => {
                 let selected = &self.scope.selected;
                 suggestions.sort_by_key(|suggestion| {
                     let name = suggestion.column().unwrap_or_default();
@@ -501,12 +499,12 @@ impl<'a> Completer<'a> {
                         .any(|selected| selected.is(Some(qualifier), name))
                 });
             }
-            Clause::OrderBy if self.starts_sort_keys(before) => {
+            Some(Clause::OrderBy) if self.starts_sort_keys(self.qualifier_start()) => {
                 suggestions.sort_by_key(|suggestion| {
                     sort_key_rank(suggestion.column().unwrap_or_default(), &suggestion.detail)
                 });
             }
-            Clause::Where if compared.is_none() => {
+            Some(Clause::Where | Clause::On) if compared.is_none() => {
                 let with_values: Vec<&str> = relation
                     .map(|relation| {
                         relation
@@ -540,12 +538,7 @@ impl<'a> Completer<'a> {
     /// first, since a comparison usually matches like names.
     fn compared_name_first(&self, suggestions: &mut [Suggestion], qualifier: &str) {
         // In `SET a = NEW.|` it's an assignment, not a comparison: no reordering.
-        let before = self.tokens.before(self.qualifier_start());
-        let assigning = (0..before.len())
-            .rev()
-            .find(|&index| before.is_any(index, &["SET", "WHERE", "ON", "WHEN", "AND", "OR"]))
-            .is_some_and(|nearest| before.is(nearest, "SET"));
-        if assigning {
+        if self.in_assignment() {
             return;
         }
 

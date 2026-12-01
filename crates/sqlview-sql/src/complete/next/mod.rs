@@ -31,6 +31,9 @@
 //!    ends (`after_table` for `FROM`, `JOIN`, `UPDATE`, `INTO`); each picks
 //!    one of the `AFTER_*` lists below.
 //!
+//! Which clause the cursor is in isn't worked out here: the scope's
+//! [`crate::clause::Place`] says, and `Before::clause` reads it.
+//!
 //! Token positions here are indexes into the tokens before the cursor;
 //! `last` is the one just before the word being typed.
 
@@ -39,6 +42,7 @@ mod other_statements;
 
 pub(super) use other_statements::PRAGMAS;
 
+use crate::clause::{Clause, Place};
 use crate::tokens::Tokens;
 use crate::{Dialect, TokenKind, is_keyword};
 
@@ -81,18 +85,6 @@ pub(super) enum Next {
     Views,
     /// An attached database, for `DETACH`.
     Databases,
-}
-
-/// The clause a column is being written in, which changes how columns rank.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Clause {
-    Select,
-    /// `WHERE` or a join's `ON`: conditions on rows.
-    Where,
-    Having,
-    GroupBy,
-    OrderBy,
-    Other,
 }
 
 /// What a CTE's body, `WITH name AS (|`, starts with.
@@ -237,42 +229,31 @@ struct Before<'a> {
     tokens: Tokens<'a>,
     /// The statement's own verb, past `EXPLAIN` and a `WITH` clause.
     verb: usize,
+    /// The clause the cursor is in.
+    place: Place,
     dialect: Dialect,
 }
 
 /// What the grammar expects at byte `at` of `statement`, where `typed` is
-/// the word being typed. `None` when the scope's context should decide.
+/// the word being typed and `place` says where `at` is. `None` when the
+/// scope's context should decide.
 pub(super) fn expected(
     statement: Tokens,
+    place: Place,
     at: usize,
     typed: &str,
     dialect: Dialect,
 ) -> Option<Next> {
-    Before::new(statement, at, dialect).expected(typed)
-}
-
-/// The clause the cursor is writing in, at the cursor's parenthesis depth.
-pub(super) fn clause(statement: Tokens, at: usize, dialect: Dialect) -> Clause {
-    let before = Before::new(statement, at, dialect);
-    let is = |index: usize, keyword: &str| before.tokens.is(index, keyword);
-    let follows = |index: usize, keyword: &str| before.tokens.preceded_by(index, keyword);
-    match before.clause() {
-        Some(index) if is(index, "SELECT") || is(index, "DISTINCT") => Clause::Select,
-        Some(index) if is(index, "BY") && follows(index, "GROUP") => Clause::GroupBy,
-        Some(index) if is(index, "BY") && follows(index, "ORDER") => Clause::OrderBy,
-        Some(index) if is(index, "WHERE") || is(index, "ON") => Clause::Where,
-        Some(index) if is(index, "HAVING") => Clause::Having,
-        _ => Clause::Other,
-    }
+    Before::new(statement, place, at, dialect).expected(typed)
 }
 
 impl<'a> Before<'a> {
-    /// The statement's tokens that end by byte `at`.
-    fn new(statement: Tokens<'a>, at: usize, dialect: Dialect) -> Self {
-        let tokens = statement.before(at);
+    /// The statement's tokens that end by byte `at`, which `place` is for.
+    fn new(statement: Tokens<'a>, place: Place, at: usize, dialect: Dialect) -> Self {
         Before {
-            tokens,
-            verb: tokens.main_verb(),
+            tokens: statement.before(at),
+            verb: place.verb,
+            place,
             dialect,
         }
     }
@@ -305,11 +286,13 @@ impl<'a> Before<'a> {
             .or_else(|| self.in_statement_part(&word, last, typed))
     }
 
-    /// `WINDOW w |`: its definition follows.
+    /// `WINDOW w |` or `WINDOW v AS (…), w |`: its definition follows.
     fn after_window_name(&self, last: usize) -> Option<Next> {
-        self.tokens
-            .preceded_by(last, "WINDOW")
-            .then_some(Next::Only(&["AS"]))
+        let names_window = self.tokens.preceded_by(last, "WINDOW")
+            || (self.place.is(Clause::Window)
+                && last > 0
+                && self.tokens.kind(last - 1) == Some(TokenKind::Comma));
+        names_window.then_some(Next::Only(&["AS"]))
     }
 
     /// `extract(|` names a date field, and `extract(year |` reads it `FROM` a value.
@@ -498,7 +481,8 @@ impl<'a> Before<'a> {
                 ],
             );
         let renaming = self.tokens.is(last, "TO") && self.mentions("RENAME");
-        let naming_window = self.tokens.is(last, "WINDOW");
+        let naming_window = self.tokens.is(last, "WINDOW")
+            || (self.place.is(Clause::Window) && self.tokens.kind(last) == Some(TokenKind::Comma));
         // `WITH a AS (…), |`: the next CTE's name.
         let next_cte = self.tokens.kind(last) == Some(TokenKind::Comma)
             && self.tokens.depth(last) == 0
@@ -702,6 +686,10 @@ impl<'a> Before<'a> {
         while self.tokens.is_any(index, &["LATERAL", "ONLY"]) {
             index += 1;
         }
+        // SQLite's `UPDATE OR IGNORE t`.
+        if self.tokens.is(index, "OR") {
+            index += 2;
+        }
         if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
             index = self.tokens.matching(index)? + 1;
         } else {
@@ -768,45 +756,9 @@ impl<'a> Before<'a> {
         }
     }
 
-    /// The clause keyword governing the end, at the end's depth: the nearest
-    /// `SELECT`, `FROM`, `WHERE`, `BY`, … before it, not inside parentheses.
+    /// The keyword of the clause the end is in ([`crate::clause`]).
     fn clause(&self) -> Option<usize> {
-        const CLAUSES: &[&str] = &[
-            "SELECT",
-            "DISTINCT",
-            "FROM",
-            "JOIN",
-            "WHERE",
-            "HAVING",
-            "ON",
-            "USING",
-            "SET",
-            "VALUES",
-            "INTO",
-            "UPDATE",
-            "RETURNING",
-            "LIMIT",
-            "OFFSET",
-            "BY",
-            "WINDOW",
-        ];
-        self.tokens
-            .same_level_before(self.tokens.len())
-            .filter(|&index| self.tokens.is_any(index, CLAUSES))
-            // `SELECT DISTINCT` is the select list, `DISTINCT ON (…)` part of
-            // it; `IS DISTINCT FROM` isn't a clause.
-            .find(|&index| {
-                if self.tokens.is(index, "ON") && self.tokens.preceded_by(index, "DISTINCT") {
-                    return false;
-                }
-                let distinct_alone =
-                    self.tokens.is(index, "DISTINCT") && !self.tokens.preceded_by(index, "SELECT");
-                let is_distinct_from = self.tokens.is(index, "FROM")
-                    && self.tokens.preceded_by(index, "DISTINCT")
-                    && index >= 2
-                    && self.tokens.is_any(index - 2, &["IS", "NOT"]);
-                !distinct_alone && !is_distinct_from
-            })
+        self.place.keyword()
     }
 
     /// Whether token `index` finishes an operand: a name, a literal, `)`,
