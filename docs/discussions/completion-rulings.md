@@ -29,6 +29,7 @@ Three blind reviewers wrote 884 completion cases ([how](../experiments/testing-c
 | `INSERT INTO t (|` | A generated integer key last. | It's almost never written by hand. (Overturned earlier cases that expected `id` first.) |
 | `UPDATE t SET |` | Data columns first, keys last. | Keys rarely change. |
 | `a.x = |` where a key is declared on `x` | The key's other end first, whatever `x` is called. (Was: only for columns named `…_id`.) | The declared key says more than the name. Added after the [first-use audit](first-use-audit.md). |
+| "Already selected" (demoted in a select list) | Only what the cursor's own query selects, each side of a set operation separately; after `alias.`, only what was selected bare or from that alias. | `SELECT o.id, c.|` hasn't selected `c.id`; a union's second side hasn't selected anything yet. |
 | `LIMIT |`, `OFFSET |` | No menu. | A number goes there; no column or function does. |
 | `ESCAPE` | Only after a `LIKE` or `ILIKE` pattern. | It means nothing after any other comparison. |
 | A blank line between two statements with no `;` | Ends the first only where the next word can't continue it (a second `SELECT`, not `UNION` or a CTE's own statement). | People separate statements with blank lines; a trigger body or a `WITH` must not be cut in two. |

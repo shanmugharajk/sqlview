@@ -8,7 +8,7 @@ sqlview was written by AI agents. This page lists what has been checked, and how
 
 | Area | How it's checked |
 |---|---|
-| **Completion** | A corpus of 1,344 cases, much of it written blind (by agents that hadn't seen the code) and the rest from probing long, nested SQL, in `crates/sqlview-sql/tests/completion/`; 1,340 pass, and the four that don't are recorded gaps. A fuzz test types awkward text (multibyte characters, unclosed quotes and brackets) at every case's cursor and checks completion never crashes. |
+| **Completion** | A corpus of 1,362 cases, much of it written blind (by agents that hadn't seen the code) and the rest from probing long, nested SQL, in `crates/sqlview-sql/tests/completion/`; 1,359 pass, and the three that don't are recorded as declined. A fuzz test types awkward text (multibyte characters, unclosed quotes and brackets) at every case's cursor and checks completion never crashes. |
 | **SQLite and Postgres drivers** | Tests against real databases: types, cancelling, results cut off by size, transactions, a lost connection, the schema each one loads. The Postgres tests run against a local development server and are skipped without one. |
 | **Row editing** | The SQL a commit runs is tested statement by statement; the commit itself runs against real SQLite and Postgres databases, including a stale row (everything rolls back), a commit inside the user's own transaction, typed keys in untyped SQLite columns, JSON columns, and backslashes with `standard_conforming_strings` off. |
 | **Destructive-statement detection** | Tests of what counts as destroying data and what doesn't, including CTEs, `EXPLAIN ANALYZE`, quoted names and SQL that only looks dangerous. |
@@ -31,4 +31,4 @@ No one has yet used sqlview by hand end to end. In particular, nothing here has 
 - Startup is about 2 ms over its budget ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)), and connecting to SQLite sits at its budget's edge, over it in some runs ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md)).
 - Temporary tables and attached databases made in a tab don't appear in its tree or completion.
 - Binary values can't be edited. Multi-line values are edited in the row panel, not in the grid's cells.
-- A table's tab pages with `OFFSET`, which slows far into a very large table, and shows no total row count.
+- A table sorted by a column other than its key pages with `OFFSET`, which slows far into a very large table.

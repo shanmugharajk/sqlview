@@ -144,7 +144,8 @@ Used as a newcomer would, and reshaped where that hurt ([first-use audit](../dis
 - ✅ Run the whole script (⌘⇧↩); Commit and Rollback buttons while a transaction is open
 - ✅ A full menu bar (Edit, Query, View), a sidebar that resizes and hides (⌘B), a tab strip that scrolls, notices for window-level messages
 - ✅ A regression the reshaping brought (8 ms on a new tab's first frame) found and removed ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md))
-- ✅ Completion on complex SQL: definitions, `MERGE`, `COPY`, settings and grants, function bodies, statements behind `WITH` and `EXPLAIN`, blank-line-separated statements; the corpus grew from 995 to 1,344 cases
+- ✅ Tables page by key, count rows on request; query results sort by a click; connections can be named
+- ✅ Completion on complex SQL: definitions, `MERGE`, `COPY`, settings and grants, function bodies, statements behind `WITH` and `EXPLAIN`, blank-line-separated statements; the corpus grew from 995 to 1,362 cases
 
 ## M9 · Release 🚧
 

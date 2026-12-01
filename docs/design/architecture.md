@@ -98,7 +98,7 @@ Large values (long text, big `bytea`) are stored in full up to a per-value limit
 
 We never rewrite the user's SQL: no appended `LIMIT`.
 
-**A table's tab is the exception that isn't one:** the query that shows a table is ours, so it reads a page of 1,000 rows, ordered by the key so pages don't shuffle, with the user's filter as its `WHERE` and the clicked column as its order (`results/table_query.rs`). Opening a table costs a page however large the table is ([first-use audit](../discussions/first-use-audit.md)).
+**A table's tab is the exception that isn't one:** the query that shows a table is ours, so it reads a page of 1,000 rows, ordered by the key so pages don't shuffle and sought by the key of the row before it (`OFFSET` only where the order isn't the key's), with the user's filter as its `WHERE` and the clicked column as its order (`results/table_query.rs`). Opening a table costs a page however large the table is ([first-use audit](../discussions/first-use-audit.md)).
 
 ## Row editing
 

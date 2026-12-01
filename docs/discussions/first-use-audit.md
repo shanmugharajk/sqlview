@@ -58,10 +58,17 @@ The real app was driven offscreen ([how sqlview is verified](../design/verificat
 - The completion corpus went from 995 cases (992 passing) to 1,344 (1,340 passing), the new ones from this audit's probing. A keystroke on the 2,400-line script is unchanged within noise.
 - The offscreen run covers 33 screens per theme, up from 29, and asserts the new flows: a row-panel edit reaching the database, a filter, a second connection.
 
+## Follow-up, the same day
+
+The open questions this audit first left were closed rather than carried:
+
+- **A table pages by key.** While rows are in the key's order, the next page is `WHERE key > the last key shown`, answered from the key's index however deep. In another order, or with no key, it falls back to `OFFSET`.
+- **The row count is asked for, not assumed.** A first page that isn't full is the whole table and says so ("1–61 of 61"). Otherwise a Count button asks the database, beside the grid; the next page cancels a count still running rather than wait behind it.
+- **A query's results sort by a click**, in the grid, off the UI thread: the grid holds all of them. A table's tab still asks the database, since it holds one page. One setting in the grid says which of the two is in force, so edits (named by row position) never meet a reordered grid.
+- **A connection can be given a name** (Rename… in its menu); an empty name goes back to the database's own.
+- **"Already selected" in completion** now means selected by the query the cursor is in (each side of a `UNION` separately), and after `alias.` only what was selected bare or from that alias. That closed the recorded gap without changing the two pinned recursive-CTE cases.
+
 ## Open questions
 
-- Table tabs page with `OFFSET`, which slows far into a very large table. Paging by key would stay fast, at the cost of a fixed order.
-- A table tab's total row count isn't shown: counting is slow on a large Postgres table, and an estimate can mislead.
-- The second side of a `UNION` still demotes columns the first side selected. The better order conflicts with two pinned cases for recursive CTEs; it stays a recorded gap until they're reconciled.
-- Query results can't be sorted by a click; a table's can, because its tab writes the query.
-- The connection form has no name field: a connection is named after its database and host.
+- An export writes a result in the order it arrived, not the order a click sorted it into.
+- Paging by key needs the key's order; a table sorted by another column still pages with `OFFSET`.
