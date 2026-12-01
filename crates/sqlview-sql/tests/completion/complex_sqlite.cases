@@ -113,3 +113,77 @@ SELECT * FROM Track t WHERE EXISTS (SELECT 1 FROM Play p WHERE p.TrackId = |)
 first: t.TrackId
 SELECT * FROM Listener l JOIN "Order" o ON o.ListenerId = |
 first: l.ListenerId
+
+== Upserts and row values
+INSERT INTO Album (Title, ArtistId) VALUES ('x', 1) ON CONFLICT (AlbumId) |
+exactly: DO NOTHING, DO UPDATE SET, WHERE
+# SQLite has no ON CONSTRAINT.
+INSERT INTO Album (Title, ArtistId) VALUES ('x', 1) ON CONFLICT |
+exactly: DO NOTHING, DO UPDATE SET
+INSERT INTO Album (Title, ArtistId) VALUES ('x', 1) ON CONFLICT (AlbumId) DO UPDATE SET Title = excluded.|
+first: Title
+INSERT OR IGNORE INTO Album (Title, Format) VALUES ('x', |
+top: vinyl
+# A row assignment lists the table's columns, keys last as in `SET |`.
+UPDATE Track SET (|
+exactly: Title, Milliseconds, UnitPrice, Meta, TrackId, AlbumId
+UPDATE Track SET (Title, |
+exactly: Milliseconds, UnitPrice, Meta, TrackId, AlbumId
+
+== What can follow a finished predicate
+SELECT * FROM Track WHERE Title LIKE 'a%' |
+exactly: AND, OR, ESCAPE, GROUP BY, ORDER BY, LIMIT, UNION
+# GLOB takes no ESCAPE.
+SELECT * FROM Track WHERE Title GLOB '*a*' |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM Album WHERE Format = 'cd' |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+SELECT * FROM Album a WHERE a.Price BETWEEN 1 |
+exactly: AND
+SELECT * FROM Album a WHERE a.Price BETWEEN 1 AND 2 |
+exactly: AND, OR, GROUP BY, ORDER BY, LIMIT, UNION
+DELETE FROM Album WHERE Format IN ('cd', 'vinyl') |
+exactly: AND, OR, RETURNING
+
+== Windows
+SELECT sum(Seconds) OVER (PARTITION BY ListenerId ORDER BY PlayedAt DESC | FROM Play
+exactly: NULLS FIRST, NULLS LAST, ROWS, RANGE, GROUPS
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt ROWS BETWEEN 1 | FROM Play
+exactly: PRECEDING, FOLLOWING
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt ROWS BETWEEN 1 PRECEDING | FROM Play
+exactly: AND
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt ROWS UNBOUNDED PRECEDING | FROM Play
+exactly: EXCLUDE
+SELECT sum(Seconds) OVER (ORDER BY PlayedAt) | FROM Play
+exactly: FROM, AS
+SELECT count(*) FILTER (WHERE Device = |) FROM Play
+top: phone
+
+== Statements separated by blank lines, without semicolons
+SELECT * FROM Album\n\nSELECT | FROM Track
+first: TrackId
+not: Album.AlbumId
+not: Price
+SELECT * FROM Album a\n\nSELECT a.| FROM Artist a
+exactly: ArtistId, Name, Country, FormedYear
+PRAGMA foreign_keys = ON\n\nSELECT | FROM Artist
+first: ArtistId
+# A trigger's body keeps its header, blank lines or not.
+CREATE TRIGGER trg AFTER UPDATE ON Album BEGIN\n  UPDATE Track SET Title = NEW.Title WHERE AlbumId = OLD.AlbumId;\n\n  DELETE FROM Play WHERE TrackId = OLD.|;\nEND
+exactly: AlbumId, Title, ArtistId, ReleaseDate, Format, Price
+CREATE TRIGGER trg AFTER UPDATE ON Album BEGIN\n  UPDATE Track SET Title = NEW.Title WHERE AlbumId = OLD.AlbumId;\n\n  SELECT NEW.|;\nEND
+exactly: AlbumId, Title, ArtistId, ReleaseDate, Format, Price
+
+== Table-valued functions and built-in tables
+SELECT j.| FROM Track t, json_each(t.Meta) AS j
+exactly: key, value, type, atom, id, parent, fullkey, path
+SELECT * FROM Track t JOIN json_each(t.Meta) j WHERE j.ke|
+exactly: key
+SELECT * FROM Track t, json_each(t.|) AS j
+exactly: TrackId, AlbumId, Title, Milliseconds, UnitPrice, Meta
+SELECT p.| FROM pragma_table_info('Album') p
+exactly: cid, name, type, notnull, dflt_value, pk
+SELECT * FROM sqlite_master WHERE type = |
+top: table
+SELECT t.ro| FROM Track t
+exactly: rowid

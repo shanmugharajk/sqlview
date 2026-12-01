@@ -524,7 +524,9 @@ impl<'a> Before<'a> {
         if lists_values && !self.statement_is("MERGE") {
             return Some(Next::Values);
         }
-        if opener_is("CONFLICT") || self.is_insert_column_list(open) {
+        // `SET (a, b) = (…)` lists the table's columns like an insert does.
+        let assigns_a_row = opener_is("SET") && self.assigns_target_columns();
+        if opener_is("CONFLICT") || assigns_a_row || self.is_insert_column_list(open) {
             return Some(Next::TargetColumns {
                 listed: self.tokens.names_in(open + 1..last + 1),
             });
