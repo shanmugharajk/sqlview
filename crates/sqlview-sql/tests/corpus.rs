@@ -25,6 +25,10 @@
 //! - `not: X`     X is not offered
 //! - `exactly: A, B, C`  the whole menu, in order
 //! - `none`       no menu at all
+//! - `wants: A, B` what the menu is made of, in gather order, read without
+//!   the schema or the ranking: `columns`, `members(o)`, `expected(BY)`,
+//!   `nothing`. A case failing its `wants:` misread the position; one
+//!   passing it but failing the rest misordered or misfilled the menu.
 //! - `gap: why`   a known gap: reported, but doesn't fail the run
 //!
 //! `cargo test -p sqlview-sql --test corpus -- --nocapture` prints the scorecard;
@@ -35,7 +39,7 @@ use std::fs;
 use std::path::Path;
 
 use sqlview_sql::Dialect;
-use sqlview_sql::complete::{Suggestion, complete};
+use sqlview_sql::complete::{Suggestion, complete, wanted};
 use sqlview_sql::schema::{
     ColumnInfo, ForeignKey, Function, Namespace, Relation, RelationKind, Schema,
 };
@@ -135,7 +139,12 @@ fn probe() {
                 }
             })
             .collect();
-        println!("{}\n    {}", case.display(), shown.join("  ·  "));
+        println!(
+            "{}\n    wants: {}\n    {}",
+            case.display(),
+            case.wanted(&corpus),
+            shown.join("  ·  ")
+        );
     }
 }
 
@@ -164,6 +173,7 @@ enum Check {
     Not(String),
     Exactly(Vec<String>),
     Nothing,
+    Wants(String),
 }
 
 impl Corpus {
@@ -399,6 +409,7 @@ impl Check {
             "has" => Check::Has(value),
             "not" => Check::Not(value),
             "exactly" => Check::Exactly(value.split(", ").map(str::to_string).collect()),
+            "wants" => Check::Wants(value),
             "gap" => return Some(Err(value)),
             _ => return None,
         };
@@ -416,6 +427,18 @@ impl Case {
         let cursor = self.sql.find('|').expect("checked when parsing");
         let text = self.sql.replacen('|', "", 1);
         complete(&text, cursor, &corpus.schema, corpus.dialect).suggestions
+    }
+
+    /// What the menu at the case's cursor is made of, as a `wants:` line says it.
+    fn wanted(&self, corpus: &Corpus) -> String {
+        let cursor = self.sql.find('|').expect("checked when parsing");
+        let text = self.sql.replacen('|', "", 1);
+        let wanted = wanted(&text, cursor, corpus.dialect);
+        if wanted.is_empty() {
+            "nothing".to_string()
+        } else {
+            wanted.join(", ")
+        }
     }
 
     /// The menu's labels.
@@ -437,20 +460,27 @@ impl Case {
                 if labels.len() > 6 { ", …" } else { "" }
             )
         };
-        self.checks
-            .iter()
-            .filter_map(|check| {
-                let failed = match check {
-                    Check::First(label) => labels.first() != Some(label),
-                    Check::Top(label) => !labels.iter().take(3).any(|got| got == label),
-                    Check::Has(label) => !labels.contains(label),
-                    Check::Not(label) => labels.contains(label),
-                    Check::Exactly(expected) => labels != *expected,
-                    Check::Nothing => !labels.is_empty(),
-                };
-                failed.then(|| format!("{}: {}", check.describe(), shown()))
-            })
-            .collect()
+        let misread = self.checks.iter().filter_map(|check| match check {
+            Check::Wants(expected) => {
+                let got = self.wanted(corpus);
+                (got != *expected).then(|| format!("expected wants `{expected}`: got `{got}`"))
+            }
+            _ => None,
+        });
+        let misread: Vec<String> = misread.collect();
+        let checked = self.checks.iter().filter_map(|check| {
+            let failed = match check {
+                Check::First(label) => labels.first() != Some(label),
+                Check::Top(label) => !labels.iter().take(3).any(|got| got == label),
+                Check::Has(label) => !labels.contains(label),
+                Check::Not(label) => labels.contains(label),
+                Check::Exactly(expected) => labels != *expected,
+                Check::Nothing => !labels.is_empty(),
+                Check::Wants(_) => false,
+            };
+            failed.then(|| format!("{}: {}", check.describe(), shown()))
+        });
+        misread.into_iter().chain(checked).collect()
     }
 }
 
@@ -463,6 +493,7 @@ impl Check {
             Check::Not(label) => format!("expected no `{label}`"),
             Check::Exactly(labels) => format!("expected exactly [{}]", labels.join(", ")),
             Check::Nothing => "expected no menu".to_string(),
+            Check::Wants(wanted) => format!("expected wants `{wanted}`"),
         }
     }
 }
