@@ -184,21 +184,35 @@ pub fn complete(text: &str, cursor: usize, schema: &Schema, dialect: Dialect) ->
 
 /// Where a quoted name that the cursor is in, and that was never closed, ends.
 fn open_quote_ends(text: &str, lexed: &[Token], cursor: usize) -> Option<usize> {
-    let token = lexed.iter().find(|token| {
+    let at = lexed.iter().position(|token| {
         token.kind == TokenKind::QuotedIdentifier
             && token.range.start < cursor
             && cursor <= token.range.end
     })?;
-    if crate::quoting::is_closed(&text[token.range.clone()]) {
-        return None;
-    }
     let name_end = cursor
         + text[cursor..]
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_')
             .map(char::len_utf8)
             .sum::<usize>();
-    Some(name_end)
+    let token = &lexed[at];
+    let never_closed = !crate::quoting::is_closed(&text[token.range.clone()]);
+    (never_closed || closed_by_a_later_name(text, &lexed[at..], name_end)).then_some(name_end)
+}
+
+/// Whether the quoted name `quoted` starts with only looks closed: typed
+/// before other quoted names (`ua."dis| FROM "UserAccounts" ua`), it ends at
+/// the next one's opening quote, and the statement's last quote is left open.
+/// `name_end` is where the word at the cursor ends.
+fn closed_by_a_later_name(text: &str, quoted: &[Token], name_end: usize) -> bool {
+    let (Some(first), Some(last)) = (quoted.first(), quoted.last()) else {
+        return false;
+    };
+    let runs_past_the_word = name_end + 1 < first.range.end;
+    let last_quote_is_open = quoted.len() > 1
+        && last.kind == TokenKind::QuotedIdentifier
+        && !crate::quoting::is_closed(&text[last.range.clone()]);
+    runs_past_the_word && last_quote_is_open
 }
 
 /// Completions in `text`, which `lexed` holds the tokens of.

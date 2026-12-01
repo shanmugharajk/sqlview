@@ -651,3 +651,17 @@ DO $$\nBEGIN\n  UPDATE sales.orders SET |\nEND $$
 none
 SELECT $$ SELECT | FROM customers $$
 none
+
+== A quoted name typed before other quoted names
+# The open quote would otherwise pair with the next name's and hide the query.
+SELECT ua."| FROM "UserAccounts" ua
+exactly: userId, displayName
+SELECT ua."dis| FROM "UserAccounts" ua JOIN sessions s ON s."userId" = ua."userId"
+exactly: displayName
+SELECT * FROM "User| WHERE "userId" = 1
+first: UserAccounts
+SELECT s."us|, s.id FROM sessions s WHERE s."order" > 1
+exactly: userId
+# A closed name is still completed as it stands.
+SELECT ua."userId|" FROM "UserAccounts" ua
+exactly: userId
