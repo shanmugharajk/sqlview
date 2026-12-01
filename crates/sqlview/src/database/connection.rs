@@ -58,6 +58,11 @@ pub struct Connection {
     cached_schema: Option<Arc<Schema>>,
     /// Which names the queries run successfully here use, for completion.
     usage: Arc<Usage>,
+    /// Learning the usage again from the history; `None` when not.
+    relearning: Option<Task<()>>,
+    /// The statements run while relearning, which the history read may not
+    /// have held yet.
+    ran_while_relearning: Vec<String>,
     /// Reads the schema; `None` while closed.
     session: Option<SessionHandle>,
     /// Whether another saved connection has the same name, so this one's
@@ -138,6 +143,8 @@ impl Connection {
             schema: None,
             cached_schema: None,
             usage: Arc::default(),
+            relearning: None,
+            ran_while_relearning: Vec::new(),
             session: None,
             shares_its_name: false,
         }
@@ -170,21 +177,31 @@ impl Connection {
     /// Learns again, in the background, which names the queries run
     /// successfully here use: after connecting, and when the history is
     /// cleared or an entry forgotten, so completion forgets with it.
+    /// A newer relearn replaces one still running.
     pub fn learn_usage(&mut self, cx: &mut Context<Self>) {
-        let learning = query_history::usage(self.saved.key(), self.config.dialect(), cx);
-        cx.spawn(async move |this, cx| {
-            let usage = learning.await;
+        let dialect = self.config.dialect();
+        let learning = query_history::usage(self.saved.key(), dialect, cx);
+        self.ran_while_relearning.clear();
+        self.relearning = Some(cx.spawn(async move |this, cx| {
+            let mut usage = learning.await;
             let _ = this.update(cx, |this, cx| {
+                // A run recorded meanwhile could be counted twice, but never lost.
+                for sql in this.ran_while_relearning.drain(..) {
+                    usage.learn(&sql, dialect);
+                }
                 this.usage = Arc::new(usage);
+                this.relearning = None;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Learns the names a statement that just ran successfully uses.
     pub fn learn_from(&mut self, sql: &str, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.usage).learn(sql, self.config.dialect());
+        if self.relearning.is_some() {
+            self.ran_while_relearning.push(sql.to_string());
+        }
         cx.notify();
     }
 
