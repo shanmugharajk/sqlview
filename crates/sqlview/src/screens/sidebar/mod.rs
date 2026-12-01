@@ -51,11 +51,13 @@ struct Workspace {
 pub enum SidebarEvent {
     /// A new query tab on the connection.
     NewQuery(Entity<Connection>),
+    /// Close the connection, and every tab's session on it.
     Disconnect(Entity<Connection>),
     /// Give the connection a name of the user's own.
     RenameConnection(Entity<Connection>),
     /// Change a saved Postgres connection's settings.
     EditConnection(Entity<Connection>),
+    /// Forget the saved connection; only one with no tabs open offers it.
     RemoveConnection(Entity<Connection>),
     /// A table or view was picked: show its rows.
     OpenRelation {
@@ -70,6 +72,7 @@ pub enum SidebarEvent {
     },
     /// A file of the workspace was picked.
     OpenFile(PathBuf),
+    /// Stop working in the workspace folder.
     CloseWorkspace,
 }
 

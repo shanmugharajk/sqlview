@@ -30,11 +30,13 @@ pub enum KeychainChoice {
     Untouched,
 }
 
+/// Where the connection's own session, the one that reads its schema, is.
 #[derive(Clone, PartialEq, Eq)]
 pub enum State {
     Closed,
     Connecting,
     Open,
+    /// It couldn't connect, for this reason.
     Failed(String),
 }
 
