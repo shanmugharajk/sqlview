@@ -16,7 +16,7 @@ use gpui_kit::*;
 use sqlview_driver::Dialect;
 use sqlview_sql::statement_at;
 
-use crate::database::connection::{Connection, ConnectionList, State};
+use crate::database::connection::{Connection, ConnectionList, State, UsageLearned};
 use crate::editor::sql_completion::SqlCompletionProvider;
 use crate::editor::sql_highlighter::SqlHighlighter;
 use crate::screens::format::line_and_column;
@@ -49,7 +49,7 @@ pub struct QueryTab {
     pane: Entity<ResultsPane>,
     /// The connection's state as the toolbar last drew it.
     shown_state: State,
-    _following_connection: Subscription,
+    _following_connection: [Subscription; 2],
 }
 
 impl QueryTab {
@@ -91,7 +91,7 @@ impl QueryTab {
 
         completion.set_knowledge(connection.read(cx).completion_knowledge());
         let shown_state = connection.read(cx).state().clone();
-        let following = cx.observe(&connection, Self::follow_connection);
+        let following = Self::follow(&connection, cx);
         Self {
             connection,
             connections,
@@ -104,10 +104,18 @@ impl QueryTab {
         }
     }
 
-    /// Completion follows the connection's schema as it loads and reloads,
-    /// and the names its queries use as they're learned. Nothing on screen
-    /// changes with them, so the tab doesn't redraw: the frame that shows a
-    /// connection's tables stays cheap.
+    /// Follows `connection`: its state and schema as they change, and the
+    /// names its queries use as they're learned.
+    fn follow(connection: &Entity<Connection>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        [
+            cx.observe(connection, Self::follow_connection),
+            cx.subscribe(connection, Self::follow_usage),
+        ]
+    }
+
+    /// Completion follows the connection's schema as it loads and reloads.
+    /// Nothing on screen changes with it, so the tab doesn't redraw: the
+    /// frame that shows a connection's tables stays cheap.
     fn follow_connection(&mut self, connection: Entity<Connection>, cx: &mut Context<Self>) {
         let connection = connection.read(cx);
         self.completion
@@ -118,6 +126,17 @@ impl QueryTab {
             self.shown_state = connection.state().clone();
             cx.notify();
         }
+    }
+
+    /// Completion follows the names the connection's queries use.
+    fn follow_usage(
+        &mut self,
+        connection: Entity<Connection>,
+        _: &UsageLearned,
+        cx: &mut Context<Self>,
+    ) {
+        self.completion
+            .set_knowledge(connection.read(cx).completion_knowledge());
     }
 
     pub fn connection(&self) -> &Entity<Connection> {
@@ -136,7 +155,7 @@ impl QueryTab {
             .set_knowledge(connection.read(cx).completion_knowledge());
         highlight_as(&self.editor, self.dialect, cx);
         self.shown_state = connection.read(cx).state().clone();
-        self._following_connection = cx.observe(&connection, Self::follow_connection);
+        self._following_connection = Self::follow(&connection, cx);
         self.pane
             .update(cx, |pane, cx| pane.set_connection(connection.clone(), cx));
         self.connection = connection;

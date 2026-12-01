@@ -36,6 +36,13 @@ pub enum KeychainChoice {
     Untouched,
 }
 
+/// The connection learned which names its queries use. Nothing on screen
+/// shows that, so it's said to completion alone, not to everything that
+/// draws the connection.
+pub struct UsageLearned;
+
+impl EventEmitter<UsageLearned> for Connection {}
+
 /// Where the connection's own session, the one that reads its schema, is.
 #[derive(Clone, PartialEq, Eq)]
 pub enum State {
@@ -191,7 +198,7 @@ impl Connection {
                 }
                 this.usage = Arc::new(usage);
                 this.relearning = None;
-                cx.notify();
+                cx.emit(UsageLearned);
             });
         }));
     }
@@ -202,7 +209,7 @@ impl Connection {
         if self.relearning.is_some() {
             self.ran_while_relearning.push(sql.to_string());
         }
-        cx.notify();
+        cx.emit(UsageLearned);
     }
 
     pub fn saved(&self) -> &SavedConnection {
