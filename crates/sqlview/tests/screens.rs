@@ -226,6 +226,18 @@ fn main() {
             std::fs::read_to_string(&script).unwrap(),
             "SELECT count(*) FROM orders;\nSELECT 1;"
         );
+        // Tab takes the highlighted suggestion; with no menu open it indents.
+        screen.press("enter");
+        screen.type_text("SELECT * FROM orders o WHERE o.");
+        screen.press("tab");
+        screen.press("enter");
+        screen.press("tab");
+        screen.type_text("AND 1");
+        screen.press("cmd-s");
+        screen.settle();
+        let saved = std::fs::read_to_string(&script).unwrap();
+        let (_, typed) = saved.split_once("SELECT 1;\n").unwrap();
+        assert_eq!(typed, "SELECT * FROM orders o WHERE o.id\n  AND 1");
         screen.press("cmd-w");
         // A folder opens as the workspace: its .sql files, ready to open.
         screen.open_database(database_dir.path());

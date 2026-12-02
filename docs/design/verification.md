@@ -13,7 +13,7 @@ sqlview was written by AI agents. This page lists what has been checked, and how
 | **Row editing** | The SQL a commit runs is tested statement by statement; the commit itself runs against real SQLite and Postgres databases, including a stale row (everything rolls back), a commit inside the user's own transaction, typed keys in untyped SQLite columns, JSON columns, and backslashes with `standard_conforming_strings` off. |
 | **Destructive-statement detection** | Tests of what counts as destroying data and what doesn't, including CTEs, `EXPLAIN ANALYZE`, quoted names and SQL that only looks dangerous. |
 | **Hot exit, files and the store** | Racing saves, a corrupt manifest, closing the window right after typing, a file changed by another program, symlinks, read-only files. |
-| **The app's screens** | `crates/sqlview/tests/screens.rs` drives the real app offscreen (keystrokes, clicks, right-clicks) through 36 screens in both themes: opening a database, a table's tab and its filter, running queries, completion, the confirmation, history, tabs, a second connection, the home screen, hot exit, workspaces, `.sql` files, editing in the grid and in the row panel, and committing. Each flow asserts what it can (the database's contents after a commit, a file's contents after a save), and the screenshots are looked at. |
+| **The app's screens** | `crates/sqlview/tests/screens.rs` drives the real app offscreen (keystrokes, clicks, right-clicks) through 36 screens in both themes: opening a database, a table's tab and its filter, running queries, completion (including accepting a suggestion with Tab), the confirmation, history, tabs, a second connection, the home screen, hot exit, workspaces, `.sql` files, editing in the grid and in the row panel, and committing. Each flow asserts what it can (the database's contents after a commit, a file's contents after a save), and the screenshots are looked at. |
 | **Speed and memory** | `scripts/check-budgets.sh` measures startup, app size, idle memory and CPU, connecting, a million-row result and a completion keystroke against the [budgets](architecture.md#budgets-and-how-theyre-measured). |
 
 Every milestone also got an independent review by a separate model, which read the code and probed it against real files and databases; its findings and the fixes are in `docs/discussions/m*-code-review.md`.
@@ -29,7 +29,6 @@ No one has yet used sqlview by hand end to end. In particular, nothing here has 
 ## Known gaps
 
 - Startup sits at its 20 ms budget's edge, up to 2 ms over it in most runs, and 10–19 ms over when a saved tab is restored ([measuring startup in pairs](../experiments/measuring-startup-in-pairs.md)). Connecting to SQLite is at its budget's edge too, over it in some runs ([a symbol that cost a frame](../experiments/a-symbol-that-cost-a-frame.md)).
-- In the suggestions menu only Return accepts a suggestion; Tab doesn't.
 - Suggestions that learn from use, asking for the menu with Control-Space or Option-Escape, and writing out a `*` are covered by the completion corpus and unit tests, but the keys themselves haven't been pressed in the running app.
 - Temporary tables and attached databases made in a tab don't appear in its tree or completion.
 - Binary values can't be edited. Multi-line values are edited in the row panel, not in the grid's cells.

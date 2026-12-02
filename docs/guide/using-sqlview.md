@@ -69,7 +69,7 @@ A query tab is an editor on top and results below.
 
 ## Suggestions as you type
 
-sqlview suggests what can come next: tables after `FROM`, a table's columns after its alias and a dot, keywords where the grammar expects them. The arrow keys move through the menu, Return accepts the highlighted suggestion, and Escape closes it.
+sqlview suggests what can come next: tables after `FROM`, a table's columns after its alias and a dot, keywords where the grammar expects them. The arrow keys move through the menu, Return or Tab accepts the highlighted suggestion, and Escape closes it. With no menu open, Tab indents as usual.
 
 The suggestions come from the database's structure, which sqlview reads once when you connect and remembers. So they cover every table, not just the ones you've opened, and they work before a reopened tab has connected.
 
@@ -172,6 +172,7 @@ How a commit keeps your data safe:
 | | ⇧⌥F | Format |
 | | ⌘Y | History |
 | | ⌃Space or ⌥Escape | Show suggestions |
+| | ↩ or Tab | Accept the highlighted suggestion |
 | | ⌘S | Save as a `.sql` file |
 | | ⇧⌘S | Save as… |
 | Results and tables | Space | Show the selected row as a form |

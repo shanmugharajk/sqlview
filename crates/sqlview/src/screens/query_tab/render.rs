@@ -24,6 +24,7 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::cancel_query))
             .on_action(cx.listener(Self::format_sql))
             .on_action(cx.listener(Self::toggle_history))
+            .on_action(cx.listener(Self::accept_suggestion))
             .size_full()
             .flex()
             .flex_col()

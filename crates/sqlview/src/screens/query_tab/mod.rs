@@ -11,7 +11,7 @@ mod render;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::base::input::{EditorState, InputEvent, InputHighlighter};
+use gpui_kit::base::input::{EditorState, Enter, InputEvent, InputHighlighter};
 use gpui_kit::*;
 use sqlview_driver::Dialect;
 use sqlview_sql::statement_at;
@@ -22,9 +22,17 @@ use crate::editor::sql_highlighter::SqlHighlighter;
 use crate::screens::format::line_and_column;
 use crate::screens::history_panel::{HistoryPanel, Picked};
 use crate::screens::results_pane::{Origin, Request, ResultsPane};
-use crate::shell::actions::{CancelQuery, FormatSql, RunAll, RunQuery, ShowHistory};
+use crate::shell::actions::{
+    AcceptSuggestion, CancelQuery, FormatSql, RunAll, RunQuery, ShowHistory,
+};
 
 const TOOLBAR_HEIGHT: Pixels = px(40.);
+
+/// The editor's plain Return, which takes the highlighted suggestion.
+const RETURN: Enter = Enter {
+    secondary: false,
+    shift: false,
+};
 
 /// What the window wants to know about a tab.
 pub enum QueryTabEvent {
@@ -267,6 +275,27 @@ impl QueryTab {
                 editor.replace(sqlview_sql::format::format(&selected, dialect), window, cx);
             }
         });
+    }
+
+    /// Tab: takes the highlighted suggestion as Return does. With no menu
+    /// open the key carries on to the editor, which indents.
+    fn accept_suggestion(
+        &mut self,
+        _: &AcceptSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let accepted = self.editor.update(cx, |editor, cx| {
+            let menu_is_open = editor.completion_menu_state().open;
+            menu_is_open && editor.route_overlay_action(Box::new(RETURN), window, cx)
+        });
+
+        // The menu passes every key on once it has acted: this one ends here.
+        if accepted {
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
     }
 
     /// ⌘Y: opens the history in place of the results, or closes it.

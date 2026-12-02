@@ -22,6 +22,8 @@ actions!(
         FormatSql,
         /// Show the queries run on this database, or hide them.
         ShowHistory,
+        /// Take the highlighted suggestion; with no menu open, indent.
+        AcceptSuggestion,
         /// Copy the selected cell, row or column of the results.
         CopySelection,
         /// Show the row under the context menu or the selection as a form
@@ -95,6 +97,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-space", ShowCompletions, Some("QueryTab > Input")),
         // Control-Space switches input source for some: Option-Escape asks too.
         KeyBinding::new("alt-escape", ShowCompletions, Some("QueryTab > Input")),
+        // The editor takes a suggestion with Return alone: Tab takes it too.
+        KeyBinding::new("tab", AcceptSuggestion, Some("QueryTab > Input")),
         KeyBinding::new("cmd-c", CopySelection, Some("ResultsPane > DataTable")),
         KeyBinding::new("space", ShowRow, Some("ResultsPane > DataTable")),
         // In a table's grid, ⌘S commits its edits (in the editor it saves the file).

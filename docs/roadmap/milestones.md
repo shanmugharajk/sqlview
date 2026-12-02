@@ -69,7 +69,7 @@ The feature sqlview has to win on, measured by blind reviewers ([how](../experim
 - ✅ A select list's `*` written out as its columns, on Control-Space (Edit › Show Suggestions)
 - ✅ Built-in functions show their arguments, as the database's own do; one that takes none is written whole (`now()`)
 - ✅ A reference column two tables share (`tenant_id`) offered as a join condition, behind every key; views, CTEs and subqueries guessed from like tables; key hints (`SET`'s keys last) follow guessed keys too
-- ✅ The columns `SET` assigns ranked by use; Option-Escape asks for suggestions as Control-Space does; SQLite's built-in signatures checked against the bundled SQLite
+- ✅ The columns `SET` assigns ranked by use; Option-Escape asks for suggestions as Control-Space does; Tab accepts the highlighted suggestion as Return does; SQLite's built-in signatures checked against the bundled SQLite
 
 ## Design pass ✅
 
