@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 use crate::Dialect;
+use crate::quoting::quoted_len;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -54,7 +55,6 @@ impl Token {
 /// Splits `text` into tokens that cover it completely, in order.
 pub fn tokenize(text: &str, dialect: Dialect) -> Vec<Token> {
     let mut lexer = Lexer {
-        text,
         bytes: text.as_bytes(),
         position: 0,
         dialect,
@@ -74,7 +74,6 @@ pub fn tokenize(text: &str, dialect: Dialect) -> Vec<Token> {
 const OPERATOR_CHARS: &[u8] = b"+-*/<>=~!@#%^&|`?:";
 
 struct Lexer<'a> {
-    text: &'a str,
     bytes: &'a [u8],
     position: usize,
     dialect: Dialect,
@@ -85,44 +84,42 @@ impl Lexer<'_> {
     /// leaving `self.position` just past it.
     fn next_kind(&mut self) -> TokenKind {
         let current = self.bytes[self.position];
-        let next = self.peek(1);
-        match current {
-            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' => self.whitespace(),
-            b'-' if next == Some(b'-') => self.line_comment(),
-            b'/' if next == Some(b'*') => self.block_comment(),
-            b'\'' => self.quoted(b'\'', TokenKind::String),
-            b'"' => self.quoted(b'"', TokenKind::QuotedIdentifier),
-            b'`' if self.dialect.has_bracket_and_backtick_identifiers() => {
-                self.quoted(b'`', TokenKind::QuotedIdentifier)
+        match (current, self.peek(1)) {
+            (b'-', Some(b'-')) => self.line_comment(),
+            (b'/', Some(b'*')) => self.block_comment(),
+            (b'\'', _) => self.quoted(TokenKind::String),
+            (b'e' | b'E', Some(b'\'')) if self.dialect == Dialect::Postgres => {
+                self.quoted(TokenKind::String)
             }
-            b'[' if self.dialect.has_bracket_and_backtick_identifiers() => self.bracketed_name(),
-            b'e' | b'E' if self.dialect == Dialect::Postgres && next == Some(b'\'') => {
+            (b'"', _) => self.quoted(TokenKind::QuotedIdentifier),
+            (b'`' | b'[', _) if self.dialect.has_bracket_and_backtick_identifiers() => {
+                self.quoted(TokenKind::QuotedIdentifier)
+            }
+            (b'$', _) => self.dollar(),
+            (b'0'..=b'9', _) | (b'.', Some(b'0'..=b'9')) => self.number(),
+            (b'?', _) if self.dialect == Dialect::Sqlite => {
                 self.position += 1;
-                self.escape_string()
+                self.skip_while(|byte| byte.is_ascii_digit());
+                TokenKind::Parameter
             }
-            b'$' => self.dollar(),
-            b'0'..=b'9' => self.number(),
-            b'.' if next.is_some_and(|byte| byte.is_ascii_digit()) => self.number(),
-            b'?' => self.question_mark(),
-            b':' | b'@' if self.dialect == Dialect::Sqlite && next.is_some_and(is_word_start) => {
+            (b':' | b'@', _) if self.starts_sqlite_parameter() => {
                 self.position += 1;
                 self.skip_while(is_word_byte);
                 TokenKind::Parameter
             }
-            b'(' => self.single(TokenKind::OpenParen),
-            b')' => self.single(TokenKind::CloseParen),
-            b',' => self.single(TokenKind::Comma),
-            b';' => self.single(TokenKind::Semicolon),
-            b'.' => self.single(TokenKind::Dot),
-            byte if is_word_start(byte) => {
+            (b'(', _) => self.single(TokenKind::OpenParen),
+            (b')', _) => self.single(TokenKind::CloseParen),
+            (b',', _) => self.single(TokenKind::Comma),
+            (b';', _) => self.single(TokenKind::Semicolon),
+            (b'.', _) => self.single(TokenKind::Dot),
+            _ if current.is_ascii_whitespace() => self.whitespace(),
+            _ if is_word_start(current) => {
                 self.skip_while(is_word_byte);
                 TokenKind::Word
             }
-            byte if OPERATOR_CHARS.contains(&byte) => self.operator(),
-            _ => {
-                self.skip_one_char();
-                TokenKind::Unknown
-            }
+            _ if OPERATOR_CHARS.contains(&current) => self.operator(),
+            // Every non-ASCII byte belongs to a word, so unknowns take one byte.
+            _ => self.single(TokenKind::Unknown),
         }
     }
 
@@ -139,14 +136,6 @@ impl Lexer<'_> {
         while self.position < self.bytes.len() && keep_going(self.bytes[self.position]) {
             self.position += 1;
         }
-    }
-
-    fn skip_one_char(&mut self) {
-        let char_len = self.text[self.position..]
-            .chars()
-            .next()
-            .map_or(1, char::len_utf8);
-        self.position += char_len;
     }
 
     fn whitespace(&mut self) -> TokenKind {
@@ -179,45 +168,10 @@ impl Lexer<'_> {
         TokenKind::BlockComment
     }
 
-    /// A run quoted with `quote`, where a doubled quote stands for itself.
-    fn quoted(&mut self, quote: u8, kind: TokenKind) -> TokenKind {
-        self.position += 1;
-        while self.position < self.bytes.len() {
-            if self.bytes[self.position] == quote {
-                if self.peek(1) == Some(quote) {
-                    self.position += 2;
-                    continue;
-                }
-                self.position += 1;
-                break;
-            }
-            self.position += 1;
-        }
+    fn quoted(&mut self, kind: TokenKind) -> TokenKind {
+        let rest = &self.bytes[self.position..];
+        self.position += quoted_len(rest).unwrap_or(rest.len());
         kind
-    }
-
-    /// Postgres `E'…'`, where a backslash escapes the next character.
-    fn escape_string(&mut self) -> TokenKind {
-        self.position += 1;
-        while self.position < self.bytes.len() {
-            match self.bytes[self.position] {
-                b'\\' => self.position += 2,
-                b'\'' if self.peek(1) == Some(b'\'') => self.position += 2,
-                b'\'' => {
-                    self.position += 1;
-                    break;
-                }
-                _ => self.position += 1,
-            }
-        }
-        self.position = self.position.min(self.bytes.len());
-        TokenKind::String
-    }
-
-    fn bracketed_name(&mut self) -> TokenKind {
-        self.skip_while(|byte| byte != b']');
-        self.position = (self.position + 1).min(self.bytes.len());
-        TokenKind::QuotedIdentifier
     }
 
     /// `$1` parameters, SQLite `$name` parameters, or Postgres `$tag$` strings.
@@ -276,17 +230,6 @@ impl Lexer<'_> {
             }
         }
         TokenKind::Number
-    }
-
-    fn question_mark(&mut self) -> TokenKind {
-        if self.dialect == Dialect::Sqlite {
-            self.position += 1;
-            self.skip_while(|byte| byte.is_ascii_digit());
-            TokenKind::Parameter
-        } else {
-            // Postgres uses `?` only in operators such as `?|` for JSON.
-            self.operator()
-        }
     }
 
     fn operator(&mut self) -> TokenKind {
@@ -430,6 +373,26 @@ mod tests {
         assert_eq!(
             kinds("j ?| k", Dialect::Postgres)[1],
             (TokenKind::Operator, "?|")
+        );
+    }
+
+    #[test]
+    fn quote_boundaries_preserve_the_following_token() {
+        assert_eq!(
+            kinds(r"e'\猫''a\'';E'\", Dialect::Postgres),
+            vec![
+                (TokenKind::String, r"e'\猫''a\''"),
+                (TokenKind::Semicolon, ";"),
+                (TokenKind::String, r"E'\"),
+            ]
+        );
+        assert_eq!(
+            kinds("[猫]]`a``b`", Dialect::Sqlite),
+            vec![
+                (TokenKind::QuotedIdentifier, "[猫]"),
+                (TokenKind::Unknown, "]"),
+                (TokenKind::QuotedIdentifier, "`a``b`"),
+            ]
         );
     }
 

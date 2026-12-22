@@ -3,21 +3,43 @@
 
 use crate::{Token, TokenKind};
 
-/// Whether the cursor sits inside a string, a quoted name or a comment. The
+/// Whether the cursor sits inside a string or comment. The
 /// end of a line comment, or of a quote that was never closed, still counts.
 pub(crate) fn inside_text_or_comment(text: &str, tokens: &[Token], cursor: usize) -> bool {
     tokens.iter().any(|token| {
-        // A quoted name isn't here: completion works inside one, like a word.
-        let quoted = matches!(
-            token.kind,
-            TokenKind::String | TokenKind::LineComment | TokenKind::BlockComment
-        );
-        let open_at_end =
-            token.kind == TokenKind::LineComment || !is_closed(&text[token.range.clone()]);
-        quoted
-            && token.range.start < cursor
-            && (cursor < token.range.end || (open_at_end && cursor == token.range.end))
+        if cursor <= token.range.start || cursor > token.range.end {
+            return false;
+        }
+        match token.kind {
+            TokenKind::LineComment => true,
+            TokenKind::String | TokenKind::BlockComment => {
+                cursor < token.range.end || !is_closed(&text[token.range.clone()])
+            }
+            // Completion works inside a quoted name, just like a word.
+            _ => false,
+        }
     })
+}
+
+/// Byte length through the closing quote, or `None` while the token is open.
+pub(crate) fn quoted_len(bytes: &[u8]) -> Option<usize> {
+    let (quote, mut end, backslash_escapes) = match bytes {
+        [b'e' | b'E', b'\'', ..] => (b'\'', 2, true),
+        // SQLite's bracketed names end at the first `]`, even in `]]`.
+        [b'[', ..] => return bytes.iter().position(|&byte| byte == b']').map(|i| i + 1),
+        [quote, ..] => (*quote, 1, false),
+        [] => return None,
+    };
+    while let Some(&byte) = bytes.get(end) {
+        end += 1;
+        match byte {
+            b'\\' if backslash_escapes => end += 1,
+            _ if byte == quote && bytes.get(end) == Some(&quote) => end += 1,
+            _ if byte == quote => return Some(end),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a quoted token (`'…'`, `"…"`, `[…]`, `` `…` ``, `$tag$…$tag$`, `/*…*/`) is closed.
@@ -31,38 +53,7 @@ pub(crate) fn is_closed(token: &str) -> bool {
         let tag = &token[..tag_len.min(token.len())];
         return token.len() >= tag_len * 2 && token.ends_with(tag);
     }
-    // Postgres's `E'…'` escapes with backslashes; otherwise a quote is
-    // escaped by doubling it (`'it''s'`).
-    let (body, backslash_escapes) = match token.strip_prefix(['E', 'e']) {
-        Some(rest) if rest.starts_with('\'') => (rest, true),
-        _ => (token, false),
-    };
-    let mut chars = body.chars();
-    let (opening, closing) = match chars.next() {
-        Some('[') => ('[', ']'),
-        Some(quote) => (quote, quote),
-        None => return true,
-    };
-    let mut closed = false;
-    let mut escaped = false;
-    for c in chars {
-        if closed {
-            // A doubled quote reopened what looked closed: `'it''`.
-            if c == closing && closing == opening {
-                closed = false;
-                continue;
-            }
-            return false;
-        }
-        if escaped {
-            escaped = false;
-        } else if backslash_escapes && c == '\\' {
-            escaped = true;
-        } else if c == closing {
-            closed = true;
-        }
-    }
-    closed
+    token.is_empty() || quoted_len(token.as_bytes()) == Some(token.len())
 }
 
 /// `"Weird ""name"""` → `Weird "name"`, and likewise for `` ` `` and `[ ]`.
@@ -105,7 +96,11 @@ mod tests {
             "a backslash-escaped quote doesn't close it early"
         );
         assert!(!is_closed("E'a\\'"));
+        assert!(is_closed(r"e'\猫''a\''"));
+        assert!(!is_closed(r"E'\"));
         assert!(is_closed("[name]"));
+        assert!(!is_closed("[name]]"));
+        assert!(!is_closed("`a``"));
         assert!(!is_closed("[name"));
         assert!(is_closed("\"a\"\"b\""));
     }
