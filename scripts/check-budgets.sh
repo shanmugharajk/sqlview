@@ -40,23 +40,28 @@ restoring_store() {
     echo "$store"
 }
 
-report() { # name, measured, budget, unit, passed
+report() { # name, measured, budget, unit
     local verdict="ok"
-    if [[ "$5" != "1" ]]; then verdict="OVER"; failures=$((failures + 1)); fi
+    if ! is_within "$2" "$3"; then
+        verdict="OVER"
+        failures=$((failures + 1))
+    fi
     printf "%-24s %10s %-4s budget %6s %-4s %s\n" "$1" "$2" "$4" "$3" "$4" "$verdict"
 }
+
+is_number() { [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; }
 
 # Whether $1 is a number no greater than $2. Anything that isn't a number
 # (a measurement that failed) is over, never within.
 is_within() {
-    [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] || return 1
+    is_number "$1" || return 1
     awk -v value="$1" -v limit="$2" 'BEGIN { exit !(value <= limit) }'
 }
 
 # Stops the script if a measurement didn't come back as a number: a launch
 # that never drew a frame must not count as a fast one.
 must_be_number() { # what, value
-    [[ "$2" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] || { echo "No measurement for $1 (got '$2')." >&2; exit 1; }
+    is_number "$2" || { echo "No measurement for $1 (got '$2')." >&2; exit 1; }
 }
 
 # Median and 10th/90th percentiles of the numbers on stdin. An even count's
@@ -106,13 +111,18 @@ floor_times=()
 # else the machine was doing then slows both alike and cancels out.
 app_over=()
 restoring_over=()
-measure_app() { SQLVIEW_HOME="$(fresh_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }'; }
-measure_restoring() { SQLVIEW_HOME="$(restoring_store)" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }'; }
+measure_app() {
+    SQLVIEW_HOME="$1" SQLVIEW_TRACE=startup "$BINARY" 2>&1 | awk '/first frame/ { print $2 }'
+}
 for round in $(seq "$RUNS"); do
     if (( round % 2 )); then
-        floor=$("$FLOOR"); app=$(measure_app); restoring=$(measure_restoring)
+        floor=$("$FLOOR")
+        app=$(measure_app "$(fresh_store)")
+        restoring=$(measure_app "$(restoring_store)")
     else
-        restoring=$(measure_restoring); app=$(measure_app); floor=$("$FLOOR")
+        restoring=$(measure_app "$(restoring_store)")
+        app=$(measure_app "$(fresh_store)")
+        floor=$("$FLOOR")
     fi
     must_be_number "round $round, sqlview" "$app"
     must_be_number "round $round, restoring a tab" "$restoring"
@@ -137,14 +147,11 @@ echo "over the window, per round: median $startup_over_floor ms (p10 $over_p10, 
 echo "  restoring a tab:            median $restoring_over_floor ms (p10 $restoring_over_p10, p90 $restoring_over_p90)"
 echo
 
-is_within "$startup_over_floor" "$STARTUP_BUDGET_MS" && ok=1 || ok=0
-report "startup over floor" "$startup_over_floor" "$STARTUP_BUDGET_MS" ms "$ok"
-is_within "$restoring_over_floor" "$STARTUP_BUDGET_MS" && ok=1 || ok=0
-report "  restoring a tab" "$restoring_over_floor" "$STARTUP_BUDGET_MS" ms "$ok"
+report "startup over floor" "$startup_over_floor" "$STARTUP_BUDGET_MS" ms
+report "  restoring a tab" "$restoring_over_floor" "$STARTUP_BUDGET_MS" ms
 
 size_mb=$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')
-is_within "$size_mb" "$SIZE_BUDGET_MB" && ok=1 || ok=0
-report "app size" "$size_mb" "$SIZE_BUDGET_MB" MB "$ok"
+report "app size" "$size_mb" "$SIZE_BUDGET_MB" MB
 
 # Idle: open the welcome screen, let it settle, then read memory and watch
 # CPU time for ten seconds. Three launches, the median of each: a single one
@@ -170,10 +177,8 @@ done
 memory_mb=$(printf '%s\n' "${memories[@]}" | median_of)
 idle_cpu=$(printf '%s\n' "${cpus[@]}" | median_of)
 
-is_within "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" && ok=1 || ok=0
-report "idle memory" "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" MB "$ok"
-is_within "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" && ok=1 || ok=0
-report "idle CPU (10 s)" "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" s "$ok"
+report "idle memory" "$memory_mb" "$IDLE_MEMORY_BUDGET_MB" MB
+report "idle CPU (10 s)" "$idle_cpu" "$IDLE_CPU_BUDGET_SECONDS" s
 
 # Connection ready -> usable: median of 10 runs for SQLite, and for the dev
 # Postgres when it's running. The app connects once its window has settled.
@@ -183,20 +188,17 @@ connect_median() {
     done | stats | awk '{ print $1 }'
 }
 sqlite_connect_ms=$(connect_median target/bench/bench.db)
-is_within "$sqlite_connect_ms" "$CONNECT_BUDGET_MS" && ok=1 || ok=0
-report "SQLite ready -> usable" "$sqlite_connect_ms" "$CONNECT_BUDGET_MS" ms "$ok"
+report "SQLite ready -> usable" "$sqlite_connect_ms" "$CONNECT_BUDGET_MS" ms
 if nc -z localhost 54329 2>/dev/null; then
     postgres_connect_ms=$(connect_median "$DEV_POSTGRES_URL")
-    is_within "$postgres_connect_ms" "$CONNECT_BUDGET_MS" && ok=1 || ok=0
-    report "Postgres ready -> usable" "$postgres_connect_ms" "$CONNECT_BUDGET_MS" ms "$ok"
+    report "Postgres ready -> usable" "$postgres_connect_ms" "$CONNECT_BUDGET_MS" ms
 else
     echo "Postgres ready -> usable: skipped (start it with docker compose -f dev/compose.yaml up -d)"
 fi
 
 # A large result: every row of 1M orders, loaded the way the app loads them.
 large_result_mb=$(target/release/examples/result_memory target/bench/bench.db | awk '/footprint growth/ { print $3 }')
-is_within "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" && ok=1 || ok=0
-report "1M-row result memory" "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" MB "$ok"
+report "1M-row result memory" "$large_result_mb" "$LARGE_RESULT_BUDGET_MB" MB
 
 # A completion keystroke, end to end: the slowest spot's median, in ms.
 keystroke_ms=$(target/release/examples/keystroke_latency | awk '{
@@ -207,7 +209,6 @@ keystroke_ms=$(target/release/examples/keystroke_latency | awk '{
         if (value > worst) worst = value
     }
 } END { printf "%.2f", worst }')
-is_within "$keystroke_ms" "$KEYSTROKE_BUDGET_MS" && ok=1 || ok=0
-report "completion keystroke" "$keystroke_ms" "$KEYSTROKE_BUDGET_MS" ms "$ok"
+report "completion keystroke" "$keystroke_ms" "$KEYSTROKE_BUDGET_MS" ms
 
 exit "$failures"
