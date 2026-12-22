@@ -16,14 +16,12 @@ pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// Push rows until [`is_full`](Self::is_full), then [`take`](Self::take) the
 /// batch and send it; at the end, [`finish`](Self::finish) gives the rest.
 pub struct BatchCollector {
-    column_count: usize,
     batch: RowBatch,
 }
 
 impl BatchCollector {
     pub fn new(column_count: usize) -> Self {
         Self {
-            column_count,
             batch: RowBatch::with_capacity(column_count, MAX_ROWS_PER_BATCH),
         }
     }
@@ -40,7 +38,7 @@ impl BatchCollector {
 
     /// The batch so far, trimmed to size, leaving a fresh one to fill.
     pub fn take(&mut self) -> RowBatch {
-        let fresh = RowBatch::with_capacity(self.column_count, MAX_ROWS_PER_BATCH);
+        let fresh = RowBatch::with_capacity(self.batch.column_count(), MAX_ROWS_PER_BATCH);
         let mut full = std::mem::replace(&mut self.batch, fresh);
         full.shrink_to_fit();
         full

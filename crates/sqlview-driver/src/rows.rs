@@ -46,10 +46,7 @@ pub struct RowBatch {
 
 impl RowBatch {
     pub fn new(column_count: usize) -> Self {
-        Self {
-            column_count,
-            ..Self::default()
-        }
+        Self::with_capacity(column_count, 0)
     }
 
     /// An empty batch with room for `rows` rows, so filling it doesn't over-allocate.
@@ -89,8 +86,8 @@ impl RowBatch {
     /// Starts a new row. Push exactly `column_count` cells into the builder.
     pub fn push_row(&mut self) -> RowBuilder<'_> {
         RowBuilder {
+            row_end: self.tags.len() + self.column_count,
             batch: self,
-            cells_pushed: 0,
         }
     }
 
@@ -129,61 +126,66 @@ impl RowBatch {
         self.tags.push(tag);
         self.slots.push(slot);
     }
-
-    fn push_buffered(&mut self, tag: Tag, bytes: &[u8]) {
-        let start = u32::try_from(self.buffer.len()).expect("a batch holds under 4 GB");
-        let len = u32::try_from(bytes.len()).expect("a value is under 4 GB");
-        self.buffer.extend_from_slice(bytes);
-        self.push(tag, (u64::from(start) << 32) | u64::from(len));
-    }
 }
 
 /// Adds the cells of one row to a [`RowBatch`], left to right.
 pub struct RowBuilder<'a> {
     batch: &'a mut RowBatch,
-    cells_pushed: usize,
+    row_end: usize,
 }
 
 impl RowBuilder<'_> {
     pub fn null(&mut self) -> &mut Self {
-        self.record(|batch| batch.push(Tag::Null, 0))
+        self.push(Tag::Null, 0)
     }
 
     pub fn bool(&mut self, value: bool) -> &mut Self {
-        self.record(|batch| batch.push(Tag::Bool, u64::from(value)))
+        self.push(Tag::Bool, u64::from(value))
     }
 
     pub fn int(&mut self, value: i64) -> &mut Self {
-        self.record(|batch| batch.push(Tag::Int, value as u64))
+        self.push(Tag::Int, value as u64)
     }
 
     pub fn float(&mut self, value: f64) -> &mut Self {
-        self.record(|batch| batch.push(Tag::Float, value.to_bits()))
+        self.push(Tag::Float, value.to_bits())
     }
 
     pub fn decimal(&mut self, value: &str) -> &mut Self {
-        self.record(|batch| batch.push_buffered(Tag::Decimal, value.as_bytes()))
+        self.push_buffered(Tag::Decimal, value.as_bytes())
     }
 
     pub fn text(&mut self, value: &str) -> &mut Self {
-        self.record(|batch| batch.push_buffered(Tag::Text, value.as_bytes()))
+        self.push_buffered(Tag::Text, value.as_bytes())
     }
 
     pub fn bytes(&mut self, value: &[u8]) -> &mut Self {
-        self.record(|batch| batch.push_buffered(Tag::Bytes, value))
+        self.push_buffered(Tag::Bytes, value)
     }
 
     pub fn other(&mut self, value: &str) -> &mut Self {
-        self.record(|batch| batch.push_buffered(Tag::Other, value.as_bytes()))
+        self.push_buffered(Tag::Other, value.as_bytes())
     }
 
-    fn record(&mut self, push: impl FnOnce(&mut RowBatch)) -> &mut Self {
+    fn batch_for_next_cell(&mut self) -> &mut RowBatch {
         assert!(
-            self.cells_pushed < self.batch.column_count,
+            self.batch.tags.len() < self.row_end,
             "row has more cells than the batch has columns"
         );
-        push(self.batch);
-        self.cells_pushed += 1;
+        self.batch
+    }
+
+    fn push(&mut self, tag: Tag, slot: u64) -> &mut Self {
+        self.batch_for_next_cell().push(tag, slot);
+        self
+    }
+
+    fn push_buffered(&mut self, tag: Tag, bytes: &[u8]) -> &mut Self {
+        let batch = self.batch_for_next_cell();
+        let start = u32::try_from(batch.buffer.len()).expect("a batch holds under 4 GB");
+        let len = u32::try_from(bytes.len()).expect("a value is under 4 GB");
+        batch.buffer.extend_from_slice(bytes);
+        batch.push(tag, (u64::from(start) << 32) | u64::from(len));
         self
     }
 }
@@ -193,12 +195,13 @@ impl Drop for RowBuilder<'_> {
         // A short row would shift every later row; pad it rather than corrupt the batch.
         if !std::thread::panicking() {
             debug_assert_eq!(
-                self.cells_pushed, self.batch.column_count,
+                self.batch.tags.len(),
+                self.row_end,
                 "row has fewer cells than the batch has columns"
             );
         }
-        for _ in self.cells_pushed..self.batch.column_count {
-            self.batch.push(Tag::Null, 0);
+        while self.batch.tags.len() < self.row_end {
+            self.null();
         }
     }
 }
@@ -235,6 +238,28 @@ mod tests {
         batch.push_row().int(i64::MIN).int(i64::MAX);
         assert_eq!(batch.cell(0, 0), Cell::Int(i64::MIN));
         assert_eq!(batch.cell(0, 1), Cell::Int(i64::MAX));
+    }
+
+    #[test]
+    #[should_panic(expected = "row has more cells")]
+    fn rejects_a_cell_past_the_end_of_a_row() {
+        let mut batch = RowBatch::new(1);
+        batch.push_row().int(1).text("extra");
+    }
+
+    #[test]
+    fn an_interrupted_row_keeps_the_next_row_aligned() {
+        let mut batch = RowBatch::new(2);
+        batch.push_row().int(1).int(2);
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut row = batch.push_row();
+            row.int(3);
+            panic!("interrupted");
+        }));
+        assert!(interrupted.is_err());
+        batch.push_row().int(5).int(6);
+        assert_eq!(batch.cell(1, 1), Cell::Null);
+        assert_eq!(batch.cell(2, 0), Cell::Int(5));
     }
 
     #[test]
