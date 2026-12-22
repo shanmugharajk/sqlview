@@ -30,7 +30,7 @@ Completion never parses the whole statement into a tree: the SQL in an editor is
 ```mermaid
 flowchart TD
     A["The editor's text and the cursor"] --> B["<b>Statement</b><br/>which statement is the cursor in?<br/><code>Statement::around</code>"]
-    B --> C["<b>Scope</b><br/>which tables, aliases and CTEs are visible,<br/>and where in the statement is the cursor?<br/><code>Statement::analyze</code> → <code>Scope</code>, <code>Place</code>"]
+    B --> C["<b>Scope</b><br/>which tables, aliases and CTEs are visible,<br/>and where in the statement is the cursor?<br/><code>scope::analyze_lexed</code> → <code>Scope</code>, <code>Place</code>"]
     C --> D["<b>Wanted</b><br/>what kinds of thing belong here?<br/><code>Completer::wanted</code> → <code>[Want]</code>"]
     D --> E["<b>Gather</b><br/>one generator per kind, each tagging<br/>its suggestions with reasons<br/><code>Completer::gather</code>"]
     E --> F["<b>Rank</b><br/>drop what doesn't match the word typed,<br/>sort the rest by one key<br/><code>matching::rank</code>"]

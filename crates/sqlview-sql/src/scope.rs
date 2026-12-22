@@ -396,48 +396,11 @@ const ENDS_FROM_LIST: &[&str] = &[
     "SELECT",
 ];
 
-/// Keywords that start the next clause after a table, so they're never its alias.
-const CLAUSE_KEYWORDS: &[&str] = &[
-    // Words that follow a table in other statements, never its alias:
-    // `DEFAULT VALUES`, `INDEXED BY`, `TRUNCATE t CASCADE`, `COPY t TO`.
-    "DEFAULT",
-    "INDEXED",
-    "NOT",
-    "CASCADE",
-    "RESTRICT",
-    "TO",
-    "ADD",
-    "RENAME",
-    "DROP",
-    "ALTER",
-    "INCLUDE",
-    "WHERE",
-    "GROUP",
-    "ORDER",
-    "HAVING",
-    "LIMIT",
-    "OFFSET",
-    "UNION",
-    "INTERSECT",
-    "EXCEPT",
-    "WINDOW",
-    "RETURNING",
-    "SET",
-    "VALUES",
-    "ON",
-    "USING",
-    "JOIN",
-    "LEFT",
-    "RIGHT",
-    "INNER",
-    "OUTER",
-    "FULL",
-    "CROSS",
-    "NATURAL",
-    "LATERAL",
-    "SELECT",
-    "FETCH",
-    "FOR",
+/// Other words that can follow a table name, including joins and `INDEXED BY`.
+const OTHER_CLAUSE_KEYWORDS: &[&str] = &[
+    "DEFAULT", "INDEXED", "NOT", "CASCADE", "RESTRICT", "TO", "ADD", "RENAME", "DROP", "ALTER",
+    "INCLUDE", "ON", "USING", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS",
+    "NATURAL", "LATERAL",
 ];
 
 /// Reads a statement's tokens for what's in scope.
@@ -487,10 +450,6 @@ impl<'a> ScopeReader<'a> {
             target,
             cursor_in_query,
         })
-    }
-
-    fn is_clause_keyword(&self, index: usize) -> bool {
-        self.tokens.is_any(index, CLAUSE_KEYWORDS)
     }
 
     /// The index of the `)` matching the `(` at `open`, or the last token
@@ -864,7 +823,7 @@ impl<'a> ScopeReader<'a> {
         } else {
             after
         };
-        let alias = self.alias_at(alias_index);
+        let alias = self.table_or_alias_at(alias_index);
         // Columns renamed with the alias: `AS x (num, letter)`.
         let relation = match alias {
             Some(_) if self.tokens.kind(alias_index + 1) == Some(TokenKind::OpenParen) => {
@@ -938,10 +897,7 @@ impl<'a> ScopeReader<'a> {
     /// (`generate_series(1, 10)`), and the index after it. `None` when a
     /// clause keyword is where the table should be: it isn't written yet.
     fn named_relation_at(&self, index: usize) -> Option<(SourceRelation, usize)> {
-        if self.is_clause_keyword(index) {
-            return None;
-        }
-        let mut parts = vec![self.tokens.name(index)?];
+        let mut parts = vec![self.table_or_alias_at(index)?];
         let mut next = index + 1;
         while self.tokens.kind(next) == Some(TokenKind::Dot) {
             match self.tokens.name(next + 1) {
@@ -958,14 +914,14 @@ impl<'a> ScopeReader<'a> {
         Some((SourceRelation::Named { namespace, name }, next))
     }
 
-    /// The alias at token `index`, if one is there: a name, but not the
-    /// keyword of the next clause.
-    fn alias_at(&self, index: usize) -> Option<String> {
-        match self.tokens.kind(index)? {
-            TokenKind::QuotedIdentifier => self.tokens.name(index),
-            TokenKind::Word if !self.is_clause_keyword(index) => self.tokens.name(index),
-            _ => None,
+    /// A keyword that follows a table can stand for a name only when quoted.
+    fn table_or_alias_at(&self, index: usize) -> Option<String> {
+        if self.tokens.is_any(index, ENDS_FROM_LIST)
+            || self.tokens.is_any(index, OTHER_CLAUSE_KEYWORDS)
+        {
+            return None;
         }
+        self.tokens.name(index)
     }
 
     /// What the cursor at byte `offset` (the start of the word being typed),
@@ -1077,6 +1033,16 @@ fn parenthesis_groups(tokens: Tokens) -> Vec<Range<usize>> {
     groups
 }
 
+/// Completion replaces the rest of the word even when a quote is still open.
+pub(crate) fn word_end(text: &str, cursor: usize) -> usize {
+    cursor
+        + text[cursor..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .map(char::len_utf8)
+            .sum::<usize>()
+}
+
 /// The word being typed at the cursor: the part before the cursor, where the
 /// word starts, and where it ends. Inside a quoted name (`"Us|`) the word is
 /// the text after the quote, and it spans the quotes, so a suggestion
@@ -1085,17 +1051,14 @@ fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usi
     let token = tokens
         .iter()
         .find(|token| token.range.start < cursor && cursor <= token.range.end);
-    let word_end = |from: usize| {
-        from + text[from..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .map(char::len_utf8)
-            .sum::<usize>()
-    };
     match token {
         Some(token) if token.kind == TokenKind::Word => {
             let start = token.range.start;
-            (text[start..cursor].to_string(), start, word_end(cursor))
+            (
+                text[start..cursor].to_string(),
+                start,
+                word_end(text, cursor),
+            )
         }
         Some(token) if token.kind == TokenKind::QuotedIdentifier => {
             let start = token.range.start;
@@ -1107,7 +1070,7 @@ fn word_being_typed(text: &str, tokens: &[Token], cursor: usize) -> (String, usi
             let end = if closed {
                 token.range.end
             } else {
-                word_end(cursor)
+                word_end(text, cursor)
             };
             (typed, start, end)
         }

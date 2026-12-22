@@ -1,7 +1,6 @@
 use super::joins::unique_alias;
 use super::*;
 use crate::schema::{ColumnInfo, ForeignKey, Namespace, Relation, RelationKind};
-use crate::tokens::TokenList;
 
 fn relation(
     name: &str,
@@ -187,10 +186,10 @@ fn aliases_are_never_keywords() {
 #[test]
 fn names_are_quoted_only_when_sql_needs_it() {
     let known = Knowledge::default();
-    let scope = crate::scope::analyze("", 0, Dialect::Postgres);
-    let tokens = TokenList::new("", Dialect::Postgres);
-    let postgres = Completer::new(&known, Dialect::Postgres, &scope, tokens.all(), &[], None);
-    let sqlite = Completer::new(&known, Dialect::Sqlite, &scope, tokens.all(), &[], None);
+    let postgres = Statement::around("", &[], 0, Dialect::Postgres);
+    let sqlite = Statement::around("", &[], 0, Dialect::Sqlite);
+    let postgres = Completer::new(&known, &postgres);
+    let sqlite = Completer::new(&known, &sqlite);
     assert_eq!(postgres.identifier("type"), "type", "not reserved");
     assert_eq!(postgres.identifier("order"), "\"order\"");
     assert_eq!(

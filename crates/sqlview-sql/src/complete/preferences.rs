@@ -202,15 +202,19 @@ impl Completer<'_> {
             // any number of the same type.
             // A column with allowed values gets those first, not other columns.
             let has_partner = is_key_name(&compared.name) || !self.key_partners().is_empty();
-            if !has_partner && self.quoted_values().is_empty() {
-                preferences.family = self.type_of(compared.qualifier.as_deref(), &compared.name);
+            if !has_partner && !self.has_remaining_values(compared) {
+                preferences.family = self
+                    .resolve_column(compared, |_| true)
+                    .and_then(|column| Family::of(column.type_name));
             }
             preferences.compared = Some(compared.name.clone());
             return preferences;
         }
-        if let Some((position, column)) = super::values::inserted_position(self.tokens, at) {
+        if let Some(slot) = super::values::inserted_position(self.tokens, at) {
             preferences.assigning = true;
-            preferences.family = self.inserted_type(position, column.as_deref());
+            preferences.family = self
+                .inserted_into(slot)
+                .and_then(|column| Family::of(column.type_name));
             return preferences;
         }
         // An argument of a function that takes one family (not its `ORDER BY`).
@@ -283,33 +287,5 @@ impl Completer<'_> {
     /// Whether `name` is an aggregate or window function.
     pub(super) fn is_aggregate(name: &str) -> bool {
         AGGREGATES.contains(&name.trim_end_matches("()").to_ascii_lowercase().as_str())
-    }
-
-    /// The family of `qualifier.name`'s type, among the query's sources.
-    fn type_of(&self, qualifier: Option<&str>, name: &str) -> Option<Family> {
-        let row = qualifier.and_then(|qualifier| self.trigger_row(qualifier));
-        let columns = row.unwrap_or_else(|| {
-            self.scope
-                .sources
-                .iter()
-                .filter(|source| {
-                    qualifier.is_none_or(|qualifier| {
-                        source
-                            .reference_name()
-                            .is_some_and(|reference| reference.eq_ignore_ascii_case(qualifier))
-                    })
-                })
-                .flat_map(|source| self.columns_of(source))
-                .collect()
-        });
-        columns
-            .iter()
-            .find(|column| column.name.eq_ignore_ascii_case(name))
-            .and_then(|column| Family::of(column.type_name))
-    }
-
-    /// The family of the column a `VALUES` slot fills.
-    fn inserted_type(&self, position: usize, column: Option<&str>) -> Option<Family> {
-        Family::of(self.inserted_into(position, column)?.type_name)
     }
 }

@@ -2,7 +2,7 @@
 //! subquery, in the order the clause wants them. What each source provides
 //! is worked out in [`super::sources`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::keys::Key;
@@ -475,7 +475,7 @@ impl<'a> Completer<'a> {
     /// In a trigger, the columns of the row `NEW` or `OLD` (as `qualifier`)
     /// stands for, when the trigger has that row.
     pub(super) fn trigger_row(&self, qualifier: &str) -> Option<Vec<ColumnOf<'a>>> {
-        let trigger = self.trigger.as_ref()?;
+        let trigger = self.trigger?;
         let has_row = (qualifier.eq_ignore_ascii_case("NEW") && trigger.has_new)
             || (qualifier.eq_ignore_ascii_case("OLD") && trigger.has_old);
         if !has_row {
@@ -584,18 +584,13 @@ impl<'a> Completer<'a> {
         // letters the typing could match, once per name, and stop at a menu's worth.
         const ENOUGH: usize = 400;
         let typed = self.scope.prefix.to_ascii_lowercase();
-        let could_match = |name: &str| {
-            let name = name.to_ascii_lowercase();
-            super::matching::is_subsequence(&typed, &name)
-        };
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut suggestions = Vec::new();
+
         for (_, relation) in self.schema.relations() {
             for column in &relation.columns {
-                if suggestions.len() >= ENOUGH || !could_match(&column.name) {
-                    continue;
-                }
-                if !seen.insert(column.name.to_ascii_lowercase()) {
+                let name = column.name.to_ascii_lowercase();
+                if !super::matching::is_subsequence(&typed, &name) || !seen.insert(name) {
                     continue;
                 }
                 suggestions.push(Suggestion {
@@ -606,6 +601,9 @@ impl<'a> Completer<'a> {
                     names: Names::Column { name_at: 0 },
                     score: Score::default(),
                 });
+                if suggestions.len() == ENOUGH {
+                    return suggestions;
+                }
             }
         }
         suggestions
@@ -644,7 +642,7 @@ impl<'a> Completer<'a> {
     pub(super) fn source_names(&self) -> Vec<Suggestion> {
         // Rows with names of their own: a trigger's `NEW` and `OLD`, an upsert's `excluded`.
         let mut rows: Vec<&str> = Vec::new();
-        if let Some(trigger) = &self.trigger {
+        if let Some(trigger) = self.trigger {
             if trigger.has_new {
                 rows.push("NEW");
             }
@@ -760,15 +758,15 @@ impl<'a> Completer<'a> {
         if linking.is_empty() {
             self.tag_like_named(&mut suggestions, qualifier);
             self.tag_members(&mut suggestions, source, qualifier);
+            return Some(suggestions);
         }
+
         for suggestion in &mut suggestions {
             let column = suggestion.column().unwrap_or_default();
             let link = linking
                 .iter()
                 .position(|name| name.eq_ignore_ascii_case(column));
-            if !linking.is_empty() {
-                suggestion.score.set_order(link.unwrap_or(usize::MAX));
-            }
+            suggestion.score.set_order(link.unwrap_or(usize::MAX));
         }
         Some(suggestions)
     }
