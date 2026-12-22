@@ -27,12 +27,7 @@
 //! 4. `naming`: where something new is named, so nothing is offered.
 //! 5. `in_parentheses`: right inside `(` or after a `,`, by what opened it.
 //! 6. `in_case`: the parts of `CASE … END`.
-//! 7. `after_operand`: after a finished operand or table, by the clause it
-//!    ends (`after_table` for `FROM`, `JOIN`, `UPDATE`, `INTO`); each picks
-//!    one of the `AFTER_*` lists below.
-//!
-//! Which clause the cursor is in isn't worked out here: the scope's
-//! [`crate::clause::Place`] says, and `Before::clause` reads it.
+//! 7. `in_clause`: assignments, tables and finished operands.
 //!
 //! Token positions here are indexes into the tokens before the cursor;
 //! `last` is the one just before the word being typed.
@@ -230,8 +225,6 @@ const fn joined<const A: usize, const B: usize, const N: usize>(
 /// The tokens before the cursor that mean something, and how to read them.
 struct Before<'a> {
     tokens: Tokens<'a>,
-    /// The statement's own verb, past `EXPLAIN` and a `WITH` clause.
-    verb: usize,
     /// The clause the cursor is in.
     place: Place,
     dialect: Dialect,
@@ -247,22 +240,17 @@ pub(super) fn expected(
     typed: &str,
     dialect: Dialect,
 ) -> Option<Next> {
-    Before::new(statement, place, at, dialect).expected(typed)
+    Before {
+        tokens: statement.before(at),
+        place,
+        dialect,
+    }
+    .expected(typed)
 }
 
-impl<'a> Before<'a> {
-    /// The statement's tokens that end by byte `at`, which `place` is for.
-    fn new(statement: Tokens<'a>, place: Place, at: usize, dialect: Dialect) -> Self {
-        Before {
-            tokens: statement.before(at),
-            verb: place.verb,
-            place,
-            dialect,
-        }
-    }
-
+impl Before<'_> {
     fn statement_is(&self, keyword: &str) -> bool {
-        self.tokens.is(self.verb, keyword)
+        self.tokens.is(self.place.verb, keyword)
     }
 
     fn expected(&self, typed: &str) -> Option<Next> {
@@ -277,12 +265,12 @@ impl<'a> Before<'a> {
             .or_else(|| self.naming(last))
             .or_else(|| self.in_parentheses(last))
             .or_else(|| self.in_case(last))
-            .or_else(|| self.after_operand(last, typed))
+            .or_else(|| self.in_clause(last, typed))
     }
 
     /// The word just before the cursor asks for a particular next word.
     fn after_word(&self, last: usize, typed: &str) -> Option<Next> {
-        let word = self.tokens.word(last)?.to_ascii_uppercase();
+        let word = self.upper(last)?;
         self.second_word(&word, last)
             .or_else(|| self.in_window_frame(&word, last))
             .or_else(|| self.after_window_name(last))
@@ -449,9 +437,7 @@ impl<'a> Before<'a> {
             // `WITH |` names a CTE; only `RECURSIVE` is worth offering, once typing starts.
             "WITH" if !typed.is_empty() => Next::Only(&["RECURSIVE"]),
             "WITH" | "RECURSIVE" => Next::Nothing,
-            "AS" if self.in_with_clause() && self.tokens.depth(last) == 0 => {
-                Next::Only(&["MATERIALIZED", "NOT MATERIALIZED"])
-            }
+            "AS" => self.after_as(last),
             "FOR" if self.dialect == Dialect::Postgres && !self.statement_is("CREATE") => {
                 Next::Only(ROW_LOCKS)
             }
@@ -464,14 +450,21 @@ impl<'a> Before<'a> {
             "DEFAULT" if self.statement_is("INSERT") && !self.mentions("VALUES") => {
                 Next::Only(&["VALUES"])
             }
-
-            "AS" if self.in_cast() => Next::Types,
-            "AS" if self.statement_is("CREATE") => Next::Only(&["SELECT", "WITH", "VALUES"]),
-            // Naming an alias.
-            "AS" => Next::Nothing,
             _ => return None,
         };
         Some(next)
+    }
+
+    fn after_as(&self, last: usize) -> Next {
+        if self.tokens.depth(last) == 0 && self.in_with_clause() {
+            Next::Only(&["MATERIALIZED", "NOT MATERIALIZED"])
+        } else if self.inside("CAST") {
+            Next::Types
+        } else if self.statement_is("CREATE") {
+            Next::Only(&["SELECT", "WITH", "VALUES"])
+        } else {
+            Next::Nothing // Naming an alias.
+        }
     }
 
     /// Positions where the user names something new.
@@ -576,64 +569,51 @@ impl<'a> Before<'a> {
         Some(next)
     }
 
-    /// After a finished operand or table: what the clause it ends allows next.
-    fn after_operand(&self, last: usize, typed: &str) -> Option<Next> {
+    /// Scope groups keywords by what they introduce. The grammar also needs
+    /// the exact keyword: e.g. `WHEN` is a condition but cannot end a `WHERE`.
+    fn in_clause(&self, last: usize, typed: &str) -> Option<Next> {
         if self.tokens.kind(last) == Some(TokenKind::Operator) && self.tokens.text_of(last) == "::"
         {
             return Some(Next::Types);
         }
-        let clause = self.clause()?;
-        let keyword = self.tokens.word(clause)?.to_ascii_uppercase();
+        let keyword = self.place.keyword()?;
+        let word = self.upper(keyword)?;
+        match word.as_str() {
+            "FROM" | "JOIN" | "UPDATE" | "INTO" | "USING" => {
+                self.after_table(keyword, &word, typed)
+            }
+            // `SELECT DISTINCT ON (key) |` starts the select list.
+            _ if self.closes_distinct_on(last) => None,
+            "SET" if self.tokens.text_of(last) == "=" => Some(Next::First(&["DEFAULT"])),
+            "SET"
+                if self.tokens.kind(last) == Some(TokenKind::Comma)
+                    && self.tokens.is_any(self.place.verb, &["UPDATE", "MERGE"]) =>
+            {
+                Some(Next::AssignedColumns {
+                    listed: self.assigned_columns(keyword),
+                })
+            }
+            _ if self.ends_operand(last) => self.after_operand(last, &word),
+            "LIMIT" | "OFFSET" => Some(Next::Nothing),
+            _ => None,
+        }
+    }
 
-        if let Some(next) = self.after_table(clause, &keyword, last, typed) {
-            return Some(next);
-        }
-        // `SELECT DISTINCT ON (key) |`: the select list starts here.
-        if self.closes_distinct_on(last) {
-            return None;
-        }
-        if self.tokens.text_of(last) == "=" && keyword == "SET" {
-            return Some(Next::First(&["DEFAULT"]));
-        }
-        if self.tokens.kind(last) == Some(TokenKind::Comma)
-            && keyword == "SET"
-            && (self.statement_is("UPDATE") || self.statement_is("MERGE"))
-        {
-            return Some(Next::AssignedColumns {
-                listed: self.assigned_columns(clause),
-            });
-        }
-        // A row count is a number: nothing to offer.
-        if matches!(keyword.as_str(), "LIMIT" | "OFFSET") && !self.ends_operand(last) {
-            return Some(Next::Nothing);
-        }
-        if !self.ends_operand(last) {
-            return None;
-        }
-
-        // A finished operand: what its clause allows next.
-        if matches!(keyword.as_str(), "WHERE" | "ON" | "HAVING")
-            && self.finishes(last) == Finishes::LowerBound
-        {
-            return Some(Next::Only(&["AND"]));
-        }
-        let changing = self.statement_is("UPDATE") || self.statement_is("DELETE");
-        let in_window = self
-            .tokens
-            .open_at_end()
-            .is_some_and(|open| open > 0 && self.tokens.is(open - 1, "OVER"));
-        let next = match keyword.as_str() {
+    /// What can follow a finished expression in this clause.
+    fn after_operand(&self, last: usize, word: &str) -> Option<Next> {
+        let next = match word {
             "SELECT" | "DISTINCT" if self.ends_call(last) => AFTER_CALL,
             "SELECT" | "DISTINCT" => AFTER_SELECT_ITEM,
-            "WHERE" => self.after_where_operand(last, changing),
+            "WHERE" => self.after_where_operand(last),
+            "ON" | "HAVING" if self.finishes(last) == Finishes::LowerBound => &["AND"],
             "ON" => AFTER_JOIN_CONDITION,
             "HAVING" => AFTER_HAVING,
-            "BY" if self.tokens.preceded_by(clause, "PARTITION") => AFTER_PARTITION_ITEM,
-            "BY" if self.tokens.preceded_by(clause, "ORDER") && in_window => {
+            "BY" if self.place.is(Clause::PartitionBy) => AFTER_PARTITION_ITEM,
+            "BY" if self.place.is(Clause::GroupBy) => AFTER_GROUP_ITEM,
+            "BY" if self.place.is(Clause::OrderBy) && self.inside("OVER") => {
                 AFTER_WINDOW_ORDER_ITEM
             }
-            "BY" if self.tokens.preceded_by(clause, "ORDER") => AFTER_ORDER_ITEM,
-            "BY" if self.tokens.preceded_by(clause, "GROUP") => AFTER_GROUP_ITEM,
+            "BY" if self.place.is(Clause::OrderBy) => AFTER_ORDER_ITEM,
             "LIMIT" => AFTER_LIMIT,
             "OFFSET" => AFTER_OFFSET,
             "SET" if self.statement_is("UPDATE") => AFTER_SET_ITEM,
@@ -644,36 +624,18 @@ impl<'a> Before<'a> {
         Some(Next::Only(next))
     }
 
-    /// After a table in `FROM`, `JOIN`, `UPDATE`, `DELETE FROM` or `INSERT INTO`.
-    fn after_table(&self, clause: usize, keyword: &str, last: usize, typed: &str) -> Option<Next> {
-        if !matches!(keyword, "FROM" | "JOIN" | "UPDATE" | "INTO" | "USING") || clause == last {
-            return None;
-        }
-        // The table reference since the clause keyword (or the last comma in a FROM list).
-        let start = (clause + 1..=last)
-            .rev()
-            .find(|&index| {
-                self.tokens.kind(index) == Some(TokenKind::Comma)
-                    && self.tokens.depth(index) == self.tokens.depth(clause)
-            })
-            .map_or(clause + 1, |comma| comma + 1);
-        if start > last {
-            return None; // Right after a comma: a table comes next.
-        }
-        let has_alias = self.reference_has_alias(start, last)?;
-        let merging = self.statement_is("MERGE");
-        let next = match keyword {
+    /// A target table has fixed continuations. After a bare source, leave
+    /// room for an alias until two typed letters suggest a keyword.
+    fn after_table(&self, keyword: usize, word: &str, typed: &str) -> Option<Next> {
+        let has_alias = self.reference_has_alias(keyword)?;
+        let next = match word {
             "UPDATE" => AFTER_UPDATE_TABLE,
             "FROM" if self.statement_is("DELETE") => AFTER_DELETE_TABLE,
             "USING" if self.statement_is("DELETE") => &["WHERE", "RETURNING"],
-            "INTO" if merging => &["USING"],
+            "INTO" if self.statement_is("MERGE") => &["USING"],
             "INTO" => AFTER_INSERT_TABLE,
-            // Right after a bare table, people type its alias: stay out of the
-            // way until two letters show they mean a keyword.
-            "FROM" | "JOIN" | "USING" if !has_alias && typed.chars().count() < 2 => {
-                return Some(Next::Nothing);
-            }
-            "USING" if merging => &["ON"],
+            _ if !has_alias && typed.chars().count() < 2 => return Some(Next::Nothing),
+            "USING" if self.statement_is("MERGE") => &["ON"],
             "JOIN" if !has_alias => AFTER_BARE_JOINED_TABLE,
             "JOIN" => AFTER_JOINED_TABLE,
             _ => AFTER_FROM,
@@ -681,11 +643,36 @@ impl<'a> Before<'a> {
         Some(Next::Only(next))
     }
 
-    /// Whether tokens `start..=last` are one table reference: `[schema.]name`,
-    /// a subquery or a call, then optionally `[AS] alias`. `Some(has_alias)`
-    /// when they are, `None` when they're something else.
-    fn reference_has_alias(&self, start: usize, last: usize) -> Option<bool> {
-        let mut index = start;
+    /// The final table in a comma-separated list, optionally with `[AS] alias (columns)`.
+    /// An incomplete reference or trailing expression returns `None`.
+    fn reference_has_alias(&self, keyword: usize) -> Option<bool> {
+        let end = self.tokens.len();
+        let depth = self.tokens.depth(keyword);
+        let start = (keyword + 1..end)
+            .rev()
+            .find(|&index| {
+                self.tokens.kind(index) == Some(TokenKind::Comma)
+                    && self.tokens.depth(index) == depth
+            })
+            .map_or(keyword + 1, |comma| comma + 1);
+        let mut alias = self.after_relation(start)?;
+        if alias == end {
+            return Some(false);
+        }
+        if self.tokens.is(alias, "AS") {
+            alias += 1;
+        }
+        if !self.tokens.is_name(alias) || is_keyword(self.tokens.text_of(alias), self.dialect) {
+            return None;
+        }
+        if self.tokens.kind(alias + 1) == Some(TokenKind::OpenParen) {
+            return (self.tokens.matching(alias + 1)? + 1 == end).then_some(true);
+        }
+        (alias + 1 == end).then_some(true)
+    }
+
+    /// First token after a qualified table name, call or parenthesized subquery.
+    fn after_relation(&self, mut index: usize) -> Option<usize> {
         while self.tokens.is_any(index, &["LATERAL", "ONLY"]) {
             index += 1;
         }
@@ -694,41 +681,19 @@ impl<'a> Before<'a> {
             index += 2;
         }
         if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
-            index = self.tokens.matching(index)? + 1;
-        } else {
-            if !matches!(
-                self.tokens.kind(index),
-                Some(TokenKind::Word | TokenKind::QuotedIdentifier)
-            ) {
-                return None;
-            }
-            index += 1;
-            while self.tokens.kind(index) == Some(TokenKind::Dot) {
-                index += 2;
-            }
-            if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
-                index = self.tokens.matching(index)? + 1;
-            }
+            return Some(self.tokens.matching(index)? + 1);
         }
-        if index > last + 1 {
+        if !self.tokens.is_name(index) {
             return None;
         }
-        if index == last + 1 {
-            return Some(false);
+        index += 1;
+        while self.tokens.kind(index) == Some(TokenKind::Dot) {
+            index += 2;
         }
-        if self.tokens.is(index, "AS") {
-            index += 1;
+        if self.tokens.kind(index) == Some(TokenKind::OpenParen) {
+            return Some(self.tokens.matching(index)? + 1);
         }
-        let alias = matches!(
-            self.tokens.kind(index),
-            Some(TokenKind::Word | TokenKind::QuotedIdentifier)
-        ) && !is_keyword(self.tokens.text_of(index), self.dialect);
-        if alias && self.tokens.kind(index + 1) == Some(TokenKind::OpenParen) {
-            // `AS x (a, b)`
-            let close = self.tokens.matching(index + 1)?;
-            return (close == last).then_some(true);
-        }
-        (alias && index == last).then_some(true)
+        Some(index)
     }
 
     // --- Reading the tokens ----------------------------------------------
@@ -757,11 +722,6 @@ impl<'a> Before<'a> {
             views: false,
             namespace: None,
         }
-    }
-
-    /// The keyword of the clause the end is in ([`crate::clause`]).
-    fn clause(&self) -> Option<usize> {
-        self.place.keyword()
     }
 
     /// Whether token `index` finishes an operand: a name, a literal, `)`,
@@ -804,9 +764,9 @@ impl<'a> Before<'a> {
         }
     }
 
-    /// What can follow the operand ending at `last` in a `WHERE`, in a
-    /// statement that changes rows (`changing`) or a query.
-    fn after_where_operand(&self, last: usize, changing: bool) -> &'static [&'static str] {
+    /// `UPDATE` and `DELETE` can follow a condition with `RETURNING`.
+    fn after_where_operand(&self, last: usize) -> &'static [&'static str] {
+        let changing = self.tokens.is_any(self.place.verb, &["UPDATE", "DELETE"]);
         match (self.finishes(last), changing) {
             (Finishes::LowerBound, _) => &["AND"],
             (Finishes::LikePattern, false) => &AFTER_LIKE_PATTERN,
@@ -930,7 +890,7 @@ impl<'a> Before<'a> {
 
     /// Whether the statement uses `keyword` anywhere before the cursor.
     fn mentions(&self, keyword: &str) -> bool {
-        (0..self.tokens.len()).any(|index| self.tokens.is(index, keyword))
+        self.tokens.mentions(keyword)
     }
 
     /// Whether the end is in a `WITH` clause, before its main statement.
@@ -993,11 +953,11 @@ impl<'a> Before<'a> {
                 })
     }
 
-    /// Whether the end is inside `CAST(… AS`.
-    fn in_cast(&self) -> bool {
+    /// Whether the innermost open parenthesis follows `word`.
+    fn inside(&self, word: &str) -> bool {
         self.tokens
             .open_at_end()
-            .is_some_and(|open| open > 0 && self.tokens.is(open - 1, "CAST"))
+            .is_some_and(|open| self.tokens.preceded_by(open, word))
     }
 
     /// Whether the `(` at `open` is another row of a `VALUES` list: `VALUES (…), (|`.

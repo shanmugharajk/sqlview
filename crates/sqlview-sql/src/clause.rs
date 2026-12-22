@@ -85,50 +85,62 @@ impl Place {
     }
 }
 
-/// The clause the keyword at `index` opens, if it opens one, in a statement
-/// whose verb is at `verb`.
+/// Single-word clauses after table introductions have been ruled out.
+const SIMPLE_CLAUSES: &[(&str, Clause)] = &[
+    ("SELECT", Clause::Select),
+    ("WHERE", Clause::Where),
+    ("HAVING", Clause::Having),
+    ("SET", Clause::Set),
+    ("VALUES", Clause::Values),
+    ("RETURNING", Clause::Returning),
+    ("LIMIT", Clause::Count),
+    ("OFFSET", Clause::Count),
+    ("WINDOW", Clause::Window),
+    ("USING", Clause::Using),
+];
+
+/// A table takes priority over other uses of `FROM`, `ON` and `USING`.
 fn opened_at(tokens: Tokens, index: usize, verb: usize) -> Option<Clause> {
     let word = tokens.word(index)?;
     let is = |keyword: &str| word.eq_ignore_ascii_case(keyword);
-    let after = |keyword| tokens.preceded_by(index, keyword);
 
     if introduces_table(tokens, index, verb) {
         return Some(Clause::Tables);
     }
-    let clause = if is("SELECT") || (is("DISTINCT") && after("SELECT")) {
-        Clause::Select
-    } else if is("WHERE") || (is("WHEN") && !in_case(tokens, index)) {
-        Clause::Where
-    } else if is("HAVING") {
-        Clause::Having
-    } else if is("ON") && tokens.is(index + 1, "CONFLICT") {
-        Clause::Other
-    } else if is("ON") && !after("DISTINCT") {
-        Clause::On
-    } else if is("USING") {
-        Clause::Using
-    } else if is("SET") {
-        Clause::Set
-    } else if is("VALUES") {
-        Clause::Values
-    } else if is("RETURNING") {
-        Clause::Returning
-    } else if is("LIMIT") || is("OFFSET") {
-        Clause::Count
-    } else if is("WINDOW") {
-        Clause::Window
-    } else if is("BY") && after("GROUP") {
+    if is("BY") {
+        return Some(clause_ending_in_by(tokens, index));
+    }
+    if is("DISTINCT") && tokens.preceded_by(index, "SELECT") {
+        return Some(Clause::Select);
+    }
+    if is("WHEN") && !in_case(tokens, index) {
+        return Some(Clause::Where);
+    }
+    if is("ON") && tokens.is(index + 1, "CONFLICT") {
+        return Some(Clause::Other);
+    }
+    if is("ON") && !tokens.preceded_by(index, "DISTINCT") {
+        return Some(Clause::On);
+    }
+    if is("FROM") && !is_distinct_from(tokens, index) {
+        return Some(Clause::Other);
+    }
+
+    SIMPLE_CLAUSES
+        .iter()
+        .find_map(|&(keyword, clause)| is(keyword).then_some(clause))
+}
+
+fn clause_ending_in_by(tokens: Tokens, index: usize) -> Clause {
+    if tokens.preceded_by(index, "GROUP") {
         Clause::GroupBy
-    } else if is("BY") && after("ORDER") {
+    } else if tokens.preceded_by(index, "ORDER") {
         Clause::OrderBy
-    } else if is("BY") && after("PARTITION") {
+    } else if tokens.preceded_by(index, "PARTITION") {
         Clause::PartitionBy
-    } else if is("BY") || (is("FROM") && !is_distinct_from(tokens, index)) {
-        Clause::Other
     } else {
-        return None;
-    };
-    Some(clause)
+        Clause::Other
+    }
 }
 
 /// Whether the keyword at `index` is followed by a table: `FROM`, `JOIN`,
@@ -136,7 +148,7 @@ fn opened_at(tokens: Tokens, index: usize, verb: usize) -> Option<Clause> {
 /// whose verb is at `verb`. Not `IS DISTINCT FROM`, `ON CONFLICT DO UPDATE`
 /// or `FOR UPDATE`, which only look like it.
 pub(crate) fn introduces_table(tokens: Tokens, index: usize, verb: usize) -> bool {
-    let previous_is = |keyword| tokens.preceded_by(index, keyword);
+    let follows = |keywords: &[&str]| index > 0 && tokens.is_any(index - 1, keywords);
     if tokens.is(index, "FROM") {
         // Nor the `FROM` of `extract(year FROM …)`, `substring(… FROM …)`, …
         let in_a_call = tokens
@@ -152,14 +164,8 @@ pub(crate) fn introduces_table(tokens: Tokens, index: usize, verb: usize) -> boo
     } else if tokens.is(index, "UPDATE") {
         // Not `DO UPDATE`, `FOR UPDATE`, a `MERGE`'s `THEN UPDATE`, or a
         // trigger's event (`AFTER UPDATE OF …`).
-        !previous_is("DO")
-            && !previous_is("THEN")
-            && !previous_is("FOR")
-            && !previous_is("BEFORE")
-            && !previous_is("AFTER")
-            && !previous_is("OF")
-            && !tokens.is(index + 1, "OF")
-            && !tokens.is(index + 1, "ON")
+        !follows(&["DO", "THEN", "FOR", "BEFORE", "AFTER", "OF"])
+            && !tokens.is_any(index + 1, &["OF", "ON"])
     } else if tokens.is(index, "USING") {
         // Not a join's `USING (shared columns)`.
         let lists_columns = tokens.kind(index + 1) == Some(TokenKind::OpenParen)
@@ -168,7 +174,7 @@ pub(crate) fn introduces_table(tokens: Tokens, index: usize, verb: usize) -> boo
     } else if tokens.is(index, "ON") {
         names_indexed_table(tokens, index) || names_granted_table(tokens, index)
     } else if tokens.is(index, "TABLE") {
-        previous_is("ALTER") || previous_is("LOCK")
+        follows(&["ALTER", "LOCK"])
     } else if tokens.is_any(index, MAINTENANCE) {
         // `VACUUM [FULL] [ANALYZE] t`: the last of the leading words.
         tokens.is_any(0, &["VACUUM", "ANALYZE"]) && !tokens.is_any(index + 1, MAINTENANCE)

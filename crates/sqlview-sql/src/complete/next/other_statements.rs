@@ -118,49 +118,43 @@ fn pragma_values(pragma: &str) -> Option<&'static [&'static str]> {
 }
 
 impl Before<'_> {
-    /// The grammar of the statement's own kind, by its first word, when it
-    /// isn't a plain query; for `INSERT` and `UPDATE`, SQLite's `OR …`.
-    /// `typed` is the word being typed.
+    /// Match the first word, including an `EXPLAIN` prefix.
     pub(super) fn statement_grammar(&self, last: usize, typed: &str) -> Option<Next> {
-        let first = self.tokens.word(0)?.to_ascii_uppercase();
-        let postgres = self.is_postgres();
-        match first.as_str() {
-            "MERGE" if postgres => self.merge(last),
-            "COPY" if postgres => self.copy(last),
-            "SET" | "RESET" | "SHOW" if postgres => Some(self.setting(last, &first)),
-            "GRANT" | "REVOKE" if postgres => self.grant(last, &first),
-            "COMMENT" if postgres => Some(self.comment(last)),
-            "TRUNCATE" if postgres => self.truncate(last),
-            "REFRESH" if postgres => Some(self.refresh(last)),
-            "ROLLBACK" if last == 0 => Some(Next::Only(&["TO SAVEPOINT"])),
-            "ROLLBACK" | "COMMIT" | "END" => Some(Next::Nothing),
-            "PRAGMA" => self.pragma(last),
-            "CREATE" => self.create(last, typed),
-            "DROP" => self.drop(last),
-            "ALTER" => self.alter(last, typed),
-            "EXPLAIN" => self.explain(last),
-            "INSERT" | "REPLACE" | "UPDATE" => self.conflict_clause(last, &first),
-            "ATTACH" => match last {
-                0 => Some(Next::Only(&["DATABASE"])),
-                _ if self.tokens.kind(last) == Some(TokenKind::String) => Some(Next::Only(&["AS"])),
-                _ => None,
-            },
-            "DETACH" if last == 0 || (last == 1 && self.tokens.is(1, "DATABASE")) => {
-                Some(Next::Databases)
+        use Dialect::{Postgres, Sqlite};
+
+        let first = self.upper(0)?;
+        match (self.dialect, first.as_str(), last) {
+            (_, "CREATE", _) => self.create(last, typed),
+            (_, "DROP", _) => self.drop(last),
+            (_, "ALTER", _) => self.alter(last, typed),
+            (_, "EXPLAIN", _) => self.explain(last),
+            (_, "INSERT" | "REPLACE" | "UPDATE", _) => self.conflict_clause(last, &first),
+            (Postgres, "MERGE", _) => self.merge(last),
+            (Postgres, "COPY", _) => self.copy(last),
+            (Postgres, "SET" | "RESET" | "SHOW", _) => Some(self.setting(last, &first)),
+            (Postgres, "GRANT" | "REVOKE", _) => self.grant(last, &first),
+            (Postgres, "COMMENT", _) => Some(self.comment(last)),
+            (Postgres, "TRUNCATE", _) => self.truncate(last),
+            (Postgres, "REFRESH", _) => Some(self.refresh(last)),
+            (Sqlite, "REINDEX", 0) => Some(Self::a_table()),
+            (_, "PRAGMA", _) => self.pragma(last),
+            (_, "ATTACH", 0) => Some(Next::Only(&["DATABASE"])),
+            (_, "ATTACH", _) if self.tokens.kind(last) == Some(TokenKind::String) => {
+                Some(Next::Only(&["AS"]))
             }
-            "REINDEX" | "VACUUM" | "ANALYZE" if last == 0 && self.dialect == Dialect::Sqlite => {
-                (first == "REINDEX").then_some(Next::Tables {
-                    views: false,
-                    namespace: None,
-                })
+            (_, "DETACH", 0) => Some(Next::Databases),
+            (_, "DETACH", 1) if self.tokens.is(1, "DATABASE") => Some(Next::Databases),
+            (Sqlite, "BEGIN", 0) => Some(Next::Only(&[
+                "DEFERRED",
+                "IMMEDIATE",
+                "EXCLUSIVE",
+                "TRANSACTION",
+            ])),
+            (Postgres, "BEGIN", 0) => {
+                Some(Next::Only(&["TRANSACTION", "ISOLATION LEVEL", "READ ONLY"]))
             }
-            "BEGIN" if last == 0 => Some(match self.dialect {
-                Dialect::Sqlite => {
-                    Next::Only(&["DEFERRED", "IMMEDIATE", "EXCLUSIVE", "TRANSACTION"])
-                }
-                Dialect::Postgres => Next::Only(&["TRANSACTION", "ISOLATION LEVEL", "READ ONLY"]),
-            }),
-            "SAVEPOINT" | "RELEASE" => Some(Next::Nothing),
+            (_, "ROLLBACK", 0) => Some(Next::Only(&["TO SAVEPOINT"])),
+            (_, "ROLLBACK" | "COMMIT" | "END" | "SAVEPOINT" | "RELEASE", _) => Some(Next::Nothing),
             _ => None,
         }
     }
