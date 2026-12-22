@@ -55,14 +55,9 @@ impl MainWindow {
     }
 
     /// Adds `view` as a tab after the one showing, and shows it.
-    fn insert_tab(&mut self, view: TabView, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        let index = if self.tabs.is_empty() {
-            0
-        } else {
-            self.active + 1
-        };
+    fn insert_tab(&mut self, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
+        let index = (self.active + 1).min(self.tabs.len());
         self.insert_tab_at(index, view, window, cx);
-        index
     }
 
     fn insert_tab_at(
@@ -100,18 +95,20 @@ impl MainWindow {
         }
     }
 
-    /// Adds a new, empty query tab on `connection` after the one showing,
-    /// and shows it.
-    pub(super) fn add_tab(
+    /// Opens a query tab beside the active tab and returns its editor view.
+    pub(super) fn add_query_tab(
         &mut self,
         connection: Entity<Connection>,
+        file: Option<TabFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> usize {
+    ) -> Entity<QueryTab> {
         let query = self.new_query(connection, window, cx);
-        // A new tab is empty, which is how a tab with no file reads.
-        let document = self.document(query, None, Some(fingerprint("")));
-        self.insert_tab(TabView::Query(document), window, cx)
+        // A file's contents need a first save. An empty untitled tab doesn't.
+        let text_in_store = file.is_none().then(|| fingerprint(""));
+        let document = self.document(query.clone(), file, text_in_store);
+        self.insert_tab(TabView::Query(document), window, cx);
+        query
     }
 
     /// The connection of the tab showing, or else the first one saved.
@@ -147,7 +144,7 @@ impl MainWindow {
         match self.query_tab_on(&connection, cx) {
             Some(index) => self.activate(index, window, cx),
             None => {
-                self.add_tab(connection, window, cx);
+                self.add_query_tab(connection, None, window, cx);
             }
         }
     }
@@ -161,7 +158,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         connection.update(cx, |connection, cx| connection.open(cx));
-        self.add_tab(connection, window, cx);
+        self.add_query_tab(connection, None, window, cx);
     }
 
     /// Opens a new query tab on `connection` holding `sql`: a definition to
@@ -173,13 +170,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let index = self.add_tab(connection, window, cx);
-        if let Some(document) = self.tabs[index].document() {
-            let sql = sql.trim_end().to_string();
-            document
-                .query
-                .update(cx, |query, cx| query.restore_text(&sql, 0, window, cx));
-        }
+        let query = self.add_query_tab(connection, None, window, cx);
+        query.update(cx, |query, cx| {
+            query.restore_text(sql.trim_end(), 0, window, cx)
+        });
     }
 
     /// The user picked a table in the sidebar: show its rows in a tab of
@@ -216,7 +210,7 @@ impl MainWindow {
     /// ⌘T: a new query tab beside this one, on the same connection.
     pub(super) fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(connection) = self.current_connection(cx) {
-            self.add_tab(connection, window, cx);
+            self.add_query_tab(connection, None, window, cx);
         }
     }
 
@@ -227,9 +221,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs.is_empty() {
-            self.close_tab(self.active, window, cx);
-        }
+        self.close_tab(self.active, window, cx);
     }
 
     pub(super) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
