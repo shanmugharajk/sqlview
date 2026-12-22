@@ -14,7 +14,6 @@ mod tree;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -164,11 +163,9 @@ impl Sidebar {
     }
 
     fn toggle_schema(&mut self, place: Place, cx: &mut Context<Self>) {
-        let Some((key, schema)) = self.schema_at(place, cx) else {
-            return;
-        };
-        if let Some(namespace) = schema.namespaces.get(place.namespace) {
-            self.opened.toggle_schema(&key, &namespace.name);
+        if let Some((connection, namespace)) = self.namespace_at(place, cx) {
+            self.opened
+                .toggle_schema(&connection.saved().key(), &namespace.name);
             cx.notify();
         }
     }
@@ -179,34 +176,30 @@ impl Sidebar {
         if !self.filter_text(cx).is_empty() {
             return;
         }
-        let Some((key, schema)) = self.schema_at(place, cx) else {
-            return;
-        };
-        if let Some(namespace) = schema.namespaces.get(place.namespace) {
-            self.opened.toggle_group(&key, &namespace.name, group);
+        if let Some((connection, namespace)) = self.namespace_at(place, cx) {
+            self.opened
+                .toggle_group(&connection.saved().key(), &namespace.name, group);
             cx.notify();
         }
     }
 
     fn toggle_relation(&mut self, place: Place, relation: usize, cx: &mut Context<Self>) {
-        let Some((key, schema)) = self.schema_at(place, cx) else {
-            return;
-        };
-        if let Some((namespace, relation)) = relation_at(&schema, place, relation) {
+        if let Some((connection, namespace)) = self.namespace_at(place, cx)
+            && let Some(relation) = namespace.relations.get(relation)
+        {
             self.opened
-                .toggle_relation(&key, &namespace.name, &relation.name);
+                .toggle_relation(&connection.saved().key(), &namespace.name, &relation.name);
             cx.notify();
         }
     }
 
     fn open_relation(&mut self, place: Place, relation: usize, cx: &mut Context<Self>) {
-        let Some((_, schema)) = self.schema_at(place, cx) else {
-            return;
-        };
         let Some(connection) = self.connections.get(place.connection) else {
             return;
         };
-        if let Some((namespace, relation)) = relation_at(&schema, place, relation) {
+        if let Some(schema) = connection.read(cx).schema()
+            && let Some((namespace, relation)) = relation_at(schema, place, relation)
+        {
             cx.emit(SidebarEvent::OpenRelation {
                 connection: connection.clone(),
                 namespace: namespace.name.clone(),
@@ -215,10 +208,14 @@ impl Sidebar {
         }
     }
 
-    /// The key and the schema of the connection `place` is in.
-    fn schema_at(&self, place: Place, cx: &App) -> Option<(String, Arc<Schema>)> {
+    fn namespace_at<'a>(
+        &self,
+        place: Place,
+        cx: &'a App,
+    ) -> Option<(&'a Connection, &'a Namespace)> {
         let connection = self.connections.get(place.connection)?.read(cx);
-        Some((connection.saved().key(), connection.schema()?.clone()))
+        let namespace = connection.schema()?.namespaces.get(place.namespace)?;
+        Some((connection, namespace))
     }
 }
 
@@ -228,35 +225,28 @@ fn relation_at(schema: &Schema, place: Place, relation: usize) -> Option<(&Names
     Some((namespace, namespace.relations.get(relation)?))
 }
 
-/// A connection's schema as the tree lists it: none while it's connecting
-/// or after it failed, when a note says so instead.
-fn listed_schema(connection: &Connection) -> Option<&Arc<Schema>> {
+/// A connection error replaces any previously loaded schema in the sidebar.
+fn listed_schema(connection: &Connection) -> Option<&Schema> {
     match connection.state() {
         State::Failed(_) => None,
-        _ => connection.schema(),
+        _ => connection.schema().map(AsRef::as_ref),
     }
 }
 
 /// A table's or view's `CREATE` statement. Postgres gives a view's query
 /// alone, so it's wrapped in `CREATE VIEW`.
-fn relation_definition(
-    connection: &Connection,
-    namespace: &str,
-    relation: &Relation,
-) -> Option<String> {
+fn relation_definition(qualified_name: &str, relation: &Relation) -> Option<String> {
     let definition = relation.definition.as_ref()?;
     if definition.trim_start().to_uppercase().starts_with("CREATE") {
         return Some(definition.clone());
     }
-    let dialect = connection.config().dialect();
-    let name = dialect.qualified_name(namespace, &relation.name);
     let kind = if relation.kind == RelationKind::MaterializedView {
         "MATERIALIZED VIEW"
     } else {
         "VIEW"
     };
     Some(format!(
-        "CREATE {kind} {name} AS\n{}",
+        "CREATE {kind} {qualified_name} AS\n{}",
         definition.trim_start()
     ))
 }

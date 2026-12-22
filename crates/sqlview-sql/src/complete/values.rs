@@ -11,7 +11,7 @@
 use super::matching::rank;
 use super::{
     ColumnOf, Completer, Completions, Knowledge, Names, Score, Statement, Suggestion,
-    SuggestionKind, extra_relations,
+    SuggestionKind,
 };
 use crate::quoting::is_closed;
 use crate::tokens::Tokens;
@@ -22,7 +22,7 @@ pub(super) struct ColumnRef {
     pub(super) qualifier: Option<String>,
     pub(super) name: String,
     /// Values already written in its `IN (…)` list, not worth offering again.
-    pub(super) listed: Vec<String>,
+    listed: Vec<String>,
 }
 
 impl ColumnRef {
@@ -32,17 +32,6 @@ impl ColumnRef {
             .as_deref()
             .is_some_and(|own| own.eq_ignore_ascii_case(qualifier))
     }
-}
-
-/// Where a value is going: compared with a column, or into one by position.
-enum Target {
-    Compared(ColumnRef),
-    /// The `position`th value of an `INSERT`'s `VALUES` row, into the column
-    /// the column list names there, or else the table's column at that place.
-    Inserted {
-        position: usize,
-        column: Option<String>,
-    },
 }
 
 /// Completions when the cursor is inside a string going into a column that
@@ -64,7 +53,7 @@ pub(super) fn inside_string(
     // A string still being typed has no closing quote yet and swallows the
     // rest of the query: read it as if the quote closed where the word ends.
     if !is_closed(&text[string.range.clone()]) {
-        let end = cursor + word_length(&text[cursor..]);
+        let end = crate::scope::word_end(text, cursor);
         let closed = format!("{}'{}", &text[..end], &text[end..]);
         let lexed = tokenize(&closed, dialect);
         let mut completions = inside_string(&closed, &lexed, cursor, known, dialect)?;
@@ -75,33 +64,13 @@ pub(super) fn inside_string(
         return Some(completions);
     }
     let statement = Statement::around(text, lexed, string.range.start, dialect);
-    let scope = statement.analyze(string.range.start, dialect);
-    let extra = extra_relations(text, lexed, statement.range.start, dialect);
-    let tokens = statement.tokens.all();
-    let completer = Completer::new(
-        known,
-        dialect,
-        &scope,
-        tokens,
-        &extra,
-        statement.trigger.clone(),
-    );
-    let target = target_at(tokens, statement.offset_of(string.range.start))?;
-    let (values, type_name) = completer.values_for(&target)?;
+    let completer = Completer::new(known, &statement);
+    let at = statement.offset_of(string.range.start);
+    let compared = compared_column(completer.tokens, at);
+    let mut suggestions = completer.values_at(at, compared.as_ref(), "")?;
 
     let content_start = string.range.start + 1;
     let replace_end = string.range.end - 1;
-    let mut suggestions: Vec<Suggestion> = values
-        .iter()
-        .map(|value| Suggestion {
-            label: value.clone(),
-            insert: value.replace('\'', "''"),
-            kind: SuggestionKind::Value,
-            detail: type_name.to_lowercase(),
-            names: Names::Nothing,
-            score: Score::default(),
-        })
-        .collect();
     rank(&mut suggestions, &text[content_start..cursor]);
     Some(Completions {
         replace: content_start..replace_end,
@@ -113,54 +82,63 @@ impl<'a> Completer<'a> {
     /// Where a value goes and no string has been started yet: the column's
     /// values, each quoted.
     pub(super) fn quoted_values(&self) -> Vec<Suggestion> {
-        let Some(target) = target_at(self.tokens, self.scope.prefix_start) else {
-            return Vec::new();
+        self.values_at(self.scope.prefix_start, self.compared.as_ref(), "'")
+            .unwrap_or_default()
+    }
+
+    /// Quotes belong to the suggestion only when the cursor is outside a string.
+    fn values_at(
+        &self,
+        at: usize,
+        compared: Option<&ColumnRef>,
+        quote: &str,
+    ) -> Option<Vec<Suggestion>> {
+        let (column, listed): (_, &[String]) = match compared {
+            Some(reference) => (self.column_with_values(reference)?, &reference.listed),
+            None => {
+                let slot = inserted_position(self.tokens, at)?;
+                (self.inserted_into(slot)?, &[])
+            }
         };
-        let Some((values, type_name)) = self.values_for(&target) else {
-            return Vec::new();
-        };
-        values
+
+        let suggestions: Vec<_> = column
+            .values
             .iter()
+            .filter(|value| !listed.contains(value))
             .map(|value| Suggestion {
                 label: value.clone(),
-                insert: format!("'{}'", value.replace('\'', "''")),
+                insert: format!("{quote}{}{quote}", value.replace('\'', "''")),
                 kind: SuggestionKind::Value,
-                detail: type_name.to_lowercase(),
+                detail: column.type_name.to_lowercase(),
                 names: Names::Nothing,
                 score: Score::default(),
             })
-            .collect()
+            .collect();
+        (!suggestions.is_empty()).then_some(suggestions)
     }
 
-    /// The values the target column allows, less those already listed, and its type.
-    fn values_for(&self, target: &Target) -> Option<(Vec<String>, &'a str)> {
-        let (values, type_name, listed): (&'a [String], &'a str, &[String]) = match target {
-            Target::Compared(column) => {
-                let (values, type_name) = self.allowed_values(column)?;
-                (values, type_name, &column.listed)
-            }
-            Target::Inserted { position, column } => {
-                let column = self.inserted_into(*position, column.as_deref())?;
-                (column.values, column.type_name, &[])
-            }
-        };
-        let remaining: Vec<String> = values
-            .iter()
-            .filter(|value| !listed.contains(value))
-            .cloned()
-            .collect();
-        (!remaining.is_empty()).then_some((remaining, type_name))
+    /// An `IN` list may already contain every allowed value.
+    pub(super) fn has_remaining_values(&self, reference: &ColumnRef) -> bool {
+        self.column_with_values(reference).is_some_and(|column| {
+            column
+                .values
+                .iter()
+                .any(|value| !reference.listed.contains(value))
+        })
+    }
+
+    fn column_with_values(&self, reference: &ColumnRef) -> Option<ColumnOf<'a>> {
+        self.resolve_column(reference, |column| !column.values.is_empty())
     }
 
     /// The column a `VALUES` slot fills: the one the column list names there,
     /// or else the target table's column at that `position`.
     pub(super) fn inserted_into(
         &self,
-        position: usize,
-        column: Option<&str>,
+        (position, column): (usize, Option<String>),
     ) -> Option<ColumnOf<'a>> {
         let columns = self.columns_of(self.target_source()?);
-        match column {
+        match column.as_deref() {
             Some(name) => columns
                 .into_iter()
                 .find(|candidate| candidate.name.eq_ignore_ascii_case(name)),
@@ -168,42 +146,31 @@ impl<'a> Completer<'a> {
         }
     }
 
-    /// The values `column` allows and its type, if the schema lists them.
-    fn allowed_values(&self, column: &ColumnRef) -> Option<(&'a [String], &'a str)> {
-        if let Some(columns) = column
-            .qualifier
-            .as_deref()
-            .and_then(|name| self.trigger_row(name))
-        {
-            return columns
-                .into_iter()
-                .find(|candidate| {
-                    candidate.name.eq_ignore_ascii_case(&column.name)
-                        && !candidate.values.is_empty()
-                })
-                .map(|candidate| (candidate.values, candidate.type_name));
+    /// Type hints use the first match. Value completion needs one with listed values.
+    pub(super) fn resolve_column(
+        &self,
+        reference: &ColumnRef,
+        accept: impl Fn(&ColumnOf) -> bool,
+    ) -> Option<ColumnOf<'a>> {
+        let matches =
+            |column: &ColumnOf| column.name.eq_ignore_ascii_case(&reference.name) && accept(column);
+        let qualifier = reference.qualifier.as_deref();
+        if let Some(row) = qualifier.and_then(|name| self.trigger_row(name)) {
+            return row.into_iter().find(matches);
         }
-        let named_by_qualifier = |reference: Option<&str>| match &column.qualifier {
-            Some(qualifier) => reference.is_some_and(|name| name.eq_ignore_ascii_case(qualifier)),
-            None => true,
-        };
+
         self.scope
             .sources
             .iter()
-            .filter(|source| named_by_qualifier(source.reference_name()))
-            .flat_map(|source| self.columns_of(source))
-            .find(|candidate| {
-                candidate.name.eq_ignore_ascii_case(&column.name) && !candidate.values.is_empty()
+            .filter(|source| {
+                qualifier.is_none()
+                    || source
+                        .reference_name()
+                        .is_some_and(|name| reference.is_of(name))
             })
-            .map(|candidate| (candidate.values, candidate.type_name))
+            .flat_map(|source| self.columns_of(source))
+            .find(matches)
     }
-}
-
-/// Where a value starting at byte `at` of the statement goes.
-fn target_at(statement: Tokens, at: usize) -> Option<Target> {
-    compared_column(statement, at)
-        .map(Target::Compared)
-        .or_else(|| inserted_column(statement, at))
 }
 
 /// The column compared with whatever starts at byte `at`: the `status` of
@@ -308,14 +275,6 @@ fn listed_strings(tokens: Tokens, open: usize, at: usize) -> Vec<String> {
 /// At a value's place in an `INSERT`'s `VALUES` row: its position, and the
 /// column the column list names there.
 pub(super) fn inserted_position(statement: Tokens, at: usize) -> Option<(usize, Option<String>)> {
-    match inserted_column(statement, at)? {
-        Target::Inserted { position, column } => Some((position, column)),
-        Target::Compared(_) => None,
-    }
-}
-
-/// The `INSERT` column a value starting at byte `at` goes into.
-fn inserted_column(statement: Tokens, at: usize) -> Option<Target> {
     let tokens = statement.before(at);
     if !tokens.statement_is_any(&["INSERT", "REPLACE"]) {
         return None;
@@ -348,13 +307,5 @@ fn inserted_column(statement: Tokens, at: usize) -> Option<Target> {
             .nth(position)
             .and_then(|index| tokens.name(index))
     });
-    Some(Target::Inserted { position, column })
-}
-
-/// The length in bytes of the word `text` starts with.
-fn word_length(text: &str) -> usize {
-    text.chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .map(char::len_utf8)
-        .sum()
+    Some((position, column))
 }

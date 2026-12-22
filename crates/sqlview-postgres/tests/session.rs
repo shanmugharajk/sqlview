@@ -11,8 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use sqlview_driver::{
-    Cell, Column, ExecutionError, ExecutionEvent, Flow, PostgresConfig, RelationKind, RowBatch,
-    Session, SslMode, TypeKind,
+    Cell, Column, ExecutionError, ExecutionEvent, Flow, Namespace, PostgresConfig, RelationKind,
+    RowBatch, Schema, Session, SslMode, TypeKind,
 };
 use sqlview_postgres::PostgresSession;
 
@@ -219,37 +219,37 @@ fn read_only_sessions_refuse_writes() {
     assert!(message.contains("read-only"), "{message}");
 }
 
+fn namespace<'a>(schema: &'a Schema, name: &str) -> &'a Namespace {
+    schema.namespaces.iter().find(|n| n.name == name).unwrap()
+}
+
 #[test]
 fn schema_has_namespaces_views_and_composite_foreign_keys() {
     let Some(mut session) = connect() else { return };
     let schema = session.load_schema().unwrap();
-    let namespace = |name: &str| schema.namespaces.iter().find(|n| n.name == name).unwrap();
-    let relation = |namespace_name: &str, name: &str| {
-        namespace(namespace_name)
+    let sales = namespace(&schema, "sales");
+    let relation = |name: &str| {
+        sales
             .relations
             .iter()
             .find(|relation| relation.name == name)
             .unwrap()
-            .clone()
     };
 
-    assert_eq!(relation("sales", "open_orders").kind, RelationKind::View);
-    assert!(
-        relation("sales", "open_orders")
-            .definition
-            .unwrap()
-            .contains("JOIN")
-    );
+    let open_orders = relation("open_orders");
+    assert_eq!(open_orders.kind, RelationKind::View);
+    assert!(open_orders.definition.as_deref().unwrap().contains("JOIN"));
     assert_eq!(
-        relation("sales", "revenue_by_country").kind,
+        relation("revenue_by_country").kind,
         RelationKind::MaterializedView
     );
 
-    let lines = relation("sales", "order_lines");
+    let lines = relation("order_lines");
     assert_eq!(lines.primary_key, ["order_id", "line_no"]);
     assert_eq!(lines.columns[4].type_name, "numeric(10,2)");
+    assert_eq!(lines.foreign_keys.len(), 2);
 
-    let notes = relation("sales", "line_notes");
+    let notes = relation("line_notes");
     assert_eq!(notes.foreign_keys.len(), 1);
     assert_eq!(notes.foreign_keys[0].columns, ["order_id", "line_no"]);
     assert_eq!(
@@ -257,9 +257,30 @@ fn schema_has_namespaces_views_and_composite_foreign_keys() {
         ["order_id", "line_no"]
     );
 
-    let orders = relation("sales", "orders");
+    let orders = relation("orders");
     assert_eq!(orders.foreign_keys[0].referenced_namespace, "public");
     assert_eq!(orders.foreign_keys[0].referenced_relation, "customers");
+}
+
+#[test]
+fn namespaces_without_tables_survive_schema_loading() {
+    let Some(mut session) = connect() else { return };
+    query(
+        &mut session,
+        "BEGIN;
+         CREATE SCHEMA only_functions;
+         CREATE FUNCTION only_functions.one() RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE SCHEMA only_sequences;
+         CREATE SEQUENCE only_sequences.ids;",
+    );
+    let schema = session.load_schema().unwrap();
+    query(&mut session, "ROLLBACK");
+
+    assert_eq!(
+        namespace(&schema, "only_functions").functions[0].name,
+        "one"
+    );
+    assert_eq!(namespace(&schema, "only_sequences").objects[0].name, "ids");
 }
 
 #[test]
@@ -276,7 +297,6 @@ fn schema_knows_allowed_values_and_functions() {
             .find(|(_, candidate)| candidate.name == relation)
             .and_then(|(_, relation)| relation.columns.iter().find(|c| c.name == name))
             .unwrap()
-            .clone()
     };
     assert_eq!(
         column("orders", "status").values,
@@ -290,11 +310,7 @@ fn schema_knows_allowed_values_and_functions() {
     );
     assert!(column("orders", "customer_id").values.is_empty());
 
-    let sales = schema
-        .namespaces
-        .iter()
-        .find(|n| n.name == "sales")
-        .unwrap();
+    let sales = namespace(&schema, "sales");
     let overloads: Vec<&str> = sales
         .functions
         .iter()

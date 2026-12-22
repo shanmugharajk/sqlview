@@ -4,7 +4,7 @@ sqlview was written by AI agents. This page lists what has been checked, and how
 
 ## Checked automatically, on every change
 
-`cargo test --workspace` (218 tests) and `cargo clippy --workspace --all-targets` must pass before a change is committed.
+`cargo test --workspace` and `cargo clippy --workspace --all-targets` must pass before a change is committed.
 
 | Area | How it's checked |
 |---|---|

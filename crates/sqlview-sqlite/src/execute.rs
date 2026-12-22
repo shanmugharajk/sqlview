@@ -28,25 +28,23 @@ fn run_statement(
     on_event: &mut dyn FnMut(ExecutionEvent) -> Flow,
 ) -> Result<(), ExecutionError> {
     let to_error = |error| execution_error(error, range.start);
-    let mut statement = connection.prepare(&sql[range.clone()]).map_err(to_error)?;
+    let text = &sql[range.clone()];
+    let mut statement = connection.prepare(text).map_err(to_error)?;
 
     let columns = columns_of(&statement);
-    let returns_rows = !columns.is_empty();
-    if returns_rows {
+    let stopped_early = if columns.is_empty() {
+        statement.raw_execute().map_err(to_error)?;
+        false
+    } else {
         on_event(ExecutionEvent::ResultStarted {
             statement: range.clone(),
             columns,
         });
-    }
-    let stopped_early = if returns_rows {
         stream_rows(&mut statement, on_event).map_err(to_error)?
-    } else {
-        statement.raw_execute().map_err(to_error)?;
-        false
     };
 
     // SQLite's change counter isn't reset by other statements, so only read it after a data change.
-    let kind = StatementKind::of(&sql[range.clone()], Dialect::Sqlite);
+    let kind = StatementKind::of(text, Dialect::Sqlite);
     let rows_affected = (kind == StatementKind::DataChange).then(|| connection.changes());
     let summary = StatementSummary {
         kind,

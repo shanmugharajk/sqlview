@@ -437,7 +437,7 @@ impl<'a> Completer<'a> {
     /// In a trigger, the columns of the row `NEW` or `OLD` (as `qualifier`)
     /// stands for, when the trigger has that row.
     pub(super) fn trigger_row(&self, qualifier: &str) -> Option<Vec<ColumnOf<'a>>> {
-        let trigger = self.trigger.as_ref()?;
+        let trigger = self.trigger?;
         let has_row = (qualifier.eq_ignore_ascii_case("NEW") && trigger.has_new)
             || (qualifier.eq_ignore_ascii_case("OLD") && trigger.has_old);
         if !has_row {
@@ -496,6 +496,7 @@ impl<'a> Completer<'a> {
         let typed = self.scope.prefix.to_ascii_lowercase();
         let mut seen = HashSet::new();
         let mut suggestions = Vec::new();
+
         for (_, relation) in self.schema.relations() {
             for column in &relation.columns {
                 let name = column.name.to_ascii_lowercase();
@@ -551,7 +552,7 @@ impl<'a> Completer<'a> {
     pub(super) fn source_names(&self) -> Vec<Suggestion> {
         // Rows with names of their own: a trigger's `NEW` and `OLD`, an upsert's `excluded`.
         let mut rows: Vec<&str> = Vec::new();
-        if let Some(trigger) = &self.trigger {
+        if let Some(trigger) = self.trigger {
             if trigger.has_new {
                 rows.push("NEW");
             }
@@ -673,6 +674,7 @@ impl<'a> Completer<'a> {
             self.tag_members(&mut suggestions, source, qualifier, compared.as_ref());
             return Some(suggestions);
         }
+
         for suggestion in &mut suggestions {
             let column = suggestion.column().unwrap_or_default();
             let link = linking

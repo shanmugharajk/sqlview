@@ -18,7 +18,7 @@
 //!    its own), inside a comment, and a quoted name not yet closed.
 //! 2. `complete_in` finds the statement around the cursor
 //!    (`Statement::around`, which also steps into a trigger's body) and its
-//!    scope (`Statement::analyze`, see [`crate::scope`]): here the source
+//!    scope (see [`crate::scope`]): here the source
 //!    `sales.orders o`, the place `Tables` (from `clause::Place`,
 //!    the one answer to "which clause is the cursor in") and the context
 //!    `JoinedTable`.
@@ -328,16 +328,7 @@ pub fn wanted(text: &str, cursor: usize, known: &Knowledge, dialect: Dialect) ->
     }
     let wanted_in = |text: &str, lexed: &[Token]| {
         let statement = Statement::around(text, lexed, cursor, dialect);
-        let extra = extra_relations(text, lexed, statement.range.start, dialect);
-        let scope = statement.analyze(cursor, dialect);
-        let completer = Completer::new(
-            known,
-            dialect,
-            &scope,
-            statement.tokens.all(),
-            &extra,
-            statement.trigger.clone(),
-        );
+        let completer = Completer::new(known, &statement);
         completer.wanted().iter().map(ToString::to_string).collect()
     };
     match open_quote_ends(text, &lexed, cursor) {
@@ -363,12 +354,7 @@ fn token_around(lexed: &[Token], cursor: usize) -> Option<usize> {
 fn open_quote_ends(text: &str, lexed: &[Token], cursor: usize) -> Option<usize> {
     let at = token_around(lexed, cursor)
         .filter(|&index| lexed[index].kind == TokenKind::QuotedIdentifier)?;
-    let name_end = cursor
-        + text[cursor..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .map(char::len_utf8)
-            .sum::<usize>();
+    let name_end = crate::scope::word_end(text, cursor);
     let token = &lexed[at];
     let never_closed = !crate::quoting::is_closed(&text[token.range.clone()]);
     (never_closed || closed_by_a_later_name(text, &lexed[at..], name_end)).then_some(name_end)
@@ -398,16 +384,7 @@ fn complete_in(
     dialect: Dialect,
 ) -> Completions {
     let statement = Statement::around(text, lexed, cursor, dialect);
-    let extra = extra_relations(text, lexed, statement.range.start, dialect);
-    let scope = statement.analyze(cursor, dialect);
-    let completer = Completer::new(
-        known,
-        dialect,
-        &scope,
-        statement.tokens.all(),
-        &extra,
-        statement.trigger.clone(),
-    );
+    let completer = Completer::new(known, &statement);
 
     let mut suggestions = completer.candidates();
     if completer.typing_quoted_name() {
@@ -419,7 +396,7 @@ fn complete_in(
         });
     }
 
-    rank(&mut suggestions, &scope.prefix);
+    rank(&mut suggestions, &statement.scope.prefix);
     suggestions.truncate(MAX_SUGGESTIONS);
 
     let replaced = completer.replaced(statement.offset_of(cursor));
@@ -427,20 +404,6 @@ fn complete_in(
         replace: statement.in_text(replaced),
         suggestions,
     }
-}
-
-/// Tables the schema doesn't have but the statement at byte `statement_start`
-/// can use: those the script creates before it, and the database's built-in ones.
-fn extra_relations(
-    text: &str,
-    lexed: &[Token],
-    statement_start: usize,
-    dialect: Dialect,
-) -> Vec<(String, Relation)> {
-    let before = lexed.partition_point(|token| token.range.end <= statement_start);
-    let mut extra = catalog::created_by(&text[..statement_start], &lexed[..before], dialect);
-    extra.extend(catalog::built_in(dialect).iter().cloned());
-    extra
 }
 
 struct Completer<'a> {
@@ -462,29 +425,23 @@ struct Completer<'a> {
     /// built into the database. By namespace.
     extra: &'a [(String, Relation)],
     /// The trigger being written, when the statement is a `CREATE TRIGGER`.
-    trigger: Option<trigger::Trigger>,
+    trigger: Option<&'a trigger::Trigger>,
 }
 
 impl<'a> Completer<'a> {
-    /// A completer for the statement `tokens` are of, at the cursor `scope` is for.
-    fn new(
-        known: &'a Knowledge,
-        dialect: Dialect,
-        scope: &'a Scope,
-        tokens: Tokens<'a>,
-        extra: &'a [(String, Relation)],
-        trigger: Option<trigger::Trigger>,
-    ) -> Self {
+    fn new(known: &'a Knowledge, statement: &'a Statement) -> Self {
+        let tokens = statement.tokens.all();
+        let scope = &statement.scope;
         let mut completer = Completer {
             schema: &known.schema,
             usage: &known.usage,
-            dialect,
+            dialect: statement.dialect,
             scope,
             tokens,
             compared: values::compared_column(tokens, scope.prefix_start),
             derived: Vec::new(),
-            extra,
-            trigger,
+            extra: &statement.extra,
+            trigger: statement.trigger.as_ref(),
         };
         // Derived tables are read through the completer itself, so they come last.
         completer.derived = completer.derived_relations();

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use sqlview_driver::Schema;
 
 pub struct SchemaCache {
@@ -36,8 +36,7 @@ impl SchemaCache {
                 params![connection],
                 |row| row.get(0),
             )
-            .optional()
-            .ok()??;
+            .ok()?;
         serde_json::from_str(&json).ok()
     }
 

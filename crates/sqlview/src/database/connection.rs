@@ -271,13 +271,16 @@ impl Connection {
         format!("{name} ({place})")
     }
 
-    /// "SQLite · shop.db", for a tab's toolbar.
-    pub fn description(&self) -> String {
-        let product = match self.config {
+    pub(crate) fn product_name(&self) -> &'static str {
+        match self.config {
             ConnectionConfig::Sqlite(_) => "SQLite",
             ConnectionConfig::Postgres(_) => "Postgres",
-        };
-        format!("{product} · {}", self.name())
+        }
+    }
+
+    /// "SQLite · shop.db", for a tab's toolbar.
+    pub fn description(&self) -> String {
+        format!("{} · {}", self.product_name(), self.name())
     }
 
     /// Where the database is: a file's folder, or `user@host:port`.

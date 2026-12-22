@@ -2,7 +2,6 @@
 //! only those on screen are built.
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use gpui_kit::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -13,9 +12,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sqlview_driver::{ConnectionConfig, RelationKind, Schema};
+use sqlview_driver::{ConnectionConfig, RelationKind};
 
 use crate::database::connection::State;
+use crate::screens::connection_badge::connection_dot;
 use crate::shell::actions::{ConnectToPostgres, OpenSqliteFile};
 use crate::shell::assets::icon;
 
@@ -79,24 +79,16 @@ impl Sidebar {
     /// The rows to show now, from the connections as they are.
     fn list_rows(&self, cx: &App) -> Vec<Row> {
         let filter = self.filter_text(cx);
-        let connections: Vec<(String, Option<Arc<Schema>>, &'static str)> = self
+        let listed: Vec<Listed> = self
             .connections
             .iter()
             .map(|connection| {
                 let connection = connection.read(cx);
-                (
-                    connection.saved().key(),
-                    listed_schema(connection).cloned(),
-                    connection.config().dialect().default_namespace(),
-                )
-            })
-            .collect();
-        let listed: Vec<Listed> = connections
-            .iter()
-            .map(|(key, schema, default_namespace)| Listed {
-                key,
-                schema: schema.as_deref(),
-                default_namespace,
+                Listed {
+                    key: connection.saved().key(),
+                    schema: listed_schema(connection),
+                    default_namespace: connection.config().dialect().default_namespace(),
+                }
             })
             .collect();
         let files = self.workspace.as_ref().map(|workspace| ListedFiles {
@@ -218,24 +210,16 @@ impl Sidebar {
     /// hover a + for a new query tab on it.
     fn render_connection(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let connection = self.connections.get(index)?.clone();
-        let (name, kind, state, key) = {
-            let connection = connection.read(cx);
-            let kind = match connection.config() {
-                ConnectionConfig::Sqlite(_) => "SQLite",
-                ConnectionConfig::Postgres(_) => "Postgres",
-            };
-            let state = connection.state().clone();
-            (connection.name(), kind, state, connection.saved().key())
-        };
-        let open = self.opened.connection_is_open(&key);
+        let details = connection.read(cx);
+        let name = details.name();
+        let kind = details.product_name();
+        let key = details.saved().key();
+        let expanded = self.opened.connection_is_open(&key);
+        let is_open = matches!(details.state(), State::Open | State::Connecting);
+        let can_edit = matches!(details.config(), ConnectionConfig::Postgres(_));
+        let dot = connection_dot(details.state(), cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let dot = match state {
-            State::Open => Some(theme.success),
-            State::Connecting => Some(theme.warning),
-            State::Failed(_) => Some(theme.danger),
-            State::Closed => None,
-        };
         let queried = connection.clone();
         let new_query = div()
             .flex_none()
@@ -255,7 +239,7 @@ impl Sidebar {
         let row = clickable_row(("connection", index), 0, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.click_connection(index, cx)))
             .test_support()
-            .child(chevron(open, muted))
+            .child(chevron(expanded, muted))
             .child(
                 Icon::default()
                     .path(icon::DATABASE)
@@ -272,11 +256,8 @@ impl Sidebar {
             )
             .child(new_query)
             .child(div().flex_none().text_xs().text_color(muted).child(kind))
-            .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot)));
+            .children(dot);
 
-        let is_open = matches!(state, State::Open | State::Connecting);
-        // A SQLite connection is its file: there's nothing to edit.
-        let can_edit = kind == "Postgres";
         let has_tabs = self.with_tabs.contains(&key);
         let sidebar = cx.entity().downgrade();
         let row = row.context_menu(move |menu, _, _| {
@@ -360,8 +341,8 @@ impl Sidebar {
         open: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, schema) = self.schema_at(place, cx)?;
-        let name = schema.namespaces.get(place.namespace)?.name.clone();
+        let (_, namespace) = self.namespace_at(place, cx)?;
+        let name = namespace.name.clone();
         let muted = cx.theme().muted_foreground;
         let id = SharedString::from(format!("schema:{}:{name}", place.connection));
         let row = clickable_row(id, place.depth, cx)
@@ -382,8 +363,8 @@ impl Sidebar {
         open: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, schema) = self.schema_at(place, cx)?;
-        let namespace = &schema.namespaces.get(place.namespace)?.name;
+        let (_, namespace) = self.namespace_at(place, cx)?;
+        let namespace = &namespace.name;
         let muted = cx.theme().muted_foreground;
         let id = SharedString::from(format!(
             "group:{}:{namespace}:{}",
@@ -412,9 +393,9 @@ impl Sidebar {
         open: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, schema) = self.schema_at(place, cx)?;
-        let (namespace, relation) = super::relation_at(&schema, place, relation_index)?;
         let connection = self.connections.get(place.connection)?.clone();
+        let schema = connection.read(cx).schema()?.clone();
+        let (namespace, relation) = super::relation_at(&schema, place, relation_index)?;
         let muted = cx.theme().muted_foreground;
         let relation_icon = if relation.kind == RelationKind::Table {
             icon::TABLE
@@ -454,8 +435,8 @@ impl Sidebar {
             else {
                 return menu;
             };
-            let reader = connection.read(cx);
-            let name = reader
+            let name = connection
+                .read(cx)
                 .config()
                 .dialect()
                 .qualified_name(&namespace.name, &relation.name);
@@ -473,8 +454,8 @@ impl Sidebar {
                 "Query in New Tab",
                 format!("SELECT *\nFROM {name}\nLIMIT 100;"),
             );
-            let definition = relation_definition(reader, &namespace.name, relation)
-                .map(|sql| show("Show Definition", sql));
+            let definition =
+                relation_definition(&name, relation).map(|sql| show("Show Definition", sql));
             let copied = relation.name.clone();
             let copy_name = PopupMenuItem::new("Copy Name").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
@@ -496,8 +477,8 @@ impl Sidebar {
         column: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, schema) = self.schema_at(place, cx)?;
-        let (_, relation) = super::relation_at(&schema, place, relation)?;
+        let (_, namespace) = self.namespace_at(place, cx)?;
+        let relation = namespace.relations.get(relation)?;
         let column = relation.columns.get(column)?;
         let is_key = relation.primary_key.contains(&column.name);
         let is_reference = relation
@@ -531,8 +512,7 @@ impl Sidebar {
         member: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, schema) = self.schema_at(place, cx)?;
-        let namespace = schema.namespaces.get(place.namespace)?;
+        let (_, namespace) = self.namespace_at(place, cx)?;
         let connection = self.connections.get(place.connection)?.clone();
         // Shown muted after the name: a function's arguments, an index's table.
         let (name, detail, definition) = if group == Group::Functions {

@@ -40,19 +40,13 @@ impl MainWindow {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match read {
                 Ok(text) if this.tab_with_file(&path).is_none() => {
-                    let index = this.add_tab(connection, window, cx);
-                    if let Some(document) = this.tabs[index].document_mut() {
-                        document.file = Some(TabFile {
-                            contents: Some(fingerprint(&text)),
-                            path,
-                            dirty: false,
-                        });
-                        document.text_in_store = None;
-                        document
-                            .query
-                            .update(cx, |query, cx| query.restore_text(&text, 0, window, cx));
-                    }
-                    this.save_tabs_soon(cx);
+                    let file = TabFile {
+                        contents: Some(fingerprint(&text)),
+                        path,
+                        dirty: false,
+                    };
+                    let query = this.add_query_tab(connection, Some(file), window, cx);
+                    query.update(cx, |query, cx| query.restore_text(&text, 0, window, cx));
                 }
                 Ok(_) => {}
                 Err(error) => this.tell(error, cx),
@@ -191,13 +185,10 @@ impl MainWindow {
         let text = document.query.read(cx).text(cx);
         // Saving over its own file: it must still hold what this tab last saw.
         // Over another file, the save panel has already asked.
-        let last_seen = document
-            .file
-            .as_ref()
-            .filter(|file| file.path == path)
-            .and_then(|file| file.contents);
-        let new_to_the_workspace =
-            in_the_workspace && document.file.as_ref().is_none_or(|file| file.path != path);
+        let same_file = document.file.as_ref().filter(|file| file.path == path);
+        let last_seen = same_file.and_then(|file| file.contents);
+        let new_to_the_workspace = in_the_workspace && same_file.is_none();
+
         cx.spawn(async move |this, cx| {
             let contents = fingerprint(&text);
             let target = path.clone();

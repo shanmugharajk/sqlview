@@ -5,63 +5,56 @@
 
 use std::ops::Range;
 
-use super::trigger;
+use super::{catalog, trigger};
+use crate::schema::Relation;
 use crate::scope::{Scope, analyze_lexed};
 use crate::tokens::TokenList;
 use crate::{Dialect, Token, TokenKind};
 
-/// The statement to complete in, lexed once: the one around the cursor, or
-/// inside a trigger's body, the body statement around it.
+/// Everything the cursor sees in one statement, including earlier tables in the script.
 pub(super) struct Statement<'a> {
-    /// Its byte range in the whole text.
-    pub(super) range: Range<usize>,
-    /// Its tokens, as [`crate::tokenize`] made them.
-    lexed: Vec<Token>,
-    /// Its meaningful tokens.
+    range: Range<usize>,
+    pub(super) dialect: Dialect,
     pub(super) tokens: TokenList<'a>,
-    /// The trigger it's in, header or body.
+    pub(super) scope: Scope,
     pub(super) trigger: Option<trigger::Trigger>,
+    pub(super) extra: Vec<(String, Relation)>,
 }
 
 impl<'a> Statement<'a> {
-    /// The statement around `cursor` in `text`, which `lexed` holds the tokens of.
+    /// The statement around `cursor`, or the inner statement for a trigger body.
     pub(super) fn around(text: &'a str, lexed: &[Token], cursor: usize, dialect: Dialect) -> Self {
-        let statement = Self::lex(text, statement_around(text, lexed, cursor), dialect);
-        match trigger::read(statement.tokens.all(), statement.offset_of(cursor)) {
-            Some((trigger, Some(body))) => Statement {
-                trigger: Some(trigger),
-                ..Self::lex(text, statement.in_text(body), dialect)
-            },
-            Some((trigger, None)) => Statement {
-                trigger: Some(trigger),
-                ..statement
-            },
-            None => statement,
-        }
-    }
+        let mut range = statement_around(text, lexed, cursor);
+        let (mut raw, mut tokens) = lex(&text[range.clone()], dialect);
+        let mut trigger = None;
 
-    fn lex(text: &'a str, range: Range<usize>, dialect: Dialect) -> Self {
-        let statement = &text[range.clone()];
-        let lexed = crate::tokenize(statement, dialect);
-        let tokens = TokenList::from_lexed(statement, &lexed);
-        Statement {
-            range,
-            lexed,
-            tokens,
-            trigger: None,
+        if let Some((header, body)) = trigger::read(tokens.all(), cursor - range.start) {
+            trigger = Some(header);
+            if let Some(body) = body {
+                range = range.start + body.start..range.start + body.end;
+                (raw, tokens) = lex(&text[range.clone()], dialect);
+            }
         }
-    }
 
-    /// The scope at byte `cursor` of the whole text.
-    pub(super) fn analyze(&self, cursor: usize, dialect: Dialect) -> Scope {
-        let tokens = self.tokens.all();
-        analyze_lexed(
-            tokens.text(),
-            &self.lexed,
-            tokens,
-            self.offset_of(cursor),
+        let scope = analyze_lexed(
+            &text[range.clone()],
+            &raw,
+            tokens.all(),
+            cursor - range.start,
             dialect,
-        )
+        );
+        let before = lexed.partition_point(|token| token.range.end <= range.start);
+        let mut extra = catalog::created_by(&text[..range.start], &lexed[..before], dialect);
+        extra.extend(catalog::built_in(dialect).iter().cloned());
+
+        Self {
+            range,
+            dialect,
+            tokens,
+            scope,
+            trigger,
+            extra,
+        }
     }
 
     /// Byte `offset` of the whole text, as an offset in the statement.
@@ -73,6 +66,12 @@ impl<'a> Statement<'a> {
     pub(super) fn in_text(&self, range: Range<usize>) -> Range<usize> {
         self.range.start + range.start..self.range.start + range.end
     }
+}
+
+fn lex(text: &str, dialect: Dialect) -> (Vec<Token>, TokenList<'_>) {
+    let raw = crate::tokenize(text, dialect);
+    let tokens = TokenList::from_lexed(text, &raw);
+    (raw, tokens)
 }
 
 /// The statement the cursor is in, extended to the cursor if it's typing past
