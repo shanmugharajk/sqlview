@@ -48,9 +48,7 @@ pub async fn load(client: &Client) -> Result<Schema, DriverError> {
     apply_primary_keys(&mut relations, &key_rows);
     apply_foreign_keys(&mut relations, &foreign_key_rows);
     apply_checks(&mut relations, &check_rows);
-    let functions = read_by_namespace(&function_rows, read_function);
-    let objects = read_by_namespace(&object_rows, read_object);
-    Ok(assemble(relations, functions, objects))
+    Ok(assemble(relations, &function_rows, &object_rows))
 }
 
 /// Sends the six catalog queries as one batch, and returns each one's rows.
@@ -70,7 +68,8 @@ async fn run_catalog_queries(client: &Client) -> Result<[Vec<SimpleQueryRow>; 6]
         .map_err(|error| DriverError::new(format!("Couldn't read the schema: {error}")))?;
     let mut results = rows_per_statement(messages);
     results.truncate(6);
-    <[_; 6]>::try_from(results)
+    results
+        .try_into()
         .map_err(|_| DriverError::new("The server answered the schema queries unexpectedly."))
 }
 
@@ -191,16 +190,15 @@ fn read_relations(rows: &[SimpleQueryRow]) -> RelationsByNamespace {
     for row in rows {
         let namespace = text(row, 0);
         let name = text(row, 1);
-        let kind = text(row, 2);
         let relation = namespaces
             .entry(namespace)
             .or_default()
             .entry(name.clone())
             .or_insert_with(|| Relation {
                 name,
-                kind: match kind.as_str() {
-                    "v" => RelationKind::View,
-                    "m" => RelationKind::MaterializedView,
+                kind: match row.get(2) {
+                    Some("v") => RelationKind::View,
+                    Some("m") => RelationKind::MaterializedView,
                     _ => RelationKind::Table,
                 },
                 columns: Vec::new(),
@@ -231,27 +229,19 @@ fn apply_primary_keys(relations: &mut RelationsByNamespace, rows: &[SimpleQueryR
     }
 }
 
-/// Adds each foreign key to its table. A key's column pairs arrive on
-/// consecutive rows, so a new constraint id starts a new key.
+/// A foreign key's column pairs arrive together, in key order.
 fn apply_foreign_keys(relations: &mut RelationsByNamespace, rows: &[SimpleQueryRow]) {
-    let mut last_constraint = None;
-    for row in rows {
-        let constraint = row.get(0);
-        let Some(relation) = relation_mut(relations, row.get(1), row.get(2)) else {
+    for pairs in rows.chunk_by(|a, b| a.get(0) == b.get(0)) {
+        let first = &pairs[0];
+        let Some(relation) = relation_mut(relations, first.get(1), first.get(2)) else {
             continue;
         };
-        if last_constraint != Some(constraint) {
-            relation.foreign_keys.push(ForeignKey {
-                columns: Vec::new(),
-                referenced_namespace: text(row, 4),
-                referenced_relation: text(row, 5),
-                referenced_columns: Vec::new(),
-            });
-            last_constraint = Some(constraint);
-        }
-        let key = relation.foreign_keys.last_mut().expect("pushed above");
-        key.columns.push(text(row, 3));
-        key.referenced_columns.push(text(row, 6));
+        relation.foreign_keys.push(ForeignKey {
+            columns: pairs.iter().map(|row| text(row, 3)).collect(),
+            referenced_namespace: text(first, 4),
+            referenced_relation: text(first, 5),
+            referenced_columns: pairs.iter().map(|row| text(row, 6)).collect(),
+        });
     }
 }
 
@@ -259,24 +249,10 @@ fn apply_foreign_keys(relations: &mut RelationsByNamespace, rows: &[SimpleQueryR
 fn apply_checks(relations: &mut RelationsByNamespace, rows: &[SimpleQueryRow]) {
     for row in rows {
         if let Some(relation) = relation_mut(relations, row.get(0), row.get(1)) {
-            fill_allowed_values(&mut relation.columns, &text(row, 2), Dialect::Postgres);
+            let check = row.get(2).unwrap_or_default();
+            fill_allowed_values(&mut relation.columns, check, Dialect::Postgres);
         }
     }
-}
-
-/// Rows whose first column is the namespace, each read by `read`, by namespace.
-fn read_by_namespace<T>(
-    rows: &[SimpleQueryRow],
-    read: impl Fn(&SimpleQueryRow) -> T,
-) -> BTreeMap<String, Vec<T>> {
-    let mut by_namespace: BTreeMap<String, Vec<T>> = BTreeMap::new();
-    for row in rows {
-        by_namespace
-            .entry(text(row, 0))
-            .or_default()
-            .push(read(row));
-    }
-    by_namespace
 }
 
 fn read_function(row: &SimpleQueryRow) -> Function {
@@ -304,23 +280,29 @@ fn read_object(row: &SimpleQueryRow) -> SchemaObject {
 
 /// Puts the relations, functions and other objects together, one namespace each.
 fn assemble(
-    mut relations: RelationsByNamespace,
-    mut functions: BTreeMap<String, Vec<Function>>,
-    mut objects: BTreeMap<String, Vec<SchemaObject>>,
+    relations: RelationsByNamespace,
+    functions: &[SimpleQueryRow],
+    objects: &[SimpleQueryRow],
 ) -> Schema {
-    // A schema can hold only functions, or only sequences and the like.
-    for namespace in functions.keys().chain(objects.keys()) {
-        relations.entry(namespace.clone()).or_default();
+    let mut namespaces: BTreeMap<String, Namespace> = BTreeMap::new();
+    for (name, tables) in relations {
+        namespaces.entry(name).or_default().relations = tables.into_values().collect();
     }
+
+    // Some namespaces contain only functions or sequences.
+    for row in functions {
+        let namespace = namespaces.entry(text(row, 0)).or_default();
+        namespace.functions.push(read_function(row));
+    }
+    for row in objects {
+        let namespace = namespaces.entry(text(row, 0)).or_default();
+        namespace.objects.push(read_object(row));
+    }
+
     Schema {
-        namespaces: relations
+        namespaces: namespaces
             .into_iter()
-            .map(|(name, relations)| Namespace {
-                functions: functions.remove(&name).unwrap_or_default(),
-                objects: objects.remove(&name).unwrap_or_default(),
-                name,
-                relations: relations.into_values().collect(),
-            })
+            .map(|(name, namespace)| Namespace { name, ..namespace })
             .collect(),
     }
 }
@@ -340,14 +322,14 @@ fn text(row: &SimpleQueryRow, index: usize) -> String {
 
 /// Splits a batch's messages into one list of rows per statement.
 fn rows_per_statement(messages: Vec<SimpleQueryMessage>) -> Vec<Vec<SimpleQueryRow>> {
-    let mut results = vec![Vec::new()];
+    let mut results = Vec::new();
+    let mut rows = Vec::new();
     for message in messages {
         match message {
-            SimpleQueryMessage::Row(row) => results.last_mut().expect("never empty").push(row),
-            SimpleQueryMessage::CommandComplete(_) => results.push(Vec::new()),
+            SimpleQueryMessage::Row(row) => rows.push(row),
+            SimpleQueryMessage::CommandComplete(_) => results.push(std::mem::take(&mut rows)),
             _ => {}
         }
     }
-    results.pop(); // The empty list after the last statement.
     results
 }
