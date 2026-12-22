@@ -6,25 +6,28 @@ use gpui_kit::*;
 
 use crate::database::connection::{Connection, State};
 
-/// A pill naming `connection`: a dot that says how it is, the same as the
-/// sidebar's (green open, amber read-only or connecting, red failed, grey
-/// closed), its name, and a read-only tag when it is. `session_failed` is
-/// for a tab that couldn't open its own session, whatever the connection says.
+/// The home screen and sidebar show a dot only after a connection attempt.
+pub(super) fn connection_dot(state: &State, cx: &App) -> Option<Div> {
+    let theme = cx.theme();
+    let color = match state {
+        State::Open => theme.success,
+        State::Connecting => theme.warning,
+        State::Failed(_) => theme.danger,
+        State::Closed => return None,
+    };
+    Some(div().flex_none().size(px(6.)).rounded_full().bg(color))
+}
+
+/// A tab shows its own session failures and flags read-only connections in amber.
 pub fn connection_badge(
     connection: &Entity<Connection>,
     session_failed: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let (description, read_only, state) = {
-        let connection = connection.read(cx);
-        (
-            connection.description(),
-            connection.read_only(),
-            connection.state().clone(),
-        )
-    };
+    let connection = connection.read(cx);
+    let read_only = connection.read_only();
     let theme = cx.theme();
-    let dot = match (state, read_only) {
+    let dot = match (connection.state(), read_only) {
         _ if session_failed => theme.danger,
         (State::Open, false) => theme.success,
         (State::Open, true) | (State::Connecting, _) => theme.warning,
@@ -44,7 +47,7 @@ pub fn connection_badge(
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(div().size(px(6.)).rounded_full().bg(dot))
-        .child(description)
+        .child(connection.description())
         .when(read_only, |badge| {
             badge.child(
                 div()

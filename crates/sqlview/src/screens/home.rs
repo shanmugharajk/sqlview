@@ -11,7 +11,8 @@ use gpui_kit::component::{Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::database::connection::{Connection, ConnectionList, State};
+use crate::database::connection::{Connection, ConnectionList};
+use crate::screens::connection_badge::connection_dot;
 use crate::shell::actions::{ConnectToPostgres, OpenSqliteFile};
 use crate::shell::assets::icon;
 
@@ -92,21 +93,11 @@ impl Home {
         connection: Entity<Connection>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (name, location, state) = {
-            let connection = connection.read(cx);
-            (
-                connection.name(),
-                connection.location(),
-                connection.state().clone(),
-            )
-        };
+        let saved = connection.read(cx);
+        let name = saved.name();
+        let location = saved.location();
+        let dot = connection_dot(saved.state(), cx);
         let theme = cx.theme();
-        let dot = match state {
-            State::Open => Some(theme.success),
-            State::Connecting => Some(theme.warning),
-            State::Failed(_) => Some(theme.danger),
-            State::Closed => None,
-        };
         let hover = theme.list_hover;
         div()
             .id(("home-connection", index))
@@ -142,7 +133,7 @@ impl Home {
                     .text_color(theme.muted_foreground)
                     .child(location),
             )
-            .children(dot.map(|dot| div().flex_none().size(px(6.)).rounded_full().bg(dot)))
+            .children(dot)
             .into_any_element()
     }
 }

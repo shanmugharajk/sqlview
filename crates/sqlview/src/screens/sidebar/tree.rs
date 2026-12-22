@@ -103,41 +103,36 @@ impl Group {
     /// The indexes, in the namespace's own lists, of the group's members
     /// that pass `filter`.
     fn members(self, namespace: &Namespace, filter: &str) -> Vec<usize> {
-        let passing = |names: Vec<(usize, &str)>| -> Vec<usize> {
-            names
-                .into_iter()
-                .filter(|(_, name)| passes(name, filter))
-                .map(|(index, _)| index)
-                .collect()
-        };
         let relations = |kinds: &[RelationKind]| {
-            let named = namespace.relations.iter().enumerate();
-            named
-                .filter(|(_, relation)| kinds.contains(&relation.kind))
-                .map(|(index, relation)| (index, relation.name.as_str()))
-                .collect()
+            matching_indices(&namespace.relations, |relation| {
+                kinds.contains(&relation.kind) && passes(&relation.name, filter)
+            })
         };
-        let objects = |kind: ObjectKind| {
-            let named = namespace.objects.iter().enumerate();
-            named
-                .filter(|(_, object)| object.kind == kind)
-                .map(|(index, object)| (index, object.name.as_str()))
-                .collect()
+        let objects = |kind| {
+            matching_indices(&namespace.objects, |object| {
+                object.kind == kind && passes(&object.name, filter)
+            })
         };
-        passing(match self {
+
+        match self {
             Group::Tables => relations(&[RelationKind::Table]),
             Group::Views => relations(&[RelationKind::View, RelationKind::MaterializedView]),
-            Group::Functions => {
-                let named = namespace.functions.iter().enumerate();
-                named
-                    .map(|(index, function)| (index, function.name.as_str()))
-                    .collect()
-            }
+            Group::Functions => matching_indices(&namespace.functions, |function| {
+                passes(&function.name, filter)
+            }),
             Group::Indexes => objects(ObjectKind::Index),
             Group::Triggers => objects(ObjectKind::Trigger),
             Group::Sequences => objects(ObjectKind::Sequence),
-        })
+        }
     }
+}
+
+fn matching_indices<T>(items: &[T], matches: impl Fn(&T) -> bool) -> Vec<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| matches(item).then_some(index))
+        .collect()
 }
 
 /// What the user has opened and closed. It's kept by name, not by position,
@@ -215,8 +210,8 @@ impl Opened {
 
 /// A connection as the tree needs it.
 pub struct Listed<'a> {
-    pub key: &'a str,
-    /// Its schema, once loaded; `None` while connecting or after a failure.
+    pub key: String,
+    /// The schema to display, or `None` to show a status message.
     pub schema: Option<&'a Schema>,
     /// The namespace unqualified names resolve to: it starts open.
     pub default_namespace: &'a str,
@@ -258,7 +253,7 @@ pub fn rows(
     rows.push(Row::ConnectionsHeading);
     for (index, connection) in connections.iter().enumerate() {
         rows.push(Row::Connection(index));
-        if !opened.connection_is_open(connection.key) {
+        if !opened.connection_is_open(&connection.key) {
             continue;
         }
         match connection.schema {
@@ -287,22 +282,24 @@ fn add_schema(
             namespace: namespace_index,
             depth: 1,
         };
-        let groups = group_rows(place, named, connection.key, namespace, opened, filter);
-        if !named {
-            rows.extend(groups);
-            continue;
-        }
-        // While filtering, a schema with nothing that matches is left out.
-        if !filter.is_empty() && groups.is_empty() {
-            continue;
-        }
         let by_default = all_open || namespace.name == connection.default_namespace;
-        let open = !filter.is_empty()
-            || opened.schema_is_open(connection.key, &namespace.name, by_default);
-        rows.push(Row::Schema { place, open });
-        if open {
-            rows.extend(groups);
+        let open = !named
+            || !filter.is_empty()
+            || opened.schema_is_open(&connection.key, &namespace.name, by_default);
+        if !open {
+            rows.push(Row::Schema { place, open });
+            continue;
         }
+
+        let groups = group_rows(place, named, &connection.key, namespace, opened, filter);
+        if named {
+            // Hide schemas with no matches while filtering.
+            if !filter.is_empty() && groups.is_empty() {
+                continue;
+            }
+            rows.push(Row::Schema { place, open });
+        }
+        rows.extend(groups);
     }
 }
 
@@ -415,7 +412,7 @@ mod tests {
     /// The rows as short words, to read a tree at a glance.
     fn outline(schema: &Schema, opened: &Opened, filter: &str) -> Vec<String> {
         let listed = [Listed {
-            key: "shop",
+            key: "shop".into(),
             schema: Some(schema),
             default_namespace: "public",
         }];
@@ -509,6 +506,21 @@ mod tests {
             .filter(|line| names.contains(&line.as_str()))
             .collect();
         assert_eq!(open, ["public"]);
+    }
+
+    #[test]
+    fn filtered_groups_keep_the_original_indexes() {
+        let mut schema = namespace("shop", &["orders", "sales"]);
+        schema
+            .relations
+            .push(relation("SalesToday", RelationKind::View));
+        schema
+            .relations
+            .push(relation("SalesTotals", RelationKind::MaterializedView));
+
+        assert_eq!(Group::Tables.members(&schema, "sales"), [1]);
+        assert_eq!(Group::Views.members(&schema, "sales"), [2, 3]);
+        assert!(Group::Indexes.members(&schema, "sales").is_empty());
     }
 
     #[test]
