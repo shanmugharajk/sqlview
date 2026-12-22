@@ -696,28 +696,23 @@ impl<'a> ScopeReader<'a> {
     /// The column a select-list item reads, when it's just a column reference,
     /// aliased or not: `t.Device AS d` → `Device`.
     fn item_origin(&self, item: &[usize]) -> Option<String> {
-        let names = |index: &usize| {
-            matches!(
-                self.tokens.kind(*index),
-                Some(TokenKind::Word | TokenKind::QuotedIdentifier)
-            )
-        };
-        let expression = match item.iter().position(|&index| self.tokens.is(index, "AS")) {
-            Some(as_at) => &item[..as_at],
-            None if item.len() >= 2
-                && names(&item[item.len() - 1])
-                && names(&item[item.len() - 2]) =>
+        let expression =
+            if let Some(as_at) = item.iter().position(|&index| self.tokens.is(index, "AS")) {
+                &item[..as_at]
+            } else if let [.., name, alias] = item
+                && self.tokens.is_name(*name)
+                && self.tokens.is_name(*alias)
             {
                 &item[..item.len() - 1]
-            }
-            None => item,
-        };
+            } else {
+                item
+            };
+
         match expression {
-            [name] if names(name) => self.tokens.name(*name),
+            [name] => self.tokens.name(*name),
             [qualifier, dot, name]
-                if names(qualifier)
-                    && self.tokens.kind(*dot) == Some(TokenKind::Dot)
-                    && names(name) =>
+                if self.tokens.is_name(*qualifier)
+                    && self.tokens.kind(*dot) == Some(TokenKind::Dot) =>
             {
                 self.tokens.name(*name)
             }
@@ -728,8 +723,7 @@ impl<'a> ScopeReader<'a> {
     /// The output name of one select-list item, given its token indexes.
     fn item_name(&self, item: &[usize]) -> Option<String> {
         let (&last, rest) = item.split_last()?;
-        let text = &self.text[self.tokens[last].range.clone()];
-        if self.tokens.kind(last) == Some(TokenKind::Operator) && text == "*" {
+        if self.tokens.kind(last) == Some(TokenKind::Operator) && self.tokens.text_of(last) == "*" {
             // `*`, or `alias.*`.
             return Some(match rest {
                 [.., qualifier, dot] if self.tokens.kind(*dot) == Some(TokenKind::Dot) => {
@@ -741,35 +735,31 @@ impl<'a> ScopeReader<'a> {
         if self.tokens.kind(last) == Some(TokenKind::CloseParen) && rest.len() >= 2 {
             // An unaliased call is named after its function in Postgres
             // (`count(*)` → `count`); SQLite names it as written.
+            let first = rest[0];
             if self.dialect == Dialect::Sqlite {
-                let first = self.tokens[*rest.first()?].range.start;
-                return Some(self.text[first..self.tokens[last].range.end].to_string());
+                let start = self.tokens[first].range.start;
+                return Some(self.text[start..self.tokens[last].range.end].to_string());
             }
-            let open = (0..rest.len()).rev().find(|&position| {
-                self.tokens.kind(rest[position]) == Some(TokenKind::OpenParen)
-                    && self.matching_paren(rest[position]) == last
-            })?;
-            return open
-                .checked_sub(1)
-                .and_then(|position| self.tokens.word(rest[position]))
-                .map(str::to_lowercase);
+            let open = self.tokens.matching(last)?;
+            if open <= first {
+                return None;
+            }
+            return self.tokens.word(open - 1).map(str::to_lowercase);
         }
-        let name = self.tokens.name(last)?;
-        // An unaliased expression like `a + b` has no useful name.
-        let is_plain_reference = rest.is_empty()
-            || self.tokens.kind(*rest.last()?) == Some(TokenKind::Dot)
-            || self.tokens.is(*rest.last()?, "AS")
-            || self.tokens.kind(*rest.last()?) == Some(TokenKind::CloseParen)
-            || matches!(
-                self.tokens.kind(*rest.last()?),
-                Some(
-                    TokenKind::Word
-                        | TokenKind::QuotedIdentifier
-                        | TokenKind::Number
-                        | TokenKind::String
-                )
-            );
-        is_plain_reference.then_some(name)
+
+        // A bare name, a qualified column or an alias. `a + b` has no useful name.
+        match rest.last().map(|&index| self.tokens[index].kind) {
+            None
+            | Some(
+                TokenKind::Dot
+                | TokenKind::CloseParen
+                | TokenKind::Word
+                | TokenKind::QuotedIdentifier
+                | TokenKind::Number
+                | TokenKind::String,
+            ) => self.tokens.name(last),
+            _ => None,
+        }
     }
 
     /// The table a `CREATE TABLE name (…)` defines, with the columns written

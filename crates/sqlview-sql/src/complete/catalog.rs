@@ -122,29 +122,30 @@ pub(super) fn created_by(
     }
     split_lexed(script, lexed)
         .into_iter()
-        .filter_map(|range| created(&script[range], dialect))
+        .map(|range| &script[range])
+        // Only lex statements that could start with CREATE.
+        .filter(|statement| {
+            statement
+                .get(..6)
+                .is_some_and(|word| word.eq_ignore_ascii_case("CREATE"))
+        })
+        .filter_map(|statement| created(TokenList::new(statement, dialect).all(), dialect))
         .collect()
 }
 
 /// The relation one `CREATE TABLE` or `CREATE VIEW` statement makes, if it is one.
-fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
-    // Cheap check first, before lexing: most statements create nothing.
-    let starts_creating = statement
-        .get(..6)
-        .is_some_and(|word| word.eq_ignore_ascii_case("CREATE"));
-    if !starts_creating {
-        return None;
-    }
-    let list = TokenList::new(statement, dialect);
-    let tokens = list.all();
+fn created(tokens: Tokens, dialect: Dialect) -> Option<(String, Relation)> {
     if !tokens.is(0, "CREATE") {
         return None;
     }
+
     let mut index = 1;
-    let temporary = tokens.is_any(1, &["TEMP", "TEMPORARY"]);
-    if temporary {
+    let default_namespace = if tokens.is_any(index, &["TEMP", "TEMPORARY"]) {
         index += 1;
-    }
+        "temp"
+    } else {
+        dialect.default_namespace()
+    };
     let kind = if tokens.is(index, "TABLE") {
         RelationKind::Table
     } else if tokens.is(index, "VIEW") {
@@ -156,18 +157,14 @@ fn created(statement: &str, dialect: Dialect) -> Option<(String, Relation)> {
     if tokens.is(index, "IF") {
         index += 3; // IF NOT EXISTS
     }
-    let qualified = tokens.kind(index + 1) == Some(TokenKind::Dot);
-    let (namespace, table, after) = if qualified {
-        (tokens.name(index)?, tokens.name(index + 2)?, index + 3)
-    } else if temporary {
-        ("temp".to_string(), tokens.name(index)?, index + 1)
+
+    let first = tokens.name(index)?;
+    let (namespace, table, after) = if tokens.kind(index + 1) == Some(TokenKind::Dot) {
+        (first, tokens.name(index + 2)?, index + 3)
     } else {
-        (
-            dialect.default_namespace().to_string(),
-            tokens.name(index)?,
-            index + 1,
-        )
+        (default_namespace.to_string(), first, index + 1)
     };
+
     // `CREATE TABLE t (…)` defines its columns; `CREATE … t AS SELECT …` takes the query's.
     let defines = kind == RelationKind::Table && tokens.kind(after) == Some(TokenKind::OpenParen);
     let columns = if defines {
