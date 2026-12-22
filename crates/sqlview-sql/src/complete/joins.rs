@@ -3,8 +3,9 @@
 
 use super::keys::{Basis, Key, shared_references};
 use super::sources::innermost_group;
+use super::values::ColumnRef;
 use super::{Completer, Names, Reason, Score, Suggestion, SuggestionKind};
-use crate::schema::{ForeignKey, Relation};
+use crate::schema::Relation;
 use crate::scope::{Scope, Source};
 use crate::{Dialect, TokenKind, is_keyword};
 
@@ -209,34 +210,23 @@ impl<'a> Completer<'a> {
         let mut links = Vec::new();
         for key in self.keys_of(relation) {
             let foreign = &key.foreign;
-            let Some((target_namespace, target)) =
-                self.schema
-                    .relations()
-                    .find(|(candidate_namespace, candidate)| {
-                        candidate_namespace.eq_ignore_ascii_case(&foreign.referenced_namespace)
-                            && candidate
-                                .name
-                                .eq_ignore_ascii_case(&foreign.referenced_relation)
-                    })
-            else {
-                continue;
-            };
-            let pairs = referenced_columns(foreign, target)
-                .into_iter()
-                .zip(foreign.columns.iter().cloned())
-                .collect();
-            links.push((target_namespace, target, Link::along(&key, pairs)));
+            let target = self.schema.relations().find(|(namespace, table)| {
+                namespace.eq_ignore_ascii_case(&foreign.referenced_namespace)
+                    && table
+                        .name
+                        .eq_ignore_ascii_case(&foreign.referenced_relation)
+            });
+            if let Some((target_namespace, target)) = target {
+                links.push((
+                    target_namespace,
+                    target,
+                    Link::along(&key, target).reversed(),
+                ));
+            }
         }
         for (candidate_namespace, candidate) in self.schema.relations() {
             for key in self.keys_to(candidate, namespace, relation) {
-                let pairs = key
-                    .foreign
-                    .columns
-                    .iter()
-                    .cloned()
-                    .zip(referenced_columns(&key.foreign, relation))
-                    .collect();
-                links.push((candidate_namespace, candidate, Link::along(&key, pairs)));
+                links.push((candidate_namespace, candidate, Link::along(&key, relation)));
             }
         }
         links.sort_by_key(|(_, _, link)| link.basis);
@@ -256,18 +246,11 @@ impl<'a> Completer<'a> {
         let mut links = Vec::new();
         // `first` references `second`.
         for key in self.keys_to(first, second_namespace, second) {
-            let targets = referenced_columns(&key.foreign, second);
-            let pairs = key.foreign.columns.iter().cloned().zip(targets).collect();
-            links.push(Link::along(&key, pairs));
+            links.push(Link::along(&key, second));
         }
         // `second` references `first`.
         for key in self.keys_to(second, first_namespace, first) {
-            let targets = referenced_columns(&key.foreign, first);
-            let pairs = targets
-                .into_iter()
-                .zip(key.foreign.columns.iter().cloned())
-                .collect();
-            links.push(Link::along(&key, pairs));
+            links.push(Link::along(&key, first).reversed());
         }
         // A table shares every column with itself: its copies don't join on one.
         let same_table = first_namespace.eq_ignore_ascii_case(second_namespace)
@@ -400,85 +383,73 @@ impl<'a> Completer<'a> {
                     .iter()
                     .any(|column| column.name.eq_ignore_ascii_case(&compared.name)),
             });
-        let Some((owner_namespace, owner_relation)) =
-            owner.and_then(|owner| self.joinable_table(owner))
-        else {
+        let Some(owner) = owner else {
             return Vec::new();
         };
+
         let mut partners = Vec::new();
-        for source in &self.scope.sources {
-            if owner.is_some_and(|owner| std::ptr::eq(owner, source)) {
-                continue;
-            }
-            let (Some(reference), Some((namespace, relation))) =
-                (source.reference_name(), self.joinable_table(source))
-            else {
+        for (other, link) in self.links_in_scope(owner, None) {
+            let Some(reference) = other.reference_name() else {
                 continue;
             };
-            for link in self.links_between(owner_namespace, owner_relation, namespace, relation) {
-                for (mine, theirs) in &link.pairs {
-                    if mine.eq_ignore_ascii_case(&compared.name) {
-                        let label = format!("{reference}.{theirs}");
-                        let insert =
-                            format!("{}.{}", self.identifier(reference), self.identifier(theirs));
-                        partners.push(link_suggestion(label, insert, &link));
-                    }
+            for (mine, theirs) in &link.pairs {
+                if !mine.eq_ignore_ascii_case(&compared.name) {
+                    continue;
                 }
+                let label = format!("{reference}.{theirs}");
+                let insert = format!("{}.{}", self.identifier(reference), self.identifier(theirs));
+                partners.push(link_suggestion(label, insert, &link));
             }
         }
         partners
     }
 
-    /// The columns of `member` a foreign key links to the rest of a join
-    /// condition: after `ON d.id = e.|`, `department_id`; after `ON pay.|`,
-    /// the keys between `pay` and the other tables. Empty outside a condition.
-    pub(super) fn linking_columns(&self, member: &Source) -> Vec<String> {
-        let Some((member_namespace, member_relation)) = self.joinable_table(member) else {
+    /// After `ON pay.|`, all linking columns. After `d.id = pay.|`, only those linked to `d.id`.
+    pub(super) fn linking_columns(
+        &self,
+        member: &Source,
+        compared: Option<&ColumnRef>,
+    ) -> Vec<String> {
+        if compared.is_none() && !self.word_before_qualifier_is(&["ON", "AND"]) {
             return Vec::new();
-        };
-        let others: Vec<&Source> = self
-            .scope
-            .sources
-            .iter()
-            .filter(|source| !std::ptr::eq(*source, member))
-            .collect();
+        }
+        let qualifier = compared.and_then(|column| column.qualifier.as_deref());
         let mut linking = Vec::new();
-        if let Some(compared) = self.compared_with_member() {
-            for other in &others {
-                let names_it = compared.qualifier.as_ref().is_none_or(|qualifier| {
-                    other
-                        .reference_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(qualifier))
-                });
-                let Some((namespace, relation)) = self.joinable_table(other).filter(|_| names_it)
-                else {
-                    continue;
-                };
-                for link in
-                    self.links_between(member_namespace, member_relation, namespace, relation)
-                {
-                    for (mine, theirs) in link.pairs {
-                        if theirs.eq_ignore_ascii_case(&compared.name) {
-                            linking.push(mine);
-                        }
-                    }
-                }
-            }
-            return linking;
-        }
-        if !self.word_before_qualifier_is(&["ON", "AND"]) {
-            return linking;
-        }
-        for other in others {
-            if let Some((namespace, relation)) = self.joinable_table(other) {
-                for link in
-                    self.links_between(member_namespace, member_relation, namespace, relation)
-                {
-                    linking.extend(link.pairs.into_iter().map(|(mine, _)| mine));
+        for (_, link) in self.links_in_scope(member, qualifier) {
+            for (mine, theirs) in link.pairs {
+                if compared.is_none_or(|column| column.name.eq_ignore_ascii_case(&theirs)) {
+                    linking.push(mine);
                 }
             }
         }
         linking
+    }
+
+    /// Links from `source` to other visible sources, in query order.
+    fn links_in_scope(&self, source: &Source, qualifier: Option<&str>) -> Vec<(&Source, Link)> {
+        let Some((namespace, relation)) = self.joinable_table(source) else {
+            return Vec::new();
+        };
+        let mut links = Vec::new();
+        for other in &self.scope.sources {
+            if std::ptr::eq(other, source) {
+                continue;
+            }
+            if let Some(qualifier) = qualifier
+                && !other
+                    .reference_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(qualifier))
+            {
+                continue;
+            }
+            let Some((other_namespace, other_relation)) = self.joinable_table(other) else {
+                continue;
+            };
+            for link in self.links_between(namespace, relation, other_namespace, other_relation) {
+                links.push((other, link));
+            }
+        }
+        links
     }
 
     /// Whether the cursor is typing the table of a join: `JOIN billing.|`.
@@ -647,8 +618,20 @@ pub(super) struct Link {
 }
 
 impl Link {
-    /// The link `pairs` make along `key`.
-    fn along(key: &Key, pairs: Vec<(String, String)>) -> Link {
+    /// A foreign key points to the target's primary key when it names no columns.
+    fn along(key: &Key, target: &Relation) -> Link {
+        let foreign = &key.foreign;
+        let targets = if foreign.referenced_columns.is_empty() {
+            &target.primary_key
+        } else {
+            &foreign.referenced_columns
+        };
+        let pairs = foreign
+            .columns
+            .iter()
+            .cloned()
+            .zip(targets.iter().cloned())
+            .collect();
         Link {
             pairs,
             basis: key.basis,
@@ -669,15 +652,11 @@ impl Link {
     }
 
     /// The same link, from the second table's side.
-    fn reversed(self) -> Link {
-        Link {
-            pairs: self
-                .pairs
-                .into_iter()
-                .map(|(first, second)| (second, first))
-                .collect(),
-            basis: self.basis,
+    fn reversed(mut self) -> Link {
+        for (left, right) in &mut self.pairs {
+            std::mem::swap(left, right);
         }
+        self
     }
 
     fn first_columns(&self) -> impl Iterator<Item = &str> {
@@ -718,15 +697,6 @@ impl Link {
             .map(|(left, right)| format!("{first}.{} = {second}.{}", quote(left), quote(right)))
             .collect::<Vec<_>>()
             .join(" AND ")
-    }
-}
-
-/// The columns a foreign key points at: as declared, or else the target's primary key.
-pub(super) fn referenced_columns(key: &ForeignKey, target: &Relation) -> Vec<String> {
-    if key.referenced_columns.is_empty() {
-        target.primary_key.clone()
-    } else {
-        key.referenced_columns.clone()
     }
 }
 

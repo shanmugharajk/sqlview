@@ -2,7 +2,7 @@
 //! subquery, in the order the clause wants them. What each source provides
 //! is worked out in [`super::sources`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::keys::Key;
@@ -53,7 +53,7 @@ impl<'a> Completer<'a> {
             self.tag_compared_column(&mut suggestions, group, &own, &outer);
         }
         self.tag_fallback_keys(&mut suggestions, &own);
-        self.tag_for_clause(&mut suggestions);
+        self.tag_for_clause(&mut suggestions, None);
         suggestions
     }
 
@@ -196,26 +196,13 @@ impl<'a> Completer<'a> {
             .iter()
             .filter_map(|source| self.resolve_in_schema(source))
             .flat_map(|(_, relation)| self.keys_of(relation))
-            .filter(|key| key.single_column().is_some())
             .collect();
-        let is_column = |key: &Key, name: &str| {
-            key.single_column()
-                .is_some_and(|column| column.eq_ignore_ascii_case(name))
-        };
-        let Some(target) = keys.iter().find(|key| is_column(key, &previous)) else {
-            return;
-        };
-        for suggestion in suggestions {
-            let name = suggestion.column().unwrap_or_default();
-            let falls_back = keys.iter().any(|key| {
-                key.shares_target(target)
-                    && is_column(key, name)
-                    && !name.eq_ignore_ascii_case(&previous)
-            });
-            if falls_back {
-                suggestion.tag(Reason::FallbackKey);
-            }
-        }
+        let siblings = sibling_keys(&keys, &previous);
+        tag_matching(suggestions, Reason::FallbackKey, |name| {
+            siblings
+                .iter()
+                .any(|column| column.eq_ignore_ascii_case(name))
+        });
     }
 
     /// The column the argument before the cursor's ends with: the
@@ -230,57 +217,33 @@ impl<'a> Completer<'a> {
         before.name(separator - 1)
     }
 
-    /// Tags what the clause being written makes of each column: in a select
-    /// list, those already selected; in `GROUP BY`, the selected ones and
-    /// those grouped by already; in `ORDER BY`, sort keys and those sorted
-    /// by already. A query's first sort key can also be one of the select
-    /// list's own names (`headcount`), added here.
-    fn tag_for_clause(&self, suggestions: &mut Vec<Suggestion>) {
+    /// Only a bare column can stand for a select-list alias in `ORDER BY`.
+    fn tag_for_clause(&self, suggestions: &mut Vec<Suggestion>, qualifier: Option<&str>) {
+        let selected = |name: &str| {
+            self.scope
+                .selected
+                .iter()
+                .any(|column| column.is(qualifier, name))
+        };
+        let start = qualifier.map_or(self.scope.prefix_start, |_| self.qualifier_start());
+
         match self.clause() {
-            Some(Clause::Select) => {
-                for suggestion in suggestions.iter_mut() {
-                    if self.is_selected(suggestion) {
-                        suggestion.tag(Reason::AlreadySelected);
-                    }
-                }
+            Some(Clause::Select) => tag_matching(suggestions, Reason::AlreadySelected, selected),
+            Some(Clause::GroupBy) if qualifier.is_none() => {
+                self.tag_listed(suggestions, Reason::AlreadyGrouped);
+                tag_matching(suggestions, Reason::SelectedForGrouping, selected);
             }
-            Some(Clause::GroupBy) => {
-                let grouped = self.listed_since_by();
-                for suggestion in suggestions.iter_mut() {
-                    let name = suggestion.column().unwrap_or_default();
-                    if grouped.iter().any(|done| done.eq_ignore_ascii_case(name)) {
-                        suggestion.tag(Reason::AlreadyGrouped);
-                    }
-                    if self.is_selected(suggestion) {
-                        suggestion.tag(Reason::SelectedForGrouping);
-                    }
-                }
-            }
-            Some(Clause::OrderBy) if self.starts_sort_keys(self.scope.prefix_start) => {
+            Some(Clause::OrderBy) if self.starts_sort_keys(start) => {
                 tag_sort_keys(suggestions);
-                let outputs = self.output_names_besides(suggestions);
-                suggestions.extend(outputs);
-            }
-            Some(Clause::OrderBy) => {
-                let sorted = self.listed_since_by();
-                for suggestion in suggestions.iter_mut() {
-                    let name = suggestion.column().unwrap_or_default();
-                    if sorted.iter().any(|done| done.eq_ignore_ascii_case(name)) {
-                        suggestion.tag(Reason::AlreadySorted);
-                    }
+                if qualifier.is_none() {
+                    suggestions.extend(self.output_names_besides(suggestions));
                 }
+            }
+            Some(Clause::OrderBy) if qualifier.is_none() => {
+                self.tag_listed(suggestions, Reason::AlreadySorted);
             }
             _ => {}
         }
-    }
-
-    /// Whether the query's select list already has the column `suggestion` names.
-    fn is_selected(&self, suggestion: &Suggestion) -> bool {
-        let name = suggestion.column().unwrap_or_default();
-        self.scope
-            .selected
-            .iter()
-            .any(|selected| selected.is(None, name))
     }
 
     /// The select list's own names (`count(*) AS headcount`) that no column
@@ -309,18 +272,22 @@ impl<'a> Completer<'a> {
             .collect()
     }
 
-    /// The columns already listed in the clause the cursor is in, since its
-    /// keyword: `GROUP BY status, |` → `status`.
-    fn listed_since_by(&self) -> Vec<String> {
-        let before = self.before();
+    /// Avoid offering the same name twice in a `GROUP BY` or `ORDER BY` list.
+    fn tag_listed(&self, suggestions: &mut [Suggestion], reason: Reason) {
         let Some(by) = self.scope.place.keyword() else {
-            return Vec::new();
+            return;
         };
-        before
+        let before = self.before();
+        let listed: Vec<_> = before
             .list_items_after(by)
             .into_iter()
             .filter_map(|item| before.column_named_at(item))
-            .collect()
+            .collect();
+        tag_matching(suggestions, reason, |name| {
+            listed
+                .iter()
+                .any(|column| column.eq_ignore_ascii_case(name))
+        });
     }
 
     /// The columns of the table the statement changes (`INSERT INTO t`,
@@ -401,14 +368,9 @@ impl<'a> Completer<'a> {
             .map(|(_, relation)| relation.primary_key.as_slice())
             .unwrap_or_default();
         let mut suggestions = self.bare_columns(&self.columns_of(referenced));
-        for suggestion in &mut suggestions {
-            let in_key = suggestion
-                .column()
-                .is_some_and(|column| key.iter().any(|name| name == column));
-            if in_key {
-                suggestion.tag(Reason::PrimaryKey);
-            }
-        }
+        tag_matching(&mut suggestions, Reason::PrimaryKey, |name| {
+            key.iter().any(|column| column == name)
+        });
         suggestions
     }
 
@@ -486,95 +448,43 @@ impl<'a> Completer<'a> {
         Some(ColumnOf::all_of(relation))
     }
 
-    /// Tags an alias's columns for what's being written:
-    /// - in a select list, those already selected;
-    /// - as a query's first sort key, sort keys and timestamps;
-    /// - after `WHERE x.`, the key and columns with allowed values (a status);
-    /// - after `x.reporter_id = x.`, the other keys to the same table, and itself.
-    fn tag_members(&self, suggestions: &mut [Suggestion], source: &Source, qualifier: &str) {
-        let compared = self.compared_with_member();
-        let relation = self.resolve_in_schema(source).map(|(_, relation)| relation);
-        self.tag_members_for_clause(suggestions, relation, qualifier, compared.as_ref());
-
-        // Comparing a key of this same row: its siblings, never itself.
-        let same_row = compared
-            .as_ref()
-            .filter(|compared| compared.is_of(qualifier));
-        if let (Some(compared), Some(relation)) = (same_row, relation) {
-            tag_sibling_keys(suggestions, &self.keys_of(relation), &compared.name);
-        }
-    }
-
-    /// What the clause makes of the columns of `qualifier`: selected ones in a
-    /// select list, sort keys in `ORDER BY`, the key and status-like columns
-    /// in `WHERE`.
-    fn tag_members_for_clause(
+    /// After `x.reporter_id = x.|`, prefer a sibling key. Across rows, prefer a matching name.
+    fn tag_members(
         &self,
-        suggestions: &mut [Suggestion],
-        relation: Option<&Relation>,
+        suggestions: &mut Vec<Suggestion>,
+        source: &Source,
         qualifier: &str,
         compared: Option<&ColumnRef>,
     ) {
-        match self.clause() {
-            Some(Clause::Select) => {
-                for suggestion in suggestions {
-                    let name = suggestion.column().unwrap_or_default();
-                    let selected = self
-                        .scope
-                        .selected
-                        .iter()
-                        .any(|selected| selected.is(Some(qualifier), name));
-                    if selected {
-                        suggestion.tag(Reason::AlreadySelected);
-                    }
-                }
+        self.tag_for_clause(suggestions, Some(qualifier));
+        self.tag_like_named(suggestions, qualifier, compared);
+        let Some((_, relation)) = self.resolve_in_schema(source) else {
+            return;
+        };
+        match compared {
+            Some(column) if column.is_of(qualifier) => {
+                tag_sibling_keys(suggestions, &self.keys_of(relation), &column.name);
             }
-            Some(Clause::OrderBy) if self.starts_sort_keys(self.qualifier_start()) => {
-                tag_sort_keys(suggestions);
-            }
-            Some(Clause::Where | Clause::On) if compared.is_none() => {
-                let with_values: Vec<&str> = relation
-                    .map(|relation| {
-                        relation
-                            .columns
-                            .iter()
-                            .filter(|column| !column.values.is_empty())
-                            .map(|column| column.name.as_str())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let key: Vec<&str> = relation
-                    .map(|relation| relation.primary_key.iter().map(String::as_str).collect())
-                    .unwrap_or_default();
-                for suggestion in suggestions {
-                    let name = suggestion.column().unwrap_or_default();
-                    if key.contains(&name) {
-                        suggestion.tag(Reason::PrimaryKey);
-                    } else if with_values.contains(&name) {
-                        suggestion.tag(Reason::HasAllowedValues);
-                    }
-                }
+            None if matches!(self.clause(), Some(Clause::Where | Clause::On)) => {
+                tag_filter_columns(suggestions, relation);
             }
             _ => {}
         }
     }
 
-    /// After `TrackId = NEW.|`: the column named like the one compared,
-    /// since a comparison usually matches like names.
-    fn tag_like_named(&self, suggestions: &mut [Suggestion], qualifier: &str) {
-        // In `SET a = NEW.|` it's an assignment, not a comparison.
-        if self.in_assignment() {
-            return;
+    /// `TrackId = NEW.|` favors TrackId in comparisons across rows.
+    fn tag_like_named(
+        &self,
+        suggestions: &mut [Suggestion],
+        qualifier: &str,
+        compared: Option<&ColumnRef>,
+    ) {
+        if let Some(column) = compared
+            && !column.is_of(qualifier)
+            && !self.in_assignment()
+        {
+            tag_named(suggestions, &column.name);
         }
-
-        // `x.a = x.|` compares within one row; `tag_members` handles that.
-        let Some(compared) = self
-            .compared_with_member()
-            .filter(|compared| !compared.is_of(qualifier))
-        else {
-            return;
-        };
-        tag_named(suggestions, &compared.name);
     }
 
     /// With no table in the query yet (`SELECT full_n|`): every column in the
@@ -584,18 +494,12 @@ impl<'a> Completer<'a> {
         // letters the typing could match, once per name, and stop at a menu's worth.
         const ENOUGH: usize = 400;
         let typed = self.scope.prefix.to_ascii_lowercase();
-        let could_match = |name: &str| {
-            let name = name.to_ascii_lowercase();
-            super::matching::is_subsequence(&typed, &name)
-        };
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut suggestions = Vec::new();
         for (_, relation) in self.schema.relations() {
             for column in &relation.columns {
-                if suggestions.len() >= ENOUGH || !could_match(&column.name) {
-                    continue;
-                }
-                if !seen.insert(column.name.to_ascii_lowercase()) {
+                let name = column.name.to_ascii_lowercase();
+                if !super::matching::is_subsequence(&typed, &name) || !seen.insert(name) {
                     continue;
                 }
                 suggestions.push(Suggestion {
@@ -606,6 +510,9 @@ impl<'a> Completer<'a> {
                     names: Names::Column { name_at: 0 },
                     score: Score::default(),
                 });
+                if suggestions.len() == ENOUGH {
+                    return suggestions;
+                }
             }
         }
         suggestions
@@ -687,7 +594,11 @@ impl<'a> Completer<'a> {
         // `NEW.` and `OLD.` in a trigger: the row of its table.
         if let Some(row) = self.trigger_row(qualifier) {
             let mut suggestions = self.bare_columns(&row);
-            self.tag_like_named(&mut suggestions, qualifier);
+            self.tag_like_named(
+                &mut suggestions,
+                qualifier,
+                self.compared_with_member().as_ref(),
+            );
             return suggestions;
         }
         if qualifier.eq_ignore_ascii_case("EXCLUDED") && self.tokens.mentions("CONFLICT") {
@@ -698,13 +609,13 @@ impl<'a> Completer<'a> {
         }
         let in_namespace = self.namespace_members(qualifier);
         if !in_namespace.is_empty() {
+            if !self.typing_after_join() {
+                return in_namespace;
+            }
             // `JOIN billing.|`: whole join clauses for that schema's tables first.
-            let schema_joins = if self.typing_after_join() {
-                self.join_clauses_in(qualifier)
-            } else {
-                Vec::new()
-            };
-            return [schema_joins, in_namespace].concat();
+            let mut schema_joins = self.join_clauses_in(qualifier);
+            schema_joins.extend(in_namespace);
+            return schema_joins;
         }
         // A table used by its full name without being in FROM yet: `orders.`.
         self.find_relation(None, qualifier)
@@ -756,19 +667,18 @@ impl<'a> Completer<'a> {
         }
 
         // In a join condition, the columns a foreign key links come first, in the order found.
-        let linking = self.linking_columns(source);
+        let compared = self.compared_with_member();
+        let linking = self.linking_columns(source, compared.as_ref());
         if linking.is_empty() {
-            self.tag_like_named(&mut suggestions, qualifier);
-            self.tag_members(&mut suggestions, source, qualifier);
+            self.tag_members(&mut suggestions, source, qualifier, compared.as_ref());
+            return Some(suggestions);
         }
         for suggestion in &mut suggestions {
             let column = suggestion.column().unwrap_or_default();
             let link = linking
                 .iter()
                 .position(|name| name.eq_ignore_ascii_case(column));
-            if !linking.is_empty() {
-                suggestion.score.set_order(link.unwrap_or(usize::MAX));
-            }
+            suggestion.score.set_order(link.unwrap_or(usize::MAX));
         }
         Some(suggestions)
     }
@@ -843,19 +753,43 @@ fn generated_key(relation: &Relation) -> Option<String> {
     (Family::of(&column.type_name) == Some(Family::Number)).then(|| key.to_lowercase())
 }
 
-/// After `x.reporter_id = x.|`: the other single-column `keys` of the row
-/// to the same table (`assignee_id`), and the compared column itself.
-fn tag_sibling_keys(suggestions: &mut [Suggestion], keys: &[Key], compared: &str) {
+/// In `WHERE x.|` and `ON x.|`, prefer primary keys, then columns with allowed values.
+fn tag_filter_columns(suggestions: &mut [Suggestion], relation: &Relation) {
+    let mut reasons = HashMap::new();
+    for column in &relation.columns {
+        if !column.values.is_empty() {
+            reasons.insert(column.name.as_str(), Reason::HasAllowedValues);
+        }
+    }
+    for key in &relation.primary_key {
+        reasons.insert(key.as_str(), Reason::PrimaryKey);
+    }
+    for suggestion in suggestions {
+        if let Some(reason) = reasons.get(suggestion.column().unwrap_or_default()) {
+            suggestion.tag(*reason);
+        }
+    }
+}
+
+/// Other single-column keys pointing at the same table as `compared`.
+fn sibling_keys<'k>(keys: &'k [Key], compared: &str) -> Vec<&'k str> {
     let is_compared = |column: &str| column.eq_ignore_ascii_case(compared);
-    let target = keys
+    let Some(target) = keys
         .iter()
-        .find(|key| key.single_column().is_some_and(is_compared));
-    let siblings: Vec<&str> = keys
-        .iter()
-        .filter(|key| target.is_some_and(|target| key.shares_target(target)))
+        .find(|key| key.single_column().is_some_and(is_compared))
+    else {
+        return Vec::new();
+    };
+    keys.iter()
+        .filter(|key| key.shares_target(target))
         .filter_map(Key::single_column)
         .filter(|column| !is_compared(column))
-        .collect();
+        .collect()
+}
+
+/// Prefer comparing two different keys of the same row.
+fn tag_sibling_keys(suggestions: &mut [Suggestion], keys: &[Key], compared: &str) {
+    let siblings = sibling_keys(keys, compared);
     for suggestion in suggestions {
         let name = suggestion.column().unwrap_or_default();
         if name.eq_ignore_ascii_case(compared) {
@@ -866,14 +800,16 @@ fn tag_sibling_keys(suggestions: &mut [Suggestion], keys: &[Key], compared: &str
     }
 }
 
-/// Tags the column named `name`, in any case, as named like the one compared.
 fn tag_named(suggestions: &mut [Suggestion], name: &str) {
+    tag_matching(suggestions, Reason::LikeNamed, |column| {
+        column.eq_ignore_ascii_case(name)
+    });
+}
+
+fn tag_matching(suggestions: &mut [Suggestion], reason: Reason, matches: impl Fn(&str) -> bool) {
     for suggestion in suggestions {
-        if suggestion
-            .column()
-            .is_some_and(|column| column.eq_ignore_ascii_case(name))
-        {
-            suggestion.tag(Reason::LikeNamed);
+        if suggestion.column().is_some_and(&matches) {
+            suggestion.tag(reason);
         }
     }
 }
